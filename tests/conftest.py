@@ -57,3 +57,30 @@ def _never_touch_the_users_files(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "CONFIG_FILE", str(tmp_path / "config.json"))
     monkeypatch.setattr(main, "LOG_FILE", str(tmp_path / "autoscribe.log"))
     monkeypatch.setattr(main, "REPORTS_DIR", str(tmp_path / "reports"))
+
+
+@pytest.fixture(scope="session")
+def real_app():
+    """One real App for the whole session, for the UI tests.
+
+    Tk does not survive its root being destroyed and rebuilt inside one process: the second App()
+    raises TclError, and it only shows when two UI modules run together. One window, reused.
+    """
+    import os
+    import sys
+    if sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
+        pytest.skip("building a real Tk window needs a display")
+    import main as m
+    original_load = m.ConfigManager.load_config
+    m.ConfigManager.load_config = staticmethod(lambda: {
+        "saved_profiles": {}, "last_settings": m.ConfigManager.default_settings(),
+        "cli_path": "", "window": "", "sidebar_open": True, "language": "en"})
+    window = m.App()
+    window.geometry("1280x860+-4000+-4000")
+    window.update()
+    yield window
+    m.ConfigManager.load_config = original_load
+    try:
+        window.destroy()
+    except Exception:
+        pass

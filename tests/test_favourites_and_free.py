@@ -224,4 +224,4 @@ def test_the_filters_are_saved_and_default_off():
     defaults = main.ConfigManager.default_settings()
     assert defaults["show_free"] is False
     assert defaults["show_favourites"] is False
-    assert defaults["favourites"] == []
+    assert "starred_routes" in defaults

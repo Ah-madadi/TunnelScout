@@ -104,6 +104,10 @@ HUNG_TIMEOUT_STREAK = 2
 # client shows "Connecting to <city>" within a second or two when it is really working on it; a modal
 # dialog (or a client still starting up) means the request is silently discarded.
 DROPPED_REQUEST_GRACE = 6
+# When a connection is still being confirmed at the deadline, wait a little longer rather than
+# calling it a timeout: a handshake that lands at 24s of a 25s budget is a route that works, and
+# three consecutive confirmation polls are the reason it can arrive that late at all.
+CONNECT_GRACE_SECONDS = 4
 
 DEFAULT_PROTOCOLS = {
     "wireguard": [443, 80, 53, 123, 1194, 65142],
@@ -231,14 +235,52 @@ def loc_key(loc):
     return f"{loc['country']}|{loc['city']}|{loc['location']}"
 
 
-def server_key(result):
-    """The loc_key of the server a result row describes, or None.
+def route_key(route):
+    """Identifies a starred route: a server AND the protocol:port that worked on it.
 
-    Result rows carry city/node/country rather than the location dict, so it is rebuilt from those.
+    In a filtered network the winning combination is the route, not the server: the same Bucharest
+    pop that answers on ikev2:500 is dead on stealth:443. Starring only the server loses the one
+    detail that made it worth remembering.
+    """
+    return f"{route['country']}|{route['city']}|{route['node']}|{route['proto']}:{route['port']}"
+
+
+def route_from_result(result):
+    """The storable shape of a result row, or None.
+
+    The status rides along: a row starred straight after a test should show that result in the
+    Starred tab, not a dash until the next run.
     """
     if not result:
         return None
-    return f"{result['country']}|{result['city']}|{result['node']}"
+    try:
+        return {"city": result["city"], "node": result["node"], "country": result["country"],
+                "proto": result["proto"], "port": int(result["port"]),
+                "ping": None if result.get("ping") is None else int(round(result["ping"])),
+                "status": result.get("status")}
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def normalise_starred(raw):
+    """Reads stored favourites into a clean list of route dicts, old format included.
+
+    Holds both a new route dict, an old plain loc_key string ("Country|City|Node") and anything
+    damaged by hand. A plain string cannot say which route was starred, so it is kept as a route with
+    no proto/port; the picker still filters on it while the table cannot connect to it.
+    """
+    out = []
+    for item in raw or []:
+        if isinstance(item, dict):
+            route = route_from_result(item)
+            if route:
+                out.append(route)
+        elif isinstance(item, str) and item.count("|") == 2:
+            country, city, node = item.split("|")
+            out.append({"city": city, "node": node, "country": country, "proto": "", "port": 0,
+                        "ping": None})
+    return out
+
 
 
 # `windscribe-cli locations fav` prints one favourite per line as "City - Nickname", the same shape as
@@ -355,7 +397,8 @@ class ConfigManager:
             "stop_on_success": False,
             "show_free": False,
             "show_favourites": False,
-            "favourites": [],
+            "starred_routes": [],
+            "client_favourites": [],
             "filter_free": False,
             "filter_favourites": False,
             "priority_order": list(DEFAULT_PROTOCOLS.keys()),
@@ -689,7 +732,19 @@ class WindscribeWorker:
 
     # -- helpers (all UI access goes through app.post, never touches widgets directly) --
     def log(self, msg, tag="INFO"):
-        self.app.post(self.app.log_message, msg, tag)
+        """Never let a log line break the thing being logged about.
+
+        wait_for_connection must be able to report a stall from a worker that has no UI attached
+        (tests, and the moment a window is being destroyed); raising here turns a slow route into a
+        crash.
+        """
+        app = getattr(self, "app", None)
+        if app is None:
+            return
+        try:
+            app.post(app.log_message, msg, tag)
+        except Exception:
+            pass
 
     def phase(self, idx, state, secs=None):
         self.app.post(self.app.set_phase, idx, state, secs)
@@ -760,20 +815,34 @@ class WindscribeWorker:
         """
         seen = 0
         picked_up = False
+        ever_connected = False
         give_up_at = start_time + min(timeout, DROPPED_REQUEST_GRACE)
-        while self.now() - start_time < timeout:
+        deadline = start_time + timeout
+        # The grace window only opens for a connection that is genuinely forming: the status showed
+        # "Connected to" at least once. A route that never answered must still stop at the deadline,
+        # not hang here - that would freeze the whole run on its first dead route.
+        grace_until = None
+        while True:
+            now = self.now()
+            if now - start_time >= timeout:
+                if ever_connected and grace_until is None:
+                    grace_until = deadline + CONNECT_GRACE_SECONDS
+                    self.log("Still confirming the connection; waiting a moment longer.", "WARN")
+                if grace_until is None or now >= grace_until:
+                    return False, 0.0
             _, out = self.run_cli(["status"])
             up = out.upper()
             if "CONNECTING TO" in up or "CONNECTED TO" in up:
                 picked_up = True
-            seen = seen + 1 if self.is_connected_output(out) else 0
+            connected_now = self.is_connected_output(out)
+            ever_connected = ever_connected or connected_now
+            seen = seen + 1 if connected_now else 0
             if seen >= stable_reads:
                 return True, self.now() - start_time
             if not picked_up and self.now() >= give_up_at:
                 return False, 0.0          # the request went nowhere; do not burn the timeout
             if self.stop_event.wait(1):
                 return False, 0.0
-        return False, 0.0
 
     def tunnel_carries_traffic(self, ping_host, ping_count, expected=None):
         """The only honest proof of a connection: a reply that comes back while the tunnel is up.
@@ -859,9 +928,12 @@ class WindscribeWorker:
         `windscribe-cli locations fav` needs the app to be running and signed in, so a failure here is
         reported to the caller instead of being swallowed: an empty list would silently clear the
         filter and look like "you have no favourites".
+
+        A clean exit with no output is NOT a failure - it means the account has no favourites yet.
+        Only a CLI that never answered (code -1) or printed an error is reported as one.
         """
         code, out = self.run_cli(["locations", "fav"], timeout=20)
-        if code == -1 or not out.strip():
+        if code == -1:
             return None, "the CLI did not answer"
         if out.strip().lower().startswith("error"):
             return None, out.strip().splitlines()[0]
@@ -1078,8 +1150,28 @@ class WindscribeWorker:
             self.app.post(self.app.disconnect_finished, done)
 
     def _build_tasks(self, work_plan, opts):
+        # An explicit task list wins outright. "Test Starred" knows exactly which route on which
+        # server it wants; rebuilding that as locations x plan would test every protocol on every
+        # server, which is a different (and much longer) run.
+        explicit = opts.get("routes")
+        if explicit is not None:
+            locations = []
+            tasks = []
+            for r in explicit:
+                loc = {"city": r["city"], "location": r.get("node", ""), "country": r["country"]}
+                if loc_key(loc) not in {loc_key(l) for l in locations}:
+                    locations.append(loc)
+                tasks.append((loc, r["proto"], int(r["port"])))
+            if opts.get("chaos_mode"):
+                random.shuffle(tasks)
+            return locations, tasks
+
         keys = opts["keys"]
-        locations = [l for l in LocationManager.load_locations() if not keys or loc_key(l) in keys]
+        # An empty key set has always meant "every server". The app now sends an explicit, possibly
+        # empty, set once the sidebar filters are applied (scoped=True): empty then means NO server,
+        # and must not fall back to a full sweep.
+        everything = not keys and not opts.get("scoped")
+        locations = [l for l in LocationManager.load_locations() if everything or loc_key(l) in keys]
         if opts["random_cities"]:
             random.shuffle(locations)
         tasks = [(loc, proto, port) for loc in locations for proto, ports in work_plan.items() for port in ports]
@@ -1571,9 +1663,9 @@ class LocationPicker(ctk.CTkToplevel):
         self.region = "All"
         self.item_keys = {}
         self.country_items = set()
-        # Favourite keys live on the app (they outlive this dialog); the refresh button re-reads them
-        # from the client and writes them back there.
-        self.favourites = set(app.favourites)
+        # Starred servers live on the app (they outlive this dialog). Only the server part is used here:
+        # the picker filters locations, it has no protocol or port to show.
+        self.favourites = app.starred_keys() | set(getattr(app, "client_favs", set()))
 
         self.title(vis(t("choose_locations")))
         place_dialog(self, app, 560, 700, top=40)
@@ -1621,7 +1713,8 @@ class LocationPicker(ctk.CTkToplevel):
         box.pack(fill="both", expand=True, padx=22, pady=(6, 0))
         box.grid_columnconfigure(gcol(0, 2), weight=1)
         box.grid_rowconfigure(0, weight=1)
-        self.tree = ttk.Treeview(box, columns=("sel",), show="tree", style="Pick.Treeview", selectmode="browse")
+        self.tree = ttk.Treeview(box, columns=("sel",), show="tree", style="Pick.Treeview",
+                                 selectmode="extended")
         self.tree.column("#0", width=360, stretch=True, anchor=a_start())
         self.tree.column("sel", width=96, anchor="center", stretch=False)
         self.tree.tag_configure("country", font=sans(10, True))
@@ -1631,10 +1724,23 @@ class LocationPicker(ctk.CTkToplevel):
         self.tree.configure(yscrollcommand=sb.set)
         self.tree.grid(row=0, column=gcol(0, 2), sticky="nsew", padx=pads(8, 0), pady=8)
         sb.grid(row=0, column=gcol(1, 2), sticky="ns", padx=pads(0, 4), pady=8)
-        self.tree.bind("<Button-1>", self._on_click)
+        # focus_set is bound FIRST and _on_click second. Tk stops a binding sequence at the first
+        # handler that returns "break", and _on_click always does: with the orders swapped the click
+        # never gave the tree the keyboard, so <space> and <Control-a> were dead until a second click.
+        self.tree.bind("<Button-1>", lambda _e: self.tree.focus_set())
+        self.tree.bind("<Button-1>", self._on_click, add="+")
         self.tree.bind("<Double-1>", lambda _e: "break")
         self.tree.bind("<space>", lambda _e: self._toggle_focused())
         self.tree.bind("<Return>", lambda _e: self.done())
+        self.tree.bind("<Control-a>", lambda _e: self.select_all_shown())
+        self.tree.bind("<Control-A>", lambda _e: self.select_all_shown())
+        # On the dialog too, but it must not steal Ctrl+A from the search box: in an entry the key
+        # means "select the text I typed", not "select every server in the list".
+        self.bind("<Control-a>", self._on_ctrl_a)
+        self.bind("<Control-A>", self._on_ctrl_a)
+        self.tree.bind("<Button-3>", self._on_right_click)
+        if platform.system() == "Darwin":
+            self.tree.bind("<Button-2>", self._on_right_click)
 
         self.lbl_count = label(self, "", 12, TEXT_2)
         self.lbl_count.pack(fill="x", padx=24, pady=(10, 0))
@@ -1717,12 +1823,19 @@ class LocationPicker(ctk.CTkToplevel):
         if error:
             self.app.toast(t("favourites_failed", e=error), "warn")
             return
-        self.favourites = set(favourites)
-        # The app owns the favourites: copy them back so the sidebar filter and hero star see them,
-        # and save. Nothing here is lost when this dialog closes.
-        self.app.favourites = set(favourites)
+        self.favourites = set(favourites) | set(self.favourites)
+        # Synced servers stay visible in the Starred tab as protocol-less entries; Test Starred is
+        # what gives them a route. client_favs is the durable copy of the same set.
+        self.app.client_favs = set(favourites)
+        have = {(r["country"], r["city"], r["node"]) for r in self.app.starred}
+        for key in self.favourites:
+            country, city, node = key.split("|")
+            if (country, city, node) not in have:
+                self.app.starred.append({"city": city, "node": node, "country": country,
+                                         "proto": "", "port": 0, "ping": None})
         self.app.save_all_config()
         self.render()
+        self.app.render_starred()
         self.app.toast(t("favourites_loaded", n=num(len(self.favourites))), "success", ms=2200)
 
     # -- rendering --
@@ -1797,14 +1910,89 @@ class LocationPicker(ctk.CTkToplevel):
         else:
             self.toggle(iid)
         self.tree.focus(iid)
-        self.tree.selection_set(iid)
+        if event.state & 0x0004:      # Ctrl: add/remove this row from the selection
+            sel = set(self.tree.selection())
+            self.tree.selection_set(tuple(sel ^ {iid}))
+        elif event.state & 0x0001:    # Shift: extend from the anchor
+            self.tree.selection_add(iid)
+            self.tree.see(iid)
+        else:
+            self.tree.selection_set(iid)
+        return "break"
+
+    def _on_right_click(self, event):
+        """Star/unstar menu on the selected server rows."""
+        iid = self.tree.identify_row(event.y)
+        if iid and iid in self.item_keys and iid not in self.tree.selection():
+            self.tree.selection_set(iid)
+            self.tree.focus(iid)
+        menu = tk.Menu(self, tearoff=0, bg=INPUT, fg=TEXT, activebackground=SELECTED,
+                       activeforeground=TEXT, bd=0, font=sans(10))
+        menu.add_command(label=vis(t("picker_star")), command=self.star_selected_servers)
+        menu.add_command(label=vis(t("picker_unstar")), command=self.unstar_selected_servers)
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
+        return "break"
+
+    def _on_ctrl_a(self, event):
+        """Ctrl+A on the dialog: leave the entry alone, otherwise select every visible server."""
+        if event.widget is self.entry:
+            return None      # let the entry do its own select-all
+        self.select_all_shown()
+        return "break"
+
+    def select_all_shown(self):
+        """Ctrl+A: select every visible server row (countries are containers, so they are skipped)."""
+        rows = [iid for iid in self.tree.get_children("")
+                for iid in ([iid] + list(self.tree.get_children(iid)))
+                if iid in self.item_keys and iid not in self.country_items]
+        if rows:
+            self.tree.selection_set(tuple(rows))
         return "break"
 
     def _toggle_focused(self):
-        iid = self.tree.focus()
-        if iid in self.item_keys:
-            self.toggle(iid)
+        """Space toggles the test checkbox of every selected row, not just the focused one."""
+        rows = [iid for iid in self.tree.selection() if iid in self.item_keys]
+        if not rows:
+            rows = [self.tree.focus()] if self.tree.focus() in self.item_keys else []
+        if rows:
+            # One decision for the whole selection: if any is unchecked, check them all, else clear.
+            uncheck = all(all(k in self.selected for k in self.item_keys[iid]) for iid in rows)
+            for iid in rows:
+                keys = self.item_keys[iid]
+                if uncheck:
+                    self.selected.difference_update(keys)
+                else:
+                    self.selected.update(keys)
+            self.refresh_marks()
         return "break"
+
+    def star_selected_servers(self):
+        """Add every selected server as a client favourite (no proto/port: it was never tested here)."""
+        keys = set()
+        for iid in self.tree.selection():
+            keys |= self.item_keys.get(iid, set())
+        if not keys:
+            return
+        self.favourites |= keys
+        self.app.client_favs = set(getattr(self.app, "client_favs", set())) | keys
+        self.app.save_all_config()
+        self.render()
+        self.app.toast(t("favourites_loaded", n=num(len(keys))), "success", ms=2200)
+
+    def unstar_selected_servers(self):
+        keys = set()
+        for iid in self.tree.selection():
+            keys |= self.item_keys.get(iid, set())
+        if not keys:
+            return
+        self.favourites -= keys
+        self.app.client_favs = set(getattr(self.app, "client_favs", set())) - keys
+        self.app.save_all_config()
+        self.render()
+        self.app.toast(t("favourite_removed", name=num(len(keys))), "info", ms=2200)
 
     def toggle(self, iid):
         keys = self.item_keys[iid]
@@ -1847,6 +2035,9 @@ class App(ctk.CTk):
     BEST_COLUMNS = [("#0", "col_location", 260, False), ("country", "col_country", 130, False),
                     ("route", "col_route", 120, False), ("ping", "col_ping", 76, True),
                     ("loss", "col_loss", 64, True), ("time", "col_connect", 80, True)]
+    STARRED_COLUMNS = [("#0", "col_location", 220, False), ("country", "col_country", 110, False),
+                       ("route", "col_route", 110, False), ("status", "col_result", 110, False),
+                       ("ping", "col_ping", 76, True)]
     SORT_KEYS = {
         "#0": lambda r: (r["city"].lower(), r["node"].lower()),
         "country": lambda r: r["country"].lower(),
@@ -1857,8 +2048,9 @@ class App(ctk.CTk):
         "loss": lambda r: r["loss"] if r["loss"] is not None else float("inf"),
     }
     PHASES = ["phase_disconnect", "phase_connect", "phase_settle", "phase_ping"]
-    VIEWS = ["Results", "Best routes", "Log"]
-    VIEW_KEYS = {"Results": "tab_results", "Best routes": "tab_best", "Log": "tab_log"}
+    VIEWS = ["Results", "Best routes", "Starred", "Log"]
+    VIEW_KEYS = {"Results": "tab_results", "Best routes": "tab_best", "Starred": "tab_starred",
+                 "Log": "tab_log"}
     FILTER_KEYS = {"All": "filter_all", "Connected": "filter_connected", "Failed": "filter_failed"}
 
     def __init__(self):
@@ -1890,6 +2082,8 @@ class App(ctk.CTk):
         self.port_buttons = {}
         self.results = []
         self.sort_col = None
+        self.starred_sort_col = None
+        self.starred_sort_desc = False
         self.sort_desc = False
         self.result_filter = "All"
         self.view = "Results"
@@ -1905,9 +2099,23 @@ class App(ctk.CTk):
         self.locations = LocationManager.load_locations()
         self.all_keys = {loc_key(l) for l in self.locations}
         self.selected_keys = set()
-        # Favourites live here, not in the dialog: the sidebar filter and the hero star both need them
-        # and both outlive the dialog. Keys are loc_key strings, saved in config.json.
-        self.favourites = {k for k in (self.last_settings.get("favourites") or [])}
+        # Two different things, kept apart on purpose:
+        #   self.starred       routes this app proved work (server + proto:port), in the Starred tab
+        #   self.client_favs   servers favourited in the Windscribe client itself, which knows no
+        #                      protocol or port. They drive the "favourites only" location filter and
+        #                      nothing else; they must never appear as testable starred routes.
+        self.starred = normalise_starred(self.last_settings.get("starred_routes"))
+        self.client_favs = {k for k in (self.last_settings.get("client_favourites") or [])
+                            if isinstance(k, str) and k.count("|") == 2}
+        # A synced client favourite is kept as a starred entry with no protocol yet, so it is visible
+        # in the Starred tab and survives a restart. It is not testable until Test Starred gives it a
+        # protocol; valid_starred() is what keeps it out of a run until then.
+        for key in self.client_favs:
+            country, city, node = key.split("|")
+            if not any(r["country"] == country and r["city"] == city and r["node"] == node
+                       for r in self.starred):
+                self.starred.append({"city": city, "node": node, "country": country,
+                                     "proto": "", "port": 0, "ping": None})
         # Sidebar filters narrow the test set itself (unlike the dialog's, which are view-only).
         self.filter_free = bool(self.last_settings.get("filter_free", False))
         self.filter_favourites = bool(self.last_settings.get("filter_favourites", False))
@@ -1996,7 +2204,8 @@ class App(ctk.CTk):
         if self.filter_free:
             locs = [l for l in locs if l.get("is_free")]
         if self.filter_favourites:
-            locs = [l for l in locs if loc_key(l) in self.favourites]
+            keys = self.starred_keys()
+            locs = [l for l in locs if loc_key(l) in keys]
         return locs
 
     @staticmethod
@@ -2430,10 +2639,25 @@ class App(ctk.CTk):
                                               width=max(130, self.text_width(t("connect_btn"), sans(13, True)) + 40),
                                               height=46)
         self.btn_rec_connect.grid(row=0, column=gcol(2, 3), padx=pads(0, 24))
-        self.btn_rec_star = ghost_button(c, t("star_btn"), lambda: self.toggle_favourite(self.best_result()),
-                                         height=46, font=sans(12, True))
+        self.btn_rec_star = ctk.CTkButton(c, text=t("star_btn"), command=lambda: self.toggle_favourite(self.best_result()),
+                                          height=46, width=max(150, self.text_width(t("starred_btn"), sans(12, True)) + 44),
+                                          corner_radius=9, border_width=1, font=sans(12, True))
         self.btn_rec_star.grid(row=0, column=gcol(3, 4), padx=pads(0, 24))
+        self.style_star_button(False)
         return c
+
+    def style_star_button(self, starred):
+        """Ghost while unstarred, amber once starred.
+
+        Matches the Connect button's height and corner radius; only the tint changes, so the pair reads
+        as one control group instead of a flat dark box next to a polished blue one.
+        """
+        self.btn_rec_star.configure(
+            text=t("starred_btn") if starred else t("star_btn"),
+            fg_color=WARN_SOFT if starred else "transparent",
+            border_color=WARN if starred else BORDER_2,
+            text_color=WARN_TEXT if starred else TEXT_2,
+            hover_color="#332B15" if starred else HOVER)
 
     def build_stats(self, parent):
         c = card(parent)
@@ -2487,6 +2711,17 @@ class App(ctk.CTk):
         ghost_button(self.log_tools, t("clear"), self.clear_logs, width=self.text_width(t("clear"), sans(12)) + 28,
                      height=28).pack(side=end(), padx=pads(0, 6))
 
+        # Starred tab toolbar: re-test the saved routes, or move them between machines.
+        self.starred_tools = frame(tb, fg_color=CARD)
+        ghost_button(self.starred_tools, t("test_starred"), self.test_starred_routes,
+                     width=self.text_width(t("test_starred"), sans(12)) + 30, height=28).pack(side=start())
+        ghost_button(self.starred_tools, t("export_starred"), self.export_starred,
+                     width=self.text_width(t("export_starred"), sans(12)) + 28,
+                     height=28).pack(side=end(), padx=pads(0, 6))
+        ghost_button(self.starred_tools, t("import_starred"), self.import_starred,
+                     width=self.text_width(t("import_starred"), sans(12)) + 28,
+                     height=28).pack(side=end())
+
         divider(c).grid(row=1, column=0, sticky="ew")
         body = frame(c, fg_color=CARD)
         body.grid(row=2, column=0, sticky="nsew", padx=pads(6, 4), pady=(2, 8))
@@ -2505,6 +2740,19 @@ class App(ctk.CTk):
         self.best_tree = self.make_tree(bf, self.BEST_COLUMNS)
         self.views["Best routes"] = bf
 
+        sf = frame(body, fg_color=CARD)
+        sf.grid_columnconfigure(0, weight=1)
+        sf.grid_rowconfigure(0, weight=1)
+        self.starred_tree = self.make_tree(sf, self.STARRED_COLUMNS)
+        for key, *_ in self.STARRED_COLUMNS:
+            self.starred_tree.heading(self.tree_key(key), command=lambda k=key: self.on_starred_sort(k))
+        self.starred_tree.grid(row=0, column=0, sticky="nsew")
+        # Same widget the Results tab uses for "nothing here": placed over the table, not above it,
+        # so an empty view costs no height and the table always fills the tab.
+        self.lbl_starred_empty = ctk.CTkLabel(sf, text="", font=sans(13), text_color=MUTED, fg_color=CARD,
+                                              justify="center", wraplength=420)
+        self.views["Starred"] = sf
+
         lf = frame(body, fg_color=CARD)
         self.log_box = tk.Text(lf, bg=CARD, fg=TEXT_2, font=mono(10), relief="flat", borderwidth=0,
                                state="disabled", padx=10, pady=8, selectbackground=SELECTED,
@@ -2515,15 +2763,21 @@ class App(ctk.CTk):
         self.log_box.tag_config("HEADER", foreground=ACCENT, font=mono(10, True))
         self.views["Log"] = lf
 
-        for tree in (self.tree, self.best_tree):
+        for tree in (self.tree, self.best_tree, self.starred_tree):
             tree.bind("<Double-1>", lambda _e, tr=tree: self.connect_selected(tr))
             tree.bind("<Button-3>", lambda e, tr=tree: self.show_row_menu(e, tr))
             if platform.system() == "Darwin":
                 tree.bind("<Button-2>", lambda e, tr=tree: self.show_row_menu(e, tr))
+        self.starred_tree.bind("<Delete>", lambda _e: self.unstar_selected(self.starred_tree))
+        # Ctrl+A selects every row of whichever table has focus.
+        for tree in (self.tree, self.best_tree, self.starred_tree):
+            tree.bind("<Control-a>", lambda _e, tr=tree: self.select_all_rows(tr))
+            tree.bind("<Control-A>", lambda _e, tr=tree: self.select_all_rows(tr))
 
         self.row_menu = tk.Menu(self, tearoff=0, bg=INPUT, fg=TEXT, activebackground=SELECTED,
                                 activeforeground=TEXT, bd=0, font=sans(10))
         self.row_menu.add_command(label=vis(t("menu_connect")), command=lambda: self.connect_selected(self._menu_tree))
+        self.row_menu.add_command(label=vis(t("menu_star")), command=lambda: self.star_selected(self._menu_tree))
         self.row_menu.add_separator()
         self.row_menu.add_command(label=vis(t("menu_copy_route")), command=lambda: self.copy_selected("route"))
         self.row_menu.add_command(label=vis(t("menu_copy_row")), command=lambda: self.copy_selected("row"))
@@ -2544,7 +2798,7 @@ class App(ctk.CTk):
         keys = [self.tree_key(c[0]) for c in columns]
         data_keys = [k for k in keys if k != "#0"]
         tree = ttk.Treeview(parent, columns=data_keys, show="headings" if i18n.RTL else "tree headings",
-                            style="AS.Treeview", selectmode="browse")
+                            style="AS.Treeview", selectmode="extended")
         if i18n.RTL:
             tree["displaycolumns"] = data_keys[::-1]
         for (key, text, width, numeric), tkey in zip(columns, keys):
@@ -2567,6 +2821,10 @@ class App(ctk.CTk):
                     tree.column(k, width=max(30, int(w * available / total)))
 
         tree.bind("<Configure>", fit, add="+")
+        # tree.focus(iid) moves the row cursor; only focus_set() gives the widget the keyboard, and
+        # without it <Control-a> and <space> never reach the tree's bindings. Bound directly rather
+        # than with add="+", so a handler that returns "break" cannot swallow it.
+        tree.bind("<Button-1>", lambda _e, tr=tree: tr.focus_set())
         tree.tag_configure("odd", background=ROW_ALT)
         tree.tag_configure("muted", foreground=MUTED)
         sb = ctk.CTkScrollbar(parent, command=tree.yview, button_color=BORDER_2, button_hover_color=HOVER)
@@ -2576,6 +2834,9 @@ class App(ctk.CTk):
         return tree
 
     def tree_insert(self, tree, iid, name, image, values, tags):
+        # Tk's insert rejects image=None with "unknown option" instead of ignoring it, and some rows
+        # (the Starred view) have no status dot to show.
+        image = image or ""
         if i18n.RTL:
             tree.insert("", "end", iid=iid, values=tuple(vis(v) for v in (name,) + tuple(values)), tags=tags)
         else:
@@ -2608,10 +2869,14 @@ class App(ctk.CTk):
                 f.grid_remove()
         self.results_tools.pack_forget()
         self.log_tools.pack_forget()
+        self.starred_tools.pack_forget()
         if name == "Results":
             self.results_tools.pack(side=start(), fill="x", expand=True, padx=pads(10, 0))
         elif name == "Log":
             self.log_tools.pack(side=start(), fill="x", expand=True, padx=pads(10, 0))
+        elif name == "Starred":
+            self.starred_tools.pack(side=start(), fill="x", expand=True, padx=pads(10, 0))
+            self.render_starred()
 
     def set_result_filter(self, name):
         self.result_filter = name
@@ -2702,8 +2967,7 @@ class App(ctk.CTk):
             self.rec_stats["ping"].configure(text=f"{best['ping']:.0f} {t('ms')}", text_color=ping_color(best["ping"]))
             self.rec_stats["loss"].configure(text=f"{best['loss']:.0f}%" if best["loss"] is not None else "–")
             self.rec_stats["time"].configure(text=t("secs", v=f"{best['duration']:.1f}"))
-            starred = server_key(best) in self.favourites
-            self.btn_rec_star.configure(text=t("starred_btn") if starred else t("star_btn"))
+            self.style_star_button(self.is_starred(best))
             self.show_hero("rec")
         else:
             self.reset_live_idle()
@@ -2801,10 +3065,41 @@ class App(ctk.CTk):
 
     # ---------------- results ----------------
     def add_result_row(self, city, node, country, proto, port, status, duration, ping, loss):
-        self.results.append({"id": len(self.results), "city": city, "node": node or "", "country": country,
-                             "proto": proto, "port": port, "status": status, "duration": duration or 0,
-                             "ping": ping, "loss": loss})
+        """Records a finished test, replacing the earlier row for the same route.
+
+        The database already keys on (location, city, country, protocol, port) and uses INSERT OR
+        REPLACE, but the in-memory list did not: re-testing a starred route left the old row beside
+        the new one, so Results showed the same route twice with two different verdicts.
+        """
+        node = node or ""
+        fresh = {"city": city, "node": node, "country": country, "proto": proto, "port": port,
+                 "status": status, "duration": duration or 0, "ping": ping, "loss": loss}
+        for i, r in enumerate(self.results):
+            if (r["city"] == city and r["node"] == node and r["country"] == country
+                    and r["proto"] == proto and r["port"] == port):
+                self.results[i] = dict(fresh, id=r["id"])
+                break
+        else:
+            self.results.append(dict(fresh, id=len(self.results)))
         self.render_data()
+        self.apply_live_starred(city, node, country, proto, port, status, ping)
+
+    def apply_live_starred(self, city, node, country, proto, port, status, ping):
+        """Updates a starred route the moment its test returns, so the Starred tab shows progress.
+
+        A failure clears the ping: showing "179 ms" next to "Timed out" is a contradiction the user
+        reads as a bug. The old ping is history, and history is not what the row is for.
+        """
+        if not self.starred:
+            return
+        key = f"{country}|{city}|{node or ''}|{proto}:{port}"
+        for entry in self.starred:
+            if route_key(entry) == key:
+                entry["status"] = status
+                entry["ping"] = int(round(ping)) if (status == "SUCCESS" and ping is not None) else None
+                if self.view == "Starred":
+                    self.render_starred()
+                return
 
     def reload_results_table(self):
         self.results = []
@@ -2817,6 +3112,7 @@ class App(ctk.CTk):
     def render_data(self):
         self.render_results()
         self.render_best()
+        self.render_starred()
         self.render_stats()
         self.render_insights()
         if not self.worker_running():
@@ -2876,7 +3172,10 @@ class App(ctk.CTk):
             tags = ["odd" if n % 2 else "even"]
             if r["status"] != "SUCCESS":
                 tags.append("muted")
-            self.tree_insert(self.tree, str(r["id"]), loc_name(r["city"], r["node"]), self.dots[r["status"]],
+            name = loc_name(r["city"], r["node"])
+            if self.is_starred(r):
+                name = f"★  {name}"
+            self.tree_insert(self.tree, str(r["id"]), name, self.dots[r["status"]],
                              self.result_values(r), tags)
 
         if not self.results:
@@ -2887,6 +3186,57 @@ class App(ctk.CTk):
             self.lbl_empty.place(relx=0.5, rely=0.5, anchor="center")
         else:
             self.lbl_empty.place_forget()
+
+    def render_starred(self):
+        """Fills the Starred view: server, country, the route, its last result, and the ping."""
+        if not hasattr(self, "starred_tree"):
+            return
+        self.starred_tree.delete(*self.starred_tree.get_children())
+        if not self.starred:
+            self.lbl_starred_empty.configure(text=t("starred_empty"))
+            self.lbl_starred_empty.place(relx=0.5, rely=0.5, anchor="center")
+            return
+        self.lbl_starred_empty.place_forget()
+        entries = list(self.starred)
+        if self.starred_sort_col:
+            entries.sort(key=self.starred_sort_key, reverse=self.starred_sort_desc)
+        for n, r in enumerate(entries):
+            route = f"{r['proto']}:{r['port']}" if r["proto"] else "–"
+            ping = f"{r['ping']} {t('ms')}" if r.get("ping") is not None else "–"
+            status = self.status_label(r["status"]) if r.get("status") else "–"
+            # A star icon, not a quality dot: a starred route can be old or have no recorded ping,
+            # and a red dot would read as "this route is bad" instead of "this is your saved route".
+            self.tree_insert(self.starred_tree, str(self.starred.index(r)), f"★  {loc_name(r['city'], r['node'])}",
+                             None, (r["country"], route, status, ping), ("odd" if n % 2 else "even",))
+
+    def starred_sort_key(self, r):
+        col = self.starred_sort_col
+        if col == "#0":
+            return (r["city"].lower(), r["node"].lower())
+        if col == "country":
+            return r["country"].lower()
+        if col == "route":
+            return (r["proto"] or "", int(r["port"] or 0))
+        if col == "status":
+            return r.get("status") or ""
+        return r["ping"] if r.get("ping") is not None else float("inf")
+
+    def on_starred_sort(self, col):
+        """Same three-state cycle as the Results table: ascending, descending, newest first."""
+        if self.starred_sort_col == col:
+            if self.starred_sort_desc:
+                self.starred_sort_col, self.starred_sort_desc = None, False
+            else:
+                self.starred_sort_desc = True
+        else:
+            self.starred_sort_col, self.starred_sort_desc = col, False
+        for key, text, _, _ in self.STARRED_COLUMNS:
+            arrow = ("  ↓" if self.starred_sort_desc else "  ↑") if key == self.starred_sort_col else ""
+            title = vis(t(text))
+            self.starred_tree.heading(self.tree_key(key),
+                                      text=(arrow.strip() + "  " + title) if arrow and i18n.RTL
+                                      else title + arrow)
+        self.render_starred()
 
     def render_best(self):
         rows = self.best_routes()
@@ -2964,28 +3314,140 @@ class App(ctk.CTk):
         if not sel:
             return None
         idx = int(sel[0])
+        if tree is getattr(self, "starred_tree", None):
+            # The Starred view indexes self.starred, not self.results.
+            return self.starred[idx] if 0 <= idx < len(self.starred) else None
         return self.results[idx] if 0 <= idx < len(self.results) else None
+
+    def select_all_rows(self, tree):
+        """Ctrl+A in a results table: select every row currently listed."""
+        rows = tree.get_children()
+        if rows:
+            tree.selection_set(tuple(rows))
+        return "break"
+
+    def star_selected(self, tree):
+        """Star every selected row, or unstar all of them if they are already starred.
+
+        This used to toggle row by row, so a mixed selection (some starred, some not) flipped every
+        entry: the starred ones lost their star and the others gained one. One action, one direction:
+        if any row is unstarred the whole selection is starred, otherwise it is cleared.
+        """
+        sel = tree.selection()
+        if tree is getattr(self, "starred_tree", None):
+            picked = [self.starred[int(i)] for i in sel if i.isdigit() and int(i) < len(self.starred)]
+        else:
+            picked = [self.results[int(i)] for i in sel if i.isdigit() and int(i) < len(self.results)]
+        if not picked:
+            return
+        keys = {route_key(route_from_result(r) or {}) for r in picked}
+        all_starred = all(any(route_key(s) == k for s in self.starred) for k in keys)
+        for r in picked:
+            route = route_from_result(r)
+            if not route:
+                continue
+            key = route_key(route)
+            is_on = any(route_key(s) == key for s in self.starred)
+            if all_starred and is_on:
+                self.starred = [s for s in self.starred if route_key(s) != key]
+            elif not all_starred and not is_on:
+                self.starred.append(route)
+        self.save_all_config()
+        if not self.worker_running():
+            self.update_scope_preview()
+        self.render_hero()
+        self.render_results()
+        self.render_starred()
+
+    def unstar_selected(self, tree):
+        """Unstars every selected row (Delete in the Starred tab, or the row menu)."""
+        if tree is getattr(self, "starred_tree", None):
+            picked = [self.starred[int(iid)] for iid in tree.selection()
+                      if iid.isdigit() and int(iid) < len(self.starred)]
+        else:
+            picked = []
+            for iid in tree.selection():
+                r = self.results[int(iid)] if iid.isdigit() and int(iid) < len(self.results) else None
+                route = route_from_result(r) if r else None
+                if route:
+                    key = route_key(route)
+                    picked.extend(s for s in self.starred if route_key(s) == key)
+        if not picked:
+            return
+        gone = {route_key(r) for r in picked}
+        self.starred = [s for s in self.starred if route_key(s) not in gone]
+        self.save_all_config()
+        self.update_scope_preview()
+        self.render_results()
+        self.render_starred()
 
     def show_row_menu(self, event, tree):
         row = tree.identify_row(event.y)
         if not row:
             return
-        tree.selection_set(row)
+        # Right-clicking a row that is already part of a selection must keep that selection: Shift or
+        # Ctrl built it, and a plain selection_set() would throw it away and act on one row.
+        if row not in tree.selection():
+            tree.selection_set(row)
+        tree.focus(row)
         self._menu_tree = tree
-        self.row_menu.entryconfigure(0, state="disabled" if self.worker.running else "normal")
+        picked = len(tree.selection())
+        # On a multi-selection the connect entry is removed outright. Disabling it leaves a greyed
+        # line in the menu, which reads as "this exists but I am not allowed" rather than "connecting
+        # to several routes is not a thing" - and the client can only connect to one anyway.
+        can_connect = not self.worker.running and picked == 1
+        self.row_menu.entryconfigure(0, state="normal" if can_connect else "disabled")
+        if can_connect:
+            self.row_menu.entryconfigure(0, label=vis(t("menu_connect")))
+        else:
+            self.row_menu.entryconfigure(0, label="")
+        # The label must describe what the click will do: star unless every selected row is starred.
+        if tree is getattr(self, "starred_tree", None):
+            picked_rows = [self.starred[int(i)] for i in tree.selection()
+                           if i.isdigit() and int(i) < len(self.starred)]
+        else:
+            picked_rows = [self.results[int(i)] for i in tree.selection()
+                           if i.isdigit() and int(i) < len(self.results)]
+        keys = {route_key(route_from_result(r) or {}) for r in picked_rows}
+        all_starred = bool(keys) and all(
+            any(route_key(s) == k for s in self.starred) for k in keys)
+        if picked > 1:
+            key = "menu_unstar_n" if all_starred else "menu_star_n"
+        else:
+            key = "menu_unstar" if all_starred else "menu_star"
+        self.row_menu.entryconfigure(1, label=vis(t(key, n=num(picked))))
         try:
             self.row_menu.tk_popup(event.x_root, event.y_root)
         finally:
             self.row_menu.grab_release()
 
     def copy_selected(self, what):
-        r = self.selected_result(self._menu_tree)
-        if not r:
+        """Copies one row, or every selected row when several are picked."""
+        tree = self._menu_tree
+        sel = tree.selection()
+        if tree is getattr(self, "starred_tree", None):
+            rows = [self.starred[int(i)] for i in sel if i.isdigit() and int(i) < len(self.starred)]
+        else:
+            rows = [self.results[int(i)] for i in sel if i.isdigit() and int(i) < len(self.results)]
+        if not rows:
             return
         if what == "route":
-            text = f"{r['city']}  {r['proto']}:{r['port']}"
+            # One route per line: this is what the user pastes into a message or a note.
+            text = "\n".join(
+                f"{r['city']}  {r['proto']}:{r['port']}" if r.get("proto")
+                else f"{r['city']}  (no route)" for r in rows)
         else:
-            text = "\t".join((loc_name(r["city"], r["node"]),) + self.result_values(r))
+            lines = []
+            for r in rows:
+                if tree is getattr(self, "starred_tree", None):
+                    route = f"{r['proto']}:{r['port']}" if r.get("proto") else "–"
+                    ping = f"{r['ping']} {t('ms')}" if r.get("ping") is not None else "–"
+                    lines.append("\t".join((loc_name(r["city"], r["node"]), r["country"], route,
+                                            self.status_label(r["status"]) if r.get("status") else "–",
+                                            ping)))
+                else:
+                    lines.append("\t".join((loc_name(r["city"], r["node"]),) + self.result_values(r)))
+            text = "\n".join(lines)
         self.clipboard_clear()
         self.clipboard_append(text)
         self.toast(t("copied"), "success", ms=1800)
@@ -3117,7 +3579,7 @@ class App(ctk.CTk):
         """Applies the two sidebar switches to the test scope and saves them."""
         self.filter_free = bool(self.sw_sidebar_free.get())
         self.filter_favourites = bool(self.sw_sidebar_fav.get())
-        if self.filter_favourites and not self.favourites:
+        if self.filter_favourites and not self.starred:
             # Turning it on with nothing starred hides every server and the count reads zero with no
             # explanation. Say where the favourites come from instead.
             self.toast(t("favourites_empty_tip"), "warn", ms=3200)
@@ -3125,24 +3587,127 @@ class App(ctk.CTk):
         self.save_all_config()
 
     def toggle_favourite(self, result):
-        """Stars or unstars the server behind a result row, and saves it."""
-        if not result:
+        """Stars or unstars a route (server + proto:port) and saves it.
+
+        Any route can be starred, including one that failed this time: the user may want to keep it
+        and re-test it later with Test Starred.
+        """
+        route = route_from_result(result)
+        if not route:
             return
-        key = server_key(result)
-        if not key:
-            return
-        name = loc_name(result["city"], result["node"])
-        if key in self.favourites:
-            self.favourites.discard(key)
-            self.toast(t("favourite_removed", name=name), "info", ms=2200)
+        key = route_key(route)
+        starred_now = any(route_key(r) == key for r in self.starred)
+        name = f"{loc_name(route['city'], route['node'])} · {route['proto']}:{route['port']}"
+        if starred_now:
+            self.starred = [r for r in self.starred if route_key(r) != key]
+            self.toast(t("favourite_removed", name=name), "info", ms=2400)
         else:
-            self.favourites.add(key)
-            self.toast(t("favourite_added", name=name), "success", ms=2200)
+            self.starred.append(route)
+            self.toast(t("favourite_added", name=name), "success", ms=2400)
         self.save_all_config()
         # A run in progress keeps its queue; the filter only affects the next build.
         if not self.worker_running():
             self.update_scope_preview()
         self.render_hero()
+        self.render_results()
+        self.render_starred()
+
+    def is_starred(self, result):
+        route = route_from_result(result)
+        return bool(route) and any(route_key(r) == route_key(route) for r in self.starred)
+
+    def test_starred_routes(self):
+        """Quick health check: test only the saved routes, and refresh their pings from the results."""
+        routes = self.valid_starred()
+        if not routes:
+            # A synced client favourite has no protocol until we give it one. Use the protocols the
+            # user has enabled, so "Test Starred" can actually test what they synced.
+            plan = self.get_plan()
+            routeless = [r for r in self.starred if not r.get("proto")]
+            if routeless and plan:
+                proto = next(iter(plan))
+                port = plan[proto][0]
+                for r in routeless:
+                    r["proto"], r["port"] = proto, port
+                self.save_all_config()
+                routes = self.valid_starred()
+        if not routes:
+            self.toast(t("nothing_to_test"), "warn", ms=3600)
+            return
+        self.reload_results_table()
+        self.start_job(routes=routes)
+        # Only claim a starred run is in progress if the run actually started: start_job returns
+        # early for a missing CLI or a bad timeout, and the flag would otherwise stay set and make the
+        # end of some later run save the starred list for no reason.
+        self._testing_starred = self.worker.running
+
+    def sync_starred_pings(self):
+        """Persists the pings apply_live_starred recorded during a Test Starred run."""
+        if not getattr(self, "_testing_starred", False):
+            return
+        self._testing_starred = False
+        if self.starred:
+            self.save_all_config()
+            self.render_starred()
+
+    def export_starred(self):
+        """Writes the starred routes to a JSON file the user picks."""
+        if not self.starred:
+            self.toast(t("nothing_to_test"), "warn", ms=3000)
+            return
+        path = filedialog.asksaveasfilename(
+            parent=self, title=t("export_starred"), defaultextension=".json",
+            initialfile="starred-routes.json", filetypes=[("JSON", "*.json"), ("All files", "*.*")])
+        if not path:
+            return
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump({"starred_routes": self.starred}, f, ensure_ascii=False, indent=2)
+        except OSError as e:
+            self.toast(t("import_failed", e=str(e)), "error", ms=3600)
+            return
+        self.toast(t("starred_exported", n=num(len(self.starred)), f=os.path.basename(path)),
+                   "success", ms=3000)
+
+    def import_starred(self):
+        """Adds routes from a JSON file, ignoring ones already starred."""
+        path = filedialog.askopenfilename(
+            parent=self, title=t("import_starred"),
+            filetypes=[("JSON", "*.json"), ("All files", "*.*")])
+        if not path:
+            return
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+        except (OSError, ValueError) as e:
+            self.toast(t("import_failed", e=str(e)), "error", ms=3600)
+            return
+        if isinstance(raw, dict):
+            raw = raw.get("starred_routes") or []
+        incoming = normalise_starred(raw)
+        have = {route_key(r) for r in self.starred}
+        added = [r for r in incoming if route_key(r) not in have]
+        if added:
+            self.starred.extend(added)
+            self.save_all_config()
+            self.update_scope_preview()
+            self.render_starred()
+            self.render_results()
+        self.toast(t("starred_imported", n=num(len(added))), "success", ms=3000)
+
+    def starred_keys(self):
+        """The loc_keys the "favourites only" filter accepts: client favourites AND starred routes.
+
+        A starred route proves the server works, so it belongs in the location filter too; the client
+        favourites are servers the user marked without this app ever testing them.
+        """
+        keys = set(self.client_favs)
+        keys |= {f"{r['country']}|{r['city']}|{r['node']}" for r in self.starred}
+        return keys
+
+    def valid_starred(self):
+        """The starred entries that can actually be tested: a server and a protocol:port."""
+        return [r for r in self.starred if r.get("proto") and r.get("port")]
 
     def update_scope_preview(self, user_change=False):
         if not hasattr(self, "btn_start") or not hasattr(self, "lbl_scope_tests"):
@@ -3383,7 +3948,8 @@ class App(ctk.CTk):
             # These two are owned by the location picker; read from the live filters when it is open.
             "show_free": self._picker_flag("show_free"),
             "show_favourites": self._picker_flag("show_favourites"),
-            "favourites": sorted(self.favourites),
+            "starred_routes": self.starred,
+            "client_favourites": sorted(self.client_favs),
             "filter_free": self.filter_free,
             "filter_favourites": self.filter_favourites,
             "priority_order": list(self.priority_order),
@@ -3517,13 +4083,36 @@ class App(ctk.CTk):
             self.update_scope_preview()
         self.btn_disconnect.configure(state="disabled" if running else "normal")
 
-    def start_job(self):
+    def start_job(self, routes=None):
+        """Starts a run over the current scope, or over `routes` when given (the Starred tab).
+
+        One code path for both: a starred run is the same pipeline with a pre-built work plan and a
+        fixed server set, so timeout/settle/ping/stop-on-success behave identically.
+        """
         if self.worker.running:
             return
-        plan = self.get_plan()
-        if not plan:
-            self.toast(t("need_protocol"), "warn")
-            return
+        starred_run = routes is not None
+        if starred_run:
+            # Fill in a protocol for entries that came from the client (they have none), using the
+            # protocols the user has enabled. That is the only sensible reading of "test this server".
+            active = self.get_plan()
+            for r in routes:
+                if not r.get("proto") and active:
+                    proto = next(iter(active))
+                    r["proto"], r["port"] = proto, active[proto][0]
+            routes = [r for r in routes if r.get("proto") and r.get("port")]
+            plan = {}
+            for r in routes:
+                plan.setdefault(r["proto"], set()).add(int(r["port"]))
+            plan = {proto: sorted(ports) for proto, ports in plan.items()}
+            if not routes:
+                self.toast(t("nothing_to_test"), "warn", ms=3600)
+                return
+        else:
+            plan = self.get_plan()
+            if not plan:
+                self.toast(t("need_protocol"), "warn")
+                return
         cli = self.refresh_cli_status()
         if not cli:
             self.focus_cli_entry()
@@ -3542,31 +4131,46 @@ class App(ctk.CTk):
             self.flag_invalid(self.entry_ping_host, t("bad_host"))
             return
 
-        resume = bool(self.sw_resume.get())
+        if not routes and not self.scope_locations():
+            # Before the "start fresh" prompt and clear_db(): a zero-server scope must not erase results.
+            self.toast(t("nothing_to_test"), "warn", ms=3600)
+            return
+
+        resume = False if starred_run else bool(self.sw_resume.get())
         stored = self.worker.db.get_row_count()
-        if not resume and stored and not ask_yes_no(self, t("start_fresh"), t("start_fresh_q", n=num(stored))):
+        if not starred_run and not resume and stored and not ask_yes_no(
+                self, t("start_fresh"), t("start_fresh_q", n=num(stored))):
             return
 
         self.save_all_config()
-        if not resume:
+        if not starred_run and not resume:
             self.worker.db.clear_db()
-        self.reload_results_table()
+        # A starred run never clears the database: it is a health check, and the rows it writes replace
+        # the old ones for the same route. Asking "start fresh?" or wiping results would destroy a
+        # full sweep just because the user wanted a quick re-test.
+        if not starred_run:
+            self.reload_results_table()
 
         profile_name = self.current_profile_name or "Manual"
         scope_title, _ = self.scope_summary()
         self.run = {"kind": "job", "scope": scope_title, "profile": profile_name,
                     "started": datetime.datetime.now(), "started_ts": time.time(), "stopped": False,
-                    "current": 0, "total": self.test_count()}
+                    "current": 0,
+                    "total": len(routes) if starred_run else self.test_count()}
         self.step = None
         self.set_connected(None)
         opts = {
-            # The sidebar filters narrow the scope; sending raw selected_keys would test everything
-            # while the header advertised the filtered count.
-            "keys": {loc_key(l) for l in self.scope_locations()},
+            # An explicit route list is handed to the worker as-is: it must not be re-expanded into
+            # locations x plan, or the run tests routes nobody asked for.
+            "routes": [{"city": r["city"], "node": r.get("node", ""), "country": r["country"],
+                        "proto": r["proto"], "port": int(r["port"])} for r in routes] if starred_run else None,
+            "keys": (set() if starred_run else {loc_key(l) for l in self.scope_locations()}),
+            "scoped": True,
             "resume": resume, "timeout": timeout, "settle": settle,
             "ping_count": ping_count, "ping_host": host,
             "random_cities": bool(self.sw_random_cities.get()), "chaos_mode": bool(self.sw_chaos.get()),
-            "stop_on_success": bool(self.sw_stop_success.get()), "profile_name": profile_name,
+            "stop_on_success": (False if starred_run else bool(self.sw_stop_success.get())),
+            "profile_name": profile_name,
         }
         self.worker.cli_cmd = cli
         self.worker.start(plan, opts)
@@ -3578,7 +4182,13 @@ class App(ctk.CTk):
         self.progress_bar.show(0)
         self.render_header()
         self.render_insights()
-        self.set_view("Results")
+        # Stay on the Starred tab when the user started the run from there, so the pings update live
+        # in front of them instead of jumping to Results.
+        self.set_view(self.view_after_start())
+
+    def view_after_start(self):
+        """The tab to show when a run begins: the Starred tab if the user is watching it."""
+        return "Starred" if self.view == "Starred" else "Results"
 
     def stop_job(self):
         if not self.worker.running:
@@ -3595,6 +4205,8 @@ class App(ctk.CTk):
         self.set_running_ui(False)
         self.render_header()
         self.render_data()
+        # A "Test Starred" run writes its fresh pings back into the saved routes.
+        self.sync_starred_pings()
         if kept_connection:
             self.set_connected(kept_connection)
             self.log_message("Job finished (connection kept).", "HEADER")
@@ -3611,6 +4223,10 @@ class App(ctk.CTk):
 
     def connect_result(self, r):
         if not r:
+            return
+        if not r.get("proto") or not r.get("port"):
+            # An old plain-location favourite: it names a server but not the route that worked.
+            self.toast(t("favourite_no_route"), "warn", ms=3200)
             return
         if self.worker.running:
             self.toast(t("wait_run"), "warn")

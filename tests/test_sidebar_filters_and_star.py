@@ -21,9 +21,18 @@ class Scope(main.App):
     def __init__(self, locations, selected=(), favourites=(), free=False, fav_only=False):
         self.locations = locations
         self.selected_keys = set(selected)
-        self.favourites = set(favourites)
+        # The filter reads starred routes AND client favourites; this fixture only exercises the
+        # route side, so the client side starts empty.
+        self.starred = []
+        for key in favourites:
+            country, city, node = key.split("|")
+            self.starred.append({"city": city, "node": node, "country": country,
+                                  "proto": "ikev2", "port": 500, "ping": 100})
+        self.client_favs = set()
         self.filter_free = free
         self.filter_favourites = fav_only
+
+    starred_keys = main.App.starred_keys
 
 
 class BareApp(main.App):
@@ -34,6 +43,8 @@ class BareApp(main.App):
         self.config_data = {"last_settings": self.last_settings, "saved_profiles": {}, "cli_path": "",
                             "window": "", "sidebar_open": True, "language": ""}
         self.favourites = set()
+        self.starred = []
+        self.client_favs = set()
         self.filter_free = False
         self.filter_favourites = False
         self.selected_keys = set()
@@ -100,32 +111,67 @@ def test_a_filter_matching_nothing_is_empty_not_everything():
 
 # --- the hero star ---------------------------------------------------------------------------------
 
-def test_server_key_rebuilds_the_loc_key():
-    # Result rows carry city/node/country; the key must match the one loc_key builds.
-    result = {"country": "Thailand", "city": "Bangkok", "node": "Lumphini"}
-    assert main.server_key(result) == main.loc_key(loc("Thailand", "Bangkok", "Lumphini"))
+def test_route_key_carries_the_protocol_and_port():
+    # In a filtered network the winning detail is the route, so it must be part of the identity.
+    a = {"country": "Romania", "city": "Bucharest", "node": "No Vampires", "proto": "ikev2", "port": 500}
+    b = dict(a, proto="stealth", port=443)
+    assert main.route_key(a) != main.route_key(b)
+    assert main.route_key(a) == "Romania|Bucharest|No Vampires|ikev2:500"
 
 
-def test_server_key_handles_no_result():
-    assert main.server_key(None) is None
-    assert main.server_key({}) is None
+def test_route_from_result_keeps_the_full_tuple():
+    result = {"country": "Romania", "city": "Bucharest", "node": "No Vampires", "proto": "ikev2",
+              "port": 500, "ping": 151.4, "status": "SUCCESS", "duration": 3.2, "loss": 0}
+    assert main.route_from_result(result) == {"city": "Bucharest", "node": "No Vampires",
+                                              "country": "Romania", "proto": "ikev2", "port": 500,
+                                              "ping": 151, "status": "SUCCESS"}
+
+
+def test_route_from_result_handles_no_result():
+    assert main.route_from_result(None) is None
+    assert main.route_from_result({}) is None
 
 
 def test_the_star_matches_a_starred_result():
-    starred = {"Thailand|Bangkok|Lumphini"}
-    result = {"country": "Thailand", "city": "Bangkok", "node": "Lumphini"}
-    assert main.server_key(result) in starred
+    starred = [{"city": "Bucharest", "node": "No Vampires", "country": "Romania", "proto": "ikev2",
+                "port": 500, "ping": 151}]
+    same = {"country": "Romania", "city": "Bucharest", "node": "No Vampires", "proto": "ikev2",
+            "port": 500, "ping": 999}  # ping differs: still the same route
+    other = dict(same, proto="stealth", port=443)  # same server, different route: not starred
+    keys = {main.route_key(r) for r in starred}
+    assert main.route_key(main.route_from_result(same)) in keys
+    assert main.route_key(main.route_from_result(other)) not in keys
+
+
+# --- backward compatibility -------------------------------------------------------------------------
+
+def test_an_old_plain_favourite_is_upgraded():
+    # Starred before this change: a bare "Country|City|Node" string, no route.
+    upgraded = main.normalise_starred(["Romania|Bucharest|No Vampires"])
+    assert upgraded == [{"city": "Bucharest", "node": "No Vampires", "country": "Romania",
+                         "proto": "", "port": 0, "ping": None}]
+
+
+def test_a_new_route_survives_normalisation():
+    route = {"city": "Bucharest", "node": "No Vampires", "country": "Romania", "proto": "ikev2",
+             "port": 500, "ping": 151, "status": None}
+    assert main.normalise_starred([route]) == [route]
+
+
+def test_damaged_entries_are_dropped_not_crashed_on():
+    assert main.normalise_starred([None, 42, "no-pipes-here", {}, {"city": "x"}]) == []
+    assert main.normalise_starred(None) == []
 
 
 # --- persistence ------------------------------------------------------------------------------------
 
 def test_the_new_settings_are_saved_and_default_off():
     defaults = main.ConfigManager.default_settings()
-    for key in ("favourites", "filter_free", "filter_favourites"):
+    for key in ("starred_routes", "filter_free", "filter_favourites"):
         assert key in defaults, f"{key} must be persisted"
     assert defaults["filter_free"] is False
     assert defaults["filter_favourites"] is False
-    assert defaults["favourites"] == []
+    assert defaults["starred_routes"] == []
 
 
 def test_save_all_config_syncs_last_settings(tmp_path, monkeypatch):
@@ -136,25 +182,29 @@ def test_save_all_config_syncs_last_settings(tmp_path, monkeypatch):
     """
     monkeypatch.setattr(main, "CONFIG_FILE", str(tmp_path / "config.json"))
     app = BareApp()
-    app.favourites.add("Thailand|Bangkok|Lumphini")
+    app.starred.append({"city": "Bucharest", "node": "No Vampires", "country": "Romania",
+                        "proto": "ikev2", "port": 500, "ping": 151})
     app.save_all_config()
-    assert app.last_settings["favourites"] == ["Thailand|Bangkok|Lumphini"]
+    assert app.last_settings["starred_routes"] == app.starred
+    assert app.last_settings["starred_routes"][0]["proto"] == "ikev2"
 
     # Reopening the picker reads last_settings, exactly like a restart would.
-    assert app.last_settings["favourites"] == ["Thailand|Bangkok|Lumphini"]
+    assert app.last_settings["starred_routes"][0]["port"] == 500
 
 
 def test_a_favourite_survives_a_save_and_load_round_trip(tmp_path, monkeypatch):
     # The whole point of item 1: close the dialog, restart, favourites are still there.
     monkeypatch.setattr(main, "CONFIG_FILE", str(tmp_path / "config.json"))
     settings = main.ConfigManager.default_settings()
-    settings["favourites"] = ["Thailand|Bangkok|Lumphini"]
+    route = {"city": "Bucharest", "node": "No Vampires", "country": "Romania", "proto": "ikev2",
+             "port": 500, "ping": 151}
+    settings["starred_routes"] = [route]
     settings["filter_favourites"] = True
     main.ConfigManager.save_config({"last_settings": settings, "saved_profiles": {}, "cli_path": "",
                                     "window": "", "sidebar_open": True, "language": ""})
 
     loaded = main.ConfigManager.load_config()["last_settings"]
-    assert loaded["favourites"] == ["Thailand|Bangkok|Lumphini"]
+    assert loaded["starred_routes"] == [route]
     assert loaded["filter_favourites"] is True
 
 
