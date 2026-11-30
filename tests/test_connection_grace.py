@@ -114,3 +114,101 @@ def test_a_stuck_connecting_route_costs_at_most_the_timeout():
     clock = Clock()
     Waiter(clock, [CONNECTING] * 500).wait_for_connection(0.0, timeout=10)
     assert clock.now() <= 10 + 1
+
+
+CHECKING = "Login:       Logged in\nConnection:  Connected to Prague (checking the connection)\n"
+CONNECTING_ONLY = "Login:       Logged in\nConnection:  Connecting to Prague\n"
+CONNECTED_ONLY = "Login:       Logged in\nConnection:  Connected to Prague\n"
+DISCONNECTED_ONLY = "Login:       Logged in\nConnection:  Disconnected\n"
+# A bare "Connecting" with no city: the client let go of the server it was told to use.
+BARE_CONNECTING = "Login:       Logged in\nConnection:  Connecting\n"
+
+
+def test_a_client_that_let_go_of_the_server_ends_the_wait():
+    # Measured with the real CLI: after a failed tunnel test the status drops to a bare "Connecting"
+    # with no city name and stays there for ever. That bare word is the give-up signal. The earlier
+    # rule keyed off "checking" being followed by any non-connected line, which also fired for the
+    # named "Connecting to <city>" that a working route passes through on its way to a second test.
+    clock = Clock()
+    worker = Waiter(clock, [CONNECTING_ONLY] + [CHECKING] * 14 + [BARE_CONNECTING] * 40)
+    ok, _ = worker.wait_for_connection(0.0, timeout=30)
+    assert ok is False
+    assert clock.now() <= 20, f"waited {clock.now()}s; the client had let go at ~15s"
+
+
+def test_a_brief_bare_connecting_dip_is_a_retry_not_a_failure():
+    # The working route's measured sequence includes a two-second dip into bare "Connecting" between
+    # two tunnel tests, and then it connects. Anything that reads the dip as a verdict throws away
+    # the only kind of route this network has.
+    clock = Clock()
+    statuses = ([CONNECTING_ONLY] + [CHECKING] * 5 + [BARE_CONNECTING] * 2
+                + [CHECKING] * 6 + [CONNECTED_ONLY] * 4)
+    ok, _ = Waiter(clock, statuses).wait_for_connection(0.0, timeout=30)
+    assert ok is True
+
+
+def test_a_named_connecting_that_goes_on_is_not_a_give_up():
+    # "Connecting to Prague" is the client still working on that server: it gets its whole budget.
+    clock = Clock()
+    worker = Waiter(clock, [CONNECTING_ONLY] * 200)
+    ok, _ = worker.wait_for_connection(0.0, timeout=10)
+    assert ok is False
+    assert clock.now() <= 11
+
+
+def test_a_tunnel_test_that_succeeds_is_still_a_connection():
+    clock = Clock()
+    worker = Waiter(clock, [CHECKING] * 3 + [CONNECTED_ONLY] * 5)
+    ok, _ = worker.wait_for_connection(0.0, timeout=30)
+    assert ok is True
+    assert clock.now() < 15
+
+
+def test_the_early_exit_needs_the_checking_stage_first():
+    # A route that never reached "checking" must not be cut short by this rule; it keeps the old
+    # behaviour (give up at DROPPED_REQUEST_GRACE when the request was never picked up).
+    clock = Clock()
+    worker = Waiter(clock, [DISCONNECTED_ONLY] * 60)
+    ok, _ = worker.wait_for_connection(0.0, timeout=30)
+    assert ok is False
+    assert clock.now() <= main.DROPPED_REQUEST_GRACE + 2
+
+
+def test_disconnected_is_the_clients_own_verdict_and_ends_the_wait():
+    # Measured with windscribe-cli on this machine: a dead route answers "Connecting to Adelaide -
+    # Oval" and then says "Disconnected" at ~18s, with no "checking" stage at all. The app used to
+    # ignore that word and burn the rest of a 30s budget.
+    clock = Clock()
+    worker = Waiter(clock, [CONNECTING_ONLY] * 15 + [DISCONNECTED_ONLY] * 40)
+    ok, _ = worker.wait_for_connection(0.0, timeout=30)
+    assert ok is False
+    assert clock.now() <= 20, f"waited {clock.now()}s for a verdict the client gave at ~18s"
+
+
+def test_a_slow_route_is_not_cut_off_mid_tunnel_test():
+    # A working route here needs ~53s: 11s of "Connecting", 12s of "checking", a brief fall back to
+    # "Connecting", then 26s of "checking" again before it settles. The user's 30s timeout used to
+    # kill it in the middle of the first tunnel test.
+    clock = Clock()
+    statuses = ([CONNECTING_ONLY] * 11 + [CHECKING] * 12 + [CONNECTING_ONLY] * 2
+                + [CHECKING] * 26 + [CONNECTED_ONLY] * 4)
+    ok, duration = Waiter(clock, statuses).wait_for_connection(0.0, timeout=30)
+    assert ok is True, "a route that finishes its tunnel test must not be reported as a timeout"
+    assert 40 < duration < 70
+
+
+def test_the_tunnel_test_grace_has_a_ceiling():
+    # A client wedged in "checking" for ever must not hold up a run of thousands of tests.
+    clock = Clock()
+    ok, _ = Waiter(clock, [CHECKING] * 5000).wait_for_connection(0.0, timeout=30)
+    assert ok is False
+    assert clock.now() <= main.MAX_ROUTE_SECONDS + 2
+
+
+def test_a_connection_after_the_tunnel_test_is_still_proved_by_the_ping():
+    # Guard against the grace turning into "assume connected": a route that reaches Connected only
+    # after the tunnel test still has to survive the stability reads.
+    clock = Clock()
+    statuses = [CHECKING] * 5 + [CONNECTED_ONLY] * 10
+    ok, _ = Waiter(clock, statuses).wait_for_connection(0.0, timeout=5)
+    assert ok is True

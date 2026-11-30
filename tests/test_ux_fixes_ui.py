@@ -10,6 +10,8 @@ Skipped where there is no display.
 import os
 import sys
 
+import main
+
 import pytest
 
 needs_display = pytest.mark.skipif(
@@ -199,7 +201,7 @@ def test_connect_stays_available_for_one_selected_row(real_app):
 
 
 @needs_display
-def test_connect_entry_is_gone_on_a_multi_selection(real_app):
+def test_connect_entry_is_disabled_not_blanked_on_a_multi_selection(real_app):
     # Disabling the entry still draws a greyed line, which the user reads as "the option is there".
     # It is emptied instead: connecting to several routes is not a thing the client can do.
     real_app.results = [{"id": i, "city": f"C{i}", "node": f"n{i}", "country": "X", "proto": "ikev2",
@@ -220,7 +222,9 @@ def test_connect_entry_is_gone_on_a_multi_selection(real_app):
     finally:
         real_app.tree.identify_row = original
 
-    assert real_app.row_menu.entrycget(0, "label") == "", "no connect entry on a multi-selection"
+    # Disabled, not blanked: a blank label left an empty line at the top of the menu that read as a
+    # rendering fault. The entry stays visible and greyed, which says what it means.
+    assert real_app.row_menu.entrycget(0, "label") == main.vis(main.t("menu_connect"))
     assert real_app.row_menu.entrycget(0, "state") == "disabled"
 
 
@@ -266,3 +270,154 @@ def test_starring_a_mixed_selection_goes_one_way(real_app):
     real_app.tree.selection_set(rows)
     real_app.star_selected(real_app.tree)
     assert real_app.starred == [], "and once all are starred, the same action clears them"
+
+
+@needs_display
+def test_ctrl_a_works_on_the_focused_table(real_app):
+    # The binding used to live only on the trees, so the key did nothing unless the tree had been
+    # clicked. It is on the window now, and the handler picks the table from the focus.
+    real_app.results = [{"id": i, "city": f"C{i}", "node": f"n{i}", "country": "X",
+                         "proto": "ikev2", "port": 500 + i, "status": "SUCCESS",
+                         "duration": 1.0, "ping": 90, "loss": 0} for i in range(4)]
+    real_app.set_view("Results")
+    real_app.render_results()
+    real_app.update()
+    real_app.tree.focus_set()
+    real_app.update()
+
+    real_app._on_ctrl_a_table(type("E", (), {"widget": real_app.tree})())
+    assert len(real_app.tree.selection()) == 4
+
+
+@needs_display
+def test_ctrl_a_in_the_search_box_is_left_to_the_entry(real_app):
+    real_app.results = [{"id": 0, "city": "C0", "node": "n0", "country": "X", "proto": "ikev2",
+                         "port": 500, "status": "SUCCESS", "duration": 1.0, "ping": 90, "loss": 0}]
+    real_app.render_results()
+    real_app.update()
+    real_app.tree.selection_set(())
+    real_app.entry_search.focus_set()
+    real_app.update()
+
+    result = real_app._on_ctrl_a_table(type("E", (), {"widget": real_app.entry_search})())
+    assert result is None, "the dialog must not swallow the key from the entry"
+    assert real_app.tree.selection() == ()
+
+
+@needs_display
+def test_ctrl_a_with_focus_elsewhere_uses_the_visible_tab(real_app):
+    real_app.starred = [{"city": "A", "node": "a", "country": "X", "proto": "ikev2", "port": 500,
+                         "ping": 1},
+                        {"city": "B", "node": "b", "country": "X", "proto": "ikev2", "port": 501,
+                         "ping": 2}]
+    real_app.set_view("Starred")
+    real_app.render_starred()
+    real_app.update()
+
+    # A previous test in this module left the keyboard on a tree; the real user can too, by clicking
+    # the Results table and then switching tabs. Hand the focus back to the window first, which is
+    # the state this test is about.
+    real_app.focus_set()
+    real_app.update()
+    real_app.starred_tree.selection_set(())
+
+    real_app._on_ctrl_a_table(type("E", (), {"widget": real_app})())
+    assert len(real_app.starred_tree.selection()) == 2
+
+
+@needs_display
+def test_the_window_itself_owns_the_ctrl_a_binding(real_app):
+    # bound on the toplevel, so it fires whatever widget was clicked last
+    assert real_app.bind("<Control-a>")
+    assert real_app.bind("<Control-A>")
+
+
+@needs_display
+def test_ctrl_a_is_bound_on_every_path_that_can_carry_it(real_app):
+    # Tk delivers a key to the widget, then its class, then the toplevel, then "all". Binding only on
+    # the trees meant the key was dead whenever a table did not have the keyboard, and binding only
+    # on the window left it dead for any widget outside that toplevel. All three are bound now.
+    for tree in (real_app.tree, real_app.best_tree, real_app.starred_tree):
+        assert tree.bind("<Control-a>"), "a table must select its own rows"
+    assert real_app.bind("<Control-a>"), "the window must catch it elsewhere"
+    assert "<Control-Key-a>" in real_app.bind_class("all"), "and the 'all' tag must catch the rest"
+
+
+@needs_display
+def test_ctrl_a_twice_is_harmless(real_app):
+    # Several bindings can fire for one key press; selecting all rows twice must not undo anything.
+    real_app.results = [{"id": i, "city": f"C{i}", "node": f"n{i}", "country": "X",
+                         "proto": "ikev2", "port": 500 + i, "status": "SUCCESS",
+                         "duration": 1.0, "ping": 90, "loss": 0} for i in range(3)]
+    real_app.set_view("Results")
+    real_app.render_results()
+    real_app.update()
+    real_app.tree.focus_set()
+    real_app.update()
+    ev = type("E", (), {"widget": real_app.tree})()
+    real_app._on_ctrl_a_table(ev)
+    first = len(real_app.tree.selection())
+    real_app._on_ctrl_a_table(ev)
+    assert len(real_app.tree.selection()) == first == 3
+
+
+@needs_display
+def test_ctrl_a_works_under_a_persian_keyboard_layout(real_app):
+    # Under a Persian layout Tk reports the key as a different keysym, so <Control-a> never matched
+    # and the shortcut was dead. The virtual-key code is the same on every layout.
+    real_app.results = [{"id": i, "city": f"C{i}", "node": f"n{i}", "country": "X",
+                         "proto": "ikev2", "port": 500 + i, "status": "SUCCESS",
+                         "duration": 1.0, "ping": 90, "loss": 0} for i in range(5)]
+    real_app.set_view("Results")
+    real_app.render_results()
+    real_app.update()
+    real_app.tree.focus_set()
+    real_app.update()
+
+    class PersianEvent:
+        widget = real_app.tree
+        keysym = "Persian_sheen"       # what Ctrl+A looks like with a Persian layout
+        keycode = 65                   # the physical A key
+        state = 0x4                    # Ctrl held
+    real_app._on_key_press(PersianEvent())
+    assert len(real_app.tree.selection()) == 5
+
+
+@needs_display
+def test_a_plain_key_does_not_select_rows(real_app):
+    real_app.results = [{"id": 0, "city": "C0", "node": "n0", "country": "X", "proto": "ikev2",
+                         "port": 500, "status": "SUCCESS", "duration": 1.0, "ping": 90, "loss": 0}]
+    real_app.render_results()
+    real_app.update()
+    real_app.tree.selection_set(())
+    real_app.tree.focus_set()
+    real_app.update()
+
+    class PlainA:
+        widget = real_app.tree
+        keysym = "a"
+        keycode = 65
+        state = 0x0                    # no Ctrl
+    real_app._on_key_press(PlainA())
+    assert real_app.tree.selection() == ()
+
+
+@needs_display
+def test_the_connect_entry_keeps_its_label_on_a_multi_selection(real_app):
+    # It used to be blanked, which left an unexplained empty line at the top of the menu.
+    real_app.results = [{"id": i, "city": f"C{i}", "node": f"n{i}", "country": "X",
+                         "proto": "ikev2", "port": 500 + i, "status": "SUCCESS",
+                         "duration": 1.0, "ping": 90, "loss": 0} for i in range(3)]
+    real_app.set_view("Results")
+    real_app.render_results()
+    real_app.update()
+    real_app.tree.selection_set(real_app.tree.get_children()[:2])
+    real_app.row_menu.tk_popup = lambda *a, **k: None
+    real_app.row_menu.grab_release = lambda *a, **k: None
+
+    class Ev:
+        y = real_app.tree.bbox(real_app.tree.get_children()[0])[1] + 4
+        x_root = y_root = 0
+    real_app.show_row_menu(Ev(), real_app.tree)
+    assert real_app.row_menu.entrycget(0, "label") == main.vis(main.t("menu_connect"))
+    assert real_app.row_menu.entrycget(0, "state") == "disabled"

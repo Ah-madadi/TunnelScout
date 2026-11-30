@@ -109,6 +109,22 @@ DROPPED_REQUEST_GRACE = 6
 # three consecutive confirmation polls are the reason it can arrive that late at all.
 CONNECT_GRACE_SECONDS = 4
 
+# Windscribe's own tunnel test runs for about 14 seconds after the interface is up, and its outcome is
+# the client's verdict on the route. While it is running the user's timeout is not a reason to stop:
+# measured on this machine, a route that works ("Cleveland - King James", ikev2:500) needed 53 seconds
+# end to end and was being cut off at 30, and a route that fails drops out at ~18. The window is
+# counted from the last "checking" reading, so a fresh test extends it.
+TUNNEL_TEST_GRACE = 20
+# Backstop for one route, whatever the status says. Without it a client that sits in "checking" for
+# ever - a stuck service, a wedged GUI - would hold up a run of thousands of tests indefinitely.
+MAX_ROUTE_SECONDS = 120
+
+# A bare "Connecting" is Windscribe saying it let go of the server it was told to use. It is not
+# instant bad news - a route that works was measured dipping into it for ~2s before resuming its
+# tunnel test - but once the word persists the client has nothing left to try and the route is dead.
+# Three readings is longer than that dip and far shorter than waiting out a timeout.
+DROPPED_SERVER_READS = 3
+
 DEFAULT_PROTOCOLS = {
     "wireguard": [443, 80, 53, 123, 1194, 65142],
     "ikev2": [500],
@@ -816,29 +832,68 @@ class WindscribeWorker:
         seen = 0
         picked_up = False
         ever_connected = False
+        checking = False
+        bare_connecting = 0                  # consecutive readings of a bare "Connecting"
         give_up_at = start_time + min(timeout, DROPPED_REQUEST_GRACE)
-        deadline = start_time + timeout
-        # The grace window only opens for a connection that is genuinely forming: the status showed
-        # "Connected to" at least once. A route that never answered must still stop at the deadline,
-        # not hang here - that would freeze the whole run on its first dead route.
+        # The user's timeout is a budget for the handshake to *start*, not a hard cap on a route that
+        # is demonstrably in the middle of Windscribe's own tunnel test. Two numbers bound the wait:
+        # the user's timeout, and MAX_ROUTE_SECONDS as a backstop so one pathological route cannot
+        # stall a 7000-test run.
         grace_until = None
+        checking_until = None
         while True:
             now = self.now()
-            if now - start_time >= timeout:
+            extra = max(filter(None, (grace_until, checking_until)), default=None)
+            if now - start_time >= timeout and (extra is None or now >= extra):
                 if ever_connected and grace_until is None:
-                    grace_until = deadline + CONNECT_GRACE_SECONDS
+                    grace_until = min(start_time + timeout + CONNECT_GRACE_SECONDS,
+                                      start_time + MAX_ROUTE_SECONDS)
                     self.log("Still confirming the connection; waiting a moment longer.", "WARN")
-                if grace_until is None or now >= grace_until:
-                    return False, 0.0
+                    continue
+                return False, 0.0
             _, out = self.run_cli(["status"])
             up = out.upper()
             if "CONNECTING TO" in up or "CONNECTED TO" in up:
                 picked_up = True
+            # Two different "Connecting" states, and the difference is the city name. "Connecting to
+            # Cleveland - King James" means the client is trying that server; a bare "Connecting"
+            # means it has let go of the server. A brief dip is a retry - measured here, the working
+            # route fell back to bare "Connecting" for about two seconds and then resumed its tunnel
+            # test - but it never comes back: after a failed test the status stays on that bare word
+            # indefinitely. So the word is the give-up signal only once it persists.
+            if picked_up and checking and "CONNECTING TO" not in up and "CONNECTED TO" not in up \
+                    and "CONNECTING" in up:
+                bare_connecting += 1
+                if bare_connecting >= DROPPED_SERVER_READS:
+                    self.log("Windscribe dropped this server; the route is not usable.", "FAILURE")
+                    return False, 0.0
+            else:
+                bare_connecting = 0
+            if "CHECKING THE CONNECTION" in up:
+                checking = True
+                # The tunnel test itself is the client's verdict and it is worth waiting for: a route
+                # that passes reaches "Connected" a few seconds later, and one that fails drops to
+                # Disconnected. While it runs, the user's timeout is not a reason to stop - measured
+                # here, a working route needed 53s end to end and was being cut at 30. Counted from
+                # the last "checking" reading, so a fresh test extends the window.
+                checking_until = min(self.now() + TUNNEL_TEST_GRACE, start_time + MAX_ROUTE_SECONDS)
+            # A bare "Connecting" after the tunnel test is Windscribe retrying, not giving up: the
+            # measured sequence for a slow-but-working route is connecting, 12s of checking, two
+            # seconds back at Connecting, then 26s of checking again before it settles. Treating
+            # that dip as a failure - which an earlier rule did - killed exactly the routes worth
+            # keeping. The client's only unambiguous verdict is "Disconnected", checked below.
             connected_now = self.is_connected_output(out)
             ever_connected = ever_connected or connected_now
             seen = seen + 1 if connected_now else 0
             if seen >= stable_reads:
                 return True, self.now() - start_time
+            # "Disconnected" is the client's own verdict, and it arrives well before any timeout we
+            # could pick: a route that never got as far as a tunnel test ends here at ~18s, and one
+            # that failed the test ends here too. Both used to burn the rest of the budget because
+            # only the "checking" pattern was recognised. Waiting past this point tests nothing.
+            if picked_up and "DISCONNECTED" in up:
+                self.log("Windscribe gave up on this route.", "FAILURE")
+                return False, 0.0
             if not picked_up and self.now() >= give_up_at:
                 return False, 0.0          # the request went nowhere; do not burn the timeout
             if self.stop_event.wait(1):
@@ -2769,10 +2824,22 @@ class App(ctk.CTk):
             if platform.system() == "Darwin":
                 tree.bind("<Button-2>", lambda e, tr=tree: self.show_row_menu(e, tr))
         self.starred_tree.bind("<Delete>", lambda _e: self.unstar_selected(self.starred_tree))
-        # Ctrl+A selects every row of whichever table has focus.
+        # Ctrl+A, bound on all three paths on purpose: the per-tree bindings cover the case where the
+        # table has the keyboard, the window binding covers the rest of the dialog, and bind_all
+        # covers a widget neither of those is an ancestor of. Any one of them firing is enough; the
+        # handler is idempotent (selecting all rows twice selects the same rows).
         for tree in (self.tree, self.best_tree, self.starred_tree):
             tree.bind("<Control-a>", lambda _e, tr=tree: self.select_all_rows(tr))
             tree.bind("<Control-A>", lambda _e, tr=tree: self.select_all_rows(tr))
+        self.bind("<Control-a>", self._on_ctrl_a_table)
+        self.bind("<Control-A>", self._on_ctrl_a_table)
+        self.bind_all("<Control-a>", self._on_ctrl_a_table, add="+")
+        self.bind_all("<Control-A>", self._on_ctrl_a_table, add="+")
+        # <Control-a> only matches when the layout produces the Latin "a" keysym, so the shortcut is
+        # dead for anyone typing in Persian or Russian - a real complaint, not a corner case. The
+        # virtual key code for the A key is 65 on every Windows layout, so this watches the raw key
+        # instead of the character it would have typed.
+        self.bind_all("<KeyPress>", self._on_key_press, add="+")
 
         self.row_menu = tk.Menu(self, tearoff=0, bg=INPUT, fg=TEXT, activebackground=SELECTED,
                                 activeforeground=TEXT, bd=0, font=sans(10))
@@ -3319,6 +3386,47 @@ class App(ctk.CTk):
             return self.starred[idx] if 0 <= idx < len(self.starred) else None
         return self.results[idx] if 0 <= idx < len(self.results) else None
 
+    VK_A = 65          # Windows virtual-key code for the A key, the same on every keyboard layout
+
+    def _on_key_press(self, event):
+        """Layout-independent Ctrl+A.
+
+        Tk matches <Control-a> against the character the layout produced, so with a Persian or Russian
+        layout the key arrives as a different keysym and the shortcut silently does nothing. The
+        virtual-key code is a property of the physical key, so this fires whatever is on screen.
+        """
+        if event.keycode == self.VK_A and (event.state & 0x4):     # 0x4 = Ctrl
+            # select_all_rows is idempotent, so also letting the <Control-a> bindings fire is
+            # harmless; swallowing the key here would break Ctrl+A in an entry on some platforms.
+            return self._on_ctrl_a_table(event)
+
+    def _on_ctrl_a_table(self, event):
+        """Ctrl+A anywhere in the window: act on the tree that has the focus.
+
+        A binding on the toplevel fires no matter which widget was clicked last, so this is what makes
+        the shortcut dependable. In the search box the key still means "select my text", and in a
+        table it selects that table's rows.
+        """
+        focused = self.focus_get()
+        # ttk.Entry and tk.Entry are unrelated classes; both mean "the user is typing".
+        if isinstance(focused, (tk.Entry, ttk.Entry)):
+            return None                      # let the entry handle its own select-all
+        trees = (self.tree, self.best_tree, self.starred_tree)
+        for tree in trees:
+            if (focused is tree or (focused is not None and str(focused).startswith(str(tree)))) \
+                    and tree.winfo_ismapped():
+                self.select_all_rows(tree)
+                return "break"
+        # No table has the focus. Use the tab the user is actually looking at: after switching tabs
+        # the keyboard focus stays on whichever table was clicked last, which may now be hidden.
+        if self.view == "Starred":
+            self.select_all_rows(self.starred_tree)
+        elif self.view == "Best routes":
+            self.select_all_rows(self.best_tree)
+        else:
+            self.select_all_rows(self.tree)
+        return "break"
+
     def select_all_rows(self, tree):
         """Ctrl+A in a results table: select every row currently listed."""
         rows = tree.get_children()
@@ -3396,11 +3504,11 @@ class App(ctk.CTk):
         # line in the menu, which reads as "this exists but I am not allowed" rather than "connecting
         # to several routes is not a thing" - and the client can only connect to one anyway.
         can_connect = not self.worker.running and picked == 1
-        self.row_menu.entryconfigure(0, state="normal" if can_connect else "disabled")
-        if can_connect:
-            self.row_menu.entryconfigure(0, label=vis(t("menu_connect")))
-        else:
-            self.row_menu.entryconfigure(0, label="")
+        # The entry keeps its label and is only disabled. Blanking the label left an unexplained
+        # empty line at the top of the menu, which reads as a rendering fault rather than as
+        # "connecting to several routes at once is not a thing".
+        self.row_menu.entryconfigure(
+            0, state="normal" if can_connect else "disabled", label=vis(t("menu_connect")))
         # The label must describe what the click will do: star unless every selected row is starred.
         if tree is getattr(self, "starred_tree", None):
             picked_rows = [self.starred[int(i)] for i in tree.selection()
