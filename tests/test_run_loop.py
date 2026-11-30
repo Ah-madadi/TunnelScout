@@ -164,13 +164,16 @@ def test_every_location_is_tested_when_they_all_fail(monkeypatch):
     assert not any("Critical Error" in msg for _tag, msg in worker.logs)
 
 
-def test_connected_but_no_traffic_is_a_failure(monkeypatch):
+def test_connected_but_no_traffic_is_a_drop_not_a_timeout(monkeypatch):
+    # The handshake worked and then the tunnel died. That is a different fact about the route than a
+    # timeout, and recording it as FAILURE put it in the table as "Timed out" - which hid the 140
+    # routes that did connect on a network where only 13% of routes work.
     connected = ("Login:       Logged in\n"
                  "Connection:  Connected to Melbourne - Yarra\n"
                  "Protocol:    IKEv2:500\n")
     worker = FakeWorker([connected] * 10, ping_works=False)
     drive(worker, monkeypatch)
-    assert worker.app.results[-1]["status"] == "FAILURE"
+    assert worker.app.results[-1]["status"] == "DROPPED"
 
 
 def test_connected_with_traffic_is_a_success(monkeypatch):
@@ -190,3 +193,16 @@ def test_stop_on_success_ignores_a_failed_route(monkeypatch):
     monkeypatch.setattr(main.LocationManager, "load_locations", staticmethod(lambda: ONE_LOCATION))
     worker._run({"ikev2": [500]}, opts)
     assert worker.app.finished[0] is None, "stop_on_success kept a failed route"
+
+
+def test_the_batch_log_names_the_city_it_connected_to(monkeypatch):
+    # "Connected in 12.2s" carries no city, so a log reader (or anyone reconstructing what worked)
+    # cannot tie the line to a route. The single-route path always named it; the batch path did not.
+    connected = ("Login:       Logged in\n"
+                 "Connection:  Connected to Melbourne - Yarra\n"
+                 "Protocol:    IKEv2:500\n")
+    worker = FakeWorker([connected] * 10, ping_works=True)
+    drive(worker, monkeypatch)
+    success = [msg for tag, msg in worker.logs if tag == "SUCCESS" and msg.startswith("Connected to")]
+    assert success, f"no success line named the city; got {[m for _, m in worker.logs]}"
+    assert "Melbourne" in success[0]

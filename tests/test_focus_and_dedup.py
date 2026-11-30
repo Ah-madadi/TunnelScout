@@ -143,11 +143,13 @@ class MenuState:
     def _configure(self, index, **kw):
         if index == 0:
             self.connect_state = kw.get("state", getattr(self, "connect_state", "normal"))
+            self.connect_label = kw.get("label", getattr(self, "connect_label", ""))
 
     def worker_running(self):
         return self._running
 
     show_row_menu = main.App.show_row_menu
+    result_at = main.App.result_at          # the label asks it which server is under the cursor
 
 
 def popup(tree_app):
@@ -160,11 +162,16 @@ def popup(tree_app):
         tree_app.row_menu.tk_popup = original_popup
 
 
-def test_connect_is_disabled_for_a_multi_selection():
+def test_connect_says_why_it_cannot_act_on_a_multi_selection():
+    # Kept enabled on purpose. Tk on Windows cannot grey a menu entry (no -disabledforeground), so a
+    # disabled entry looks exactly like an enabled one and simply does nothing when clicked - which
+    # is what "Connect (one route at a time) does not work" turned out to mean. The wording is the
+    # signal; the click is refused in connect_selected, which also covers double-click.
     app = MenuState(["a", "b"])
     app.row_menu.tk_popup = lambda *a, **k: None
     popup(app)
-    assert app.connect_state == "disabled"
+    assert app.connect_state == "normal"
+    assert app.connect_label == main.vis(main.t("menu_connect", place=main.t("this_route")))
 
 
 def test_connect_is_available_for_a_single_row():
@@ -172,13 +179,15 @@ def test_connect_is_available_for_a_single_row():
     app.row_menu.tk_popup = lambda *a, **k: None
     popup(app)
     assert app.connect_state == "normal"
+    # one label for both cases now: it always names the server a click will use
+    assert app.connect_label == main.vis(main.t("menu_connect", place=main.t("this_route")))
 
 
-def test_connect_is_disabled_while_a_run_is_active():
+def test_connect_says_why_it_cannot_act_while_a_run_is_active():
     app = MenuState(["a"], running=True)
     app.row_menu.tk_popup = lambda *a, **k: None
     popup(app)
-    assert app.connect_state == "disabled"
+    assert app.connect_label == main.vis(main.t("menu_connect", place=main.t("this_route")))
 
 
 # --- 3. one row per route in Results ------------------------------------------------------------

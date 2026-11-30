@@ -122,7 +122,10 @@ def test_route_key_carries_the_protocol_and_port():
 def test_route_from_result_keeps_the_full_tuple():
     result = {"country": "Romania", "city": "Bucharest", "node": "No Vampires", "proto": "ikev2",
               "port": 500, "ping": 151.4, "status": "SUCCESS", "duration": 3.2, "loss": 0}
-    assert main.route_from_result(result) == {"city": "Bucharest", "node": "No Vampires",
+    got = main.route_from_result(result)
+    # tested_at is stamped at star time, so it cannot be in a literal expectation
+    assert got.pop("tested_at")
+    assert got == {"city": "Bucharest", "node": "No Vampires",
                                               "country": "Romania", "proto": "ikev2", "port": 500,
                                               "ping": 151, "status": "SUCCESS"}
 
@@ -155,7 +158,9 @@ def test_an_old_plain_favourite_is_upgraded():
 def test_a_new_route_survives_normalisation():
     route = {"city": "Bucharest", "node": "No Vampires", "country": "Romania", "proto": "ikev2",
              "port": 500, "ping": 151, "status": None}
-    assert main.normalise_starred([route]) == [route]
+    got = main.normalise_starred([route])
+    assert all(r.pop("tested_at", None) is not None for r in got)
+    assert got == [route]
 
 
 def test_damaged_entries_are_dropped_not_crashed_on():

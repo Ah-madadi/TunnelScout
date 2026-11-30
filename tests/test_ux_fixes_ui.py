@@ -176,7 +176,7 @@ def test_connect_is_disabled_when_several_rows_are_selected(real_app):
     finally:
         real_app.starred_tree.identify_row = original
 
-    assert real_app.row_menu.entrycget(0, "state") == "disabled"
+    assert real_app.row_menu.entrycget(0, "state") == "normal", "the entry stays clickable"
 
 
 @needs_display
@@ -201,9 +201,9 @@ def test_connect_stays_available_for_one_selected_row(real_app):
 
 
 @needs_display
-def test_connect_entry_is_disabled_not_blanked_on_a_multi_selection(real_app):
-    # Disabling the entry still draws a greyed line, which the user reads as "the option is there".
-    # It is emptied instead: connecting to several routes is not a thing the client can do.
+def test_connect_entry_is_worded_and_clickable_on_a_multi_selection(real_app):
+    # Neither blanked nor disabled. Blanked left an empty line; disabled cannot be greyed by Tk on
+    # Windows, so it looked enabled and did nothing when clicked.
     real_app.results = [{"id": i, "city": f"C{i}", "node": f"n{i}", "country": "X", "proto": "ikev2",
                          "port": 500 + i, "status": "SUCCESS", "duration": 1.0, "ping": 90, "loss": 0}
                         for i in range(3)]
@@ -224,8 +224,11 @@ def test_connect_entry_is_disabled_not_blanked_on_a_multi_selection(real_app):
 
     # Not blanked (that left an empty line) and not silently disabled either: Tk on Windows has no
     # -disabledforeground, so the label has to say why it cannot be used.
-    assert real_app.row_menu.entrycget(0, "label") == main.vis(main.t("menu_connect_one"))
-    assert real_app.row_menu.entrycget(0, "state") == "disabled"
+    assert real_app.row_menu.entrycget(0, "label") == main.vis(
+        main.t("menu_connect", place=real_app.selected_result(real_app.tree)
+               and main.loc_name(real_app.selected_result(real_app.tree)["city"],
+                                  real_app.selected_result(real_app.tree)["node"])))
+    assert real_app.row_menu.entrycget(0, "state") == "normal", "the entry stays clickable"
 
 
 @needs_display
@@ -420,8 +423,11 @@ def test_the_connect_entry_keeps_its_label_on_a_multi_selection(real_app):
         y = real_app.tree.bbox(real_app.tree.get_children()[0])[1] + 4
         x_root = y_root = 0
     real_app.show_row_menu(Ev(), real_app.tree)
-    assert real_app.row_menu.entrycget(0, "label") == main.vis(main.t("menu_connect_one"))
-    assert real_app.row_menu.entrycget(0, "state") == "disabled"
+    assert real_app.row_menu.entrycget(0, "label") == main.vis(
+        main.t("menu_connect", place=real_app.selected_result(real_app.tree)
+               and main.loc_name(real_app.selected_result(real_app.tree)["city"],
+                                  real_app.selected_result(real_app.tree)["node"])))
+    assert real_app.row_menu.entrycget(0, "state") == "normal", "the entry stays clickable"
 
 
 @needs_display
@@ -568,3 +574,166 @@ def test_ctrl_f_leaves_the_search_box_alone(real_app):
         assert real_app.view == "Starred", "Ctrl+F in the search box must not jump tabs"
     finally:
         real_app.focus_get = original
+
+
+@needs_display
+def test_clicking_connect_on_a_multi_selection_connects_to_the_clicked_row(real_app):
+    # The label promises one route; the handler has to deliver one route - the one under the cursor.
+    # It used to be disabled, and Tk cannot grey a disabled entry on Windows, so clicking it did
+    # nothing at all and read as broken.
+    real_app.results = [{"id": i, "city": f"C{i}", "node": f"n{i}", "country": "X",
+                         "proto": "ikev2", "port": 500 + i, "status": "SUCCESS",
+                         "duration": 1.0, "ping": 90, "loss": 0} for i in range(4)]
+    real_app.set_view("Results")
+    real_app.render_results()
+    real_app.update()
+    rows = real_app.tree.get_children()
+    real_app.tree.selection_set(rows)
+    real_app.tree.focus(rows[1])
+
+    connected = []
+    real_app.connect_result = lambda r: connected.append(r)
+    real_app.connect_selected(real_app.tree)
+    assert len(connected) == 1, "exactly one route, never five"
+    assert connected[0]["city"] == real_app.results[int(rows[1])]["city"]
+
+
+def test_connect_uses_the_row_that_was_right_clicked(real_app):
+    # Treeview keeps the selection in click order, so on a multi-selection sel[0] is whichever row
+    # was clicked first, not the one under the cursor. The focus row is the one the user means.
+    real_app.results = [{"id": i, "city": f"C{i}", "node": f"n{i}", "country": "X",
+                         "proto": "ikev2", "port": 500 + i, "status": "SUCCESS",
+                         "duration": 1.0, "ping": 90, "loss": 0} for i in range(4)]
+    real_app.set_view("Results")
+    real_app.render_results()
+    real_app.update()
+    rows = real_app.tree.get_children()
+    # Item ids index self.results directly but are not in display order (newest row sits on top), so
+    # the expected answer comes from the id, not from a row's position in the widget.
+    real_app.tree.selection_set((rows[0], rows[2]))
+    real_app.tree.focus(rows[2])
+    wanted = real_app.results[int(rows[2])]["city"]
+    first_clicked = real_app.results[int(rows[0])]["city"]
+    assert wanted != first_clicked, "the fixture must make the two rows distinguishable"
+    assert real_app.selected_result(real_app.tree)["city"] == wanted, "must follow the focus row"
+
+
+@needs_display
+def test_double_click_on_a_multi_selection_connects_to_the_clicked_row(real_app):
+    # Double-click runs through connect_selected too, so it follows the same rule: one route, the
+    # one that was clicked.
+    real_app.results = [{"id": i, "city": f"C{i}", "node": f"n{i}", "country": "X",
+                         "proto": "ikev2", "port": 500 + i, "status": "SUCCESS",
+                         "duration": 1.0, "ping": 90, "loss": 0} for i in range(3)]
+    real_app.set_view("Results")
+    real_app.render_results()
+    real_app.update()
+    rows = real_app.tree.get_children()
+    real_app.tree.selection_set(rows)
+    real_app.tree.focus(rows[0])
+
+    connected = []
+    real_app.connect_result = lambda r: connected.append(r)
+    real_app.connect_selected(real_app.tree)
+    assert len(connected) == 1
+    assert connected[0]["city"] == real_app.results[int(rows[0])]["city"]
+
+
+@needs_display
+def test_the_connect_entry_names_the_row_under_the_cursor(real_app):
+    # "Connect to this route only" was still ambiguous with five rows selected: it did not say which
+    # one. The label now carries the server the click will use.
+    real_app.results = [{"id": i, "city": c, "node": n, "country": "X", "proto": "ikev2",
+                         "port": 500 + i, "status": "SUCCESS", "duration": 1.0, "ping": 90,
+                         "loss": 0}
+                        for i, (c, n) in enumerate([("Madrid", "Plaza Mayor"),
+                                                    ("Cleveland", "King James"),
+                                                    ("Tokyo", "Shibuya")])]
+    real_app.set_view("Results")
+    real_app.render_results()
+    real_app.update()
+    rows = real_app.tree.get_children()
+    real_app.tree.selection_set(rows)
+    real_app.row_menu.tk_popup = lambda *a, **k: None
+    real_app.row_menu.grab_release = lambda *a, **k: None
+
+    original = real_app.tree.identify_row
+    real_app.tree.identify_row = lambda _y, _r=rows[1]: _r
+    try:
+        real_app.show_row_menu(type("E", (), {"y": 0, "x_root": 0, "y_root": 0})(), real_app.tree)
+    finally:
+        real_app.tree.identify_row = original
+
+    under = real_app.results[int(rows[1])]
+    assert real_app.row_menu.entrycget(0, "label") == main.vis(
+        main.t("menu_connect", place=main.loc_name(under["city"], under["node"]))
+    ), "the label must name the row under the cursor, not a generic phrase"
+    # and the click must use the same row
+    connected = []
+    real_app.connect_result = lambda r: connected.append(r)
+    real_app.connect_selected(real_app.tree)
+    assert connected and connected[0]["city"] == under["city"]
+
+
+@needs_display
+def test_the_starred_tab_names_its_own_route_in_the_menu(real_app):
+    # The Starred tree indexes self.starred, not self.results. The label resolves the row through
+    # result_at(), so that branch has to be exercised or it can silently read the wrong list.
+    real_app.starred = [{"city": "Bangkok", "node": "Lumphini", "country": "Thailand",
+                         "proto": "ikev2", "port": 500, "ping": 120},
+                        {"city": "Hanoi", "node": "Long Bien", "country": "Vietnam",
+                         "proto": "ikev2", "port": 500, "ping": 140}]
+    real_app.set_view("Starred")
+    real_app.render_starred()
+    real_app.update()
+    rows = real_app.starred_tree.get_children()
+    real_app.starred_tree.selection_set(rows)
+    real_app.row_menu.tk_popup = lambda *a, **k: None
+    real_app.row_menu.grab_release = lambda *a, **k: None
+
+    original = real_app.starred_tree.identify_row
+    real_app.starred_tree.identify_row = lambda _y, _r=rows[1]: _r
+    try:
+        real_app.show_row_menu(type("E", (), {"y": 0, "x_root": 0, "y_root": 0})(),
+                               real_app.starred_tree)
+    finally:
+        real_app.starred_tree.identify_row = original
+
+    under = real_app.starred[int(rows[1])]
+    assert real_app.row_menu.entrycget(0, "label") == main.vis(
+        main.t("menu_connect", place=main.loc_name(under["city"], under["node"]))
+    ), "the Starred tab must name the starred route, not a Results row"
+
+
+@needs_display
+def test_the_connect_label_always_names_the_server(real_app):
+    # One label for every selection size: "Connect to <city> - <node>". No "only", no generic
+    # wording that leaves the user guessing which of the selected rows a click will use.
+    real_app.results = [{"id": i, "city": c, "node": n, "country": "X", "proto": "ikev2",
+                         "port": 500 + i, "status": "SUCCESS", "duration": 1.0, "ping": 90,
+                         "loss": 0}
+                        for i, (c, n) in enumerate([("Madrid", "Plaza Mayor"),
+                                                    ("Cleveland", "King James"),
+                                                    ("Tokyo", "Shibuya")])]
+    real_app.set_view("Results")
+    real_app.render_results()
+    real_app.update()
+    rows = real_app.tree.get_children()
+    real_app.row_menu.tk_popup = lambda *a, **k: None
+    real_app.row_menu.grab_release = lambda *a, **k: None
+    under = real_app.results[int(rows[1])]
+    expected = main.vis(main.t("menu_connect",
+                               place=main.loc_name(under["city"], under["node"])))
+    assert "only" not in expected.lower(), "the label must not carry 'only'"
+
+    original = real_app.tree.identify_row
+    real_app.tree.identify_row = lambda _y, _r=rows[1]: _r
+    try:
+        for count in (1, 2, 3):
+            real_app.tree.selection_set(rows[:count])
+            real_app.show_row_menu(type("E", (), {"y": 0, "x_root": 0, "y_root": 0})(),
+                                   real_app.tree)
+            assert real_app.row_menu.entrycget(0, "label") == expected, \
+                f"{count} selected gave a different label"
+    finally:
+        real_app.tree.identify_row = original

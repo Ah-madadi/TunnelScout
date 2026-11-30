@@ -182,12 +182,7 @@ STRINGS = {
     "favourites_empty_tip": {"en": "No favourites yet — star a route in the best-route card, or sync with the client.",
                              "fa": "هنوز علاقه‌مندی‌ای نیست — یک مسیر را در کارت بهترین مسیر ستاره کن، یا با کلاینت همگام شو.",
                              "ru": "Избранных пока нет — отметьте маршрут звездой или синхронизируйтесь с клиентом."},
-    "cannot_star_failed": {"en": "Only successfully connected routes can be starred.",
-                           "fa": "فقط مسیرهایی که با موفقیت متصل شده‌اند را می‌توان ستاره‌دار کرد.",
-                           "ru": "В избранное можно добавлять только успешно подключённые маршруты."},
     "test_starred": {"en": "Test Starred", "fa": "تست مسیرهای ستاره‌دار", "ru": "Тест избранного"},
-    "testing_starred": {"en": "Testing Starred Routes", "fa": "در حال تست مسیرهای ستاره‌دار",
-                        "ru": "Тестирование избранных"},
     "export_starred": {"en": "Export", "fa": "خروجی", "ru": "Экспорт"},
     "import_starred": {"en": "Import", "fa": "ورودی", "ru": "Импорт"},
     "starred_exported": {"en": "Exported {n} starred routes to {f}.",
@@ -371,12 +366,19 @@ STRINGS = {
     "status_SUCCESS": {"en": "Connected", "fa": "متصل شد", "ru": "Подключено"},
     "status_FAILURE": {"en": "Timed out", "fa": "پایان مهلت", "ru": "Тайм-аут"},
     "status_INVALID_LOC": {"en": "Unavailable", "fa": "ناموجود", "ru": "Недоступно"},
+    # Connected, then the tunnel died before a ping came back. Not a timeout: the handshake
+    # worked, so it says something different about the route.
+    "status_DROPPED": {"en": "Dropped", "fa": "افتاد", "ru": "Обрыв"},
     "status_CLI_STUCK": {"en": "VPN stuck", "fa": "وایند گیر کرد", "ru": "VPN завис"},
-    "menu_connect": {"en": "Connect to this route", "fa": "اتصال به این مسیر", "ru": "Подключиться к этому маршруту"},
-    # Tk on Windows cannot grey a menu entry, so the label says why it is unavailable.
-    "menu_connect_one": {"en": "Connect (one route at a time)",
-                         "fa": "اتصال (هر بار یک مسیر)",
-                         "ru": "Подключиться (по одному маршруту)"},
+    # The label names the server a click will use, in both cases: on a single row it confirms what
+    # the user is about to connect to, and on a multi-selection it is the only thing that says which
+    # of the selected rows the click means. Tk on Windows cannot grey a menu entry, so the wording
+    # carries the whole message.
+    "menu_connect": {"en": "Connect to {place}", "fa": "اتصال به {place}", "ru": "Подключиться к {place}"},
+    # Fallback when the row under the cursor cannot be resolved (an empty tree, a stale id).
+    "this_route": {"en": "this route", "fa": "این مسیر", "ru": "этот маршрут"},
+    "col_tested": {"en": "Tested", "fa": "آخرین تست", "ru": "Проверено"},
+    "never_tested": {"en": "never", "fa": "هرگز", "ru": "никогда"},
     "menu_copy_route": {"en": "Copy route", "fa": "کپی مسیر", "ru": "Копировать маршрут"},
     "menu_copy_row": {"en": "Copy row", "fa": "کپی ردیف", "ru": "Копировать строку"},
     "empty_results": {"en": "No results yet.\nPress Start (Ctrl+Enter) to begin testing.",

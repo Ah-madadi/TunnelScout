@@ -48,8 +48,9 @@ def test_the_starred_view_shows_the_route(real_app):
     values = [real_app.starred_tree.item(iid, "values") for iid in rows]
     # country, route, status, ping — the status column was added so a run shows progress here, and
     # a route starred straight after a test carries that test's status rather than a dash.
-    assert ("Romania", "ikev2:500", "Connected", "151 ms") in values
-    assert ("Romania", "stealth:443", "Connected", "–") in values, "a route with no ping still renders"
+    assert any(v[:4] == ("Romania", "ikev2:500", "Connected", "151 ms") for v in values)
+    assert any(v[:4] == ("Romania", "stealth:443", "Connected", "–") for v in values), \
+        "a route with no ping still renders"
 
 
 @needs_display
@@ -136,3 +137,43 @@ def test_deleting_from_the_starred_view_unstars_it(real_app):
     real_app.unstar_selected(real_app.starred_tree)
     assert real_app.starred == []
     assert real_app.starred_tree.get_children() == ()
+
+
+@needs_display
+def test_a_live_test_result_stamps_the_time_on_the_starred_route(real_app):
+    # The Starred tab can be sorted by when each route was last tested, so a run has to record the
+    # time as it goes - not only when the route is first starred.
+    real_app.starred = [{"city": "Bangkok", "node": "Lumphini", "country": "Thailand",
+                         "proto": "ikev2", "port": 500, "ping": 120, "status": "SUCCESS",
+                         "tested_at": "2026-01-01 00:00:00"}]
+    real_app.set_view("Starred")
+    real_app.render_starred()
+    real_app.update()
+    before = real_app.starred[0]["tested_at"]
+
+    real_app.apply_live_starred("Bangkok", "Lumphini", "Thailand", "ikev2", 500, "SUCCESS", 90)
+    after = real_app.starred[0]["tested_at"]
+    assert after != before, "a completed test must update when the route was last tested"
+    assert after > before, "the stamp must move forward"
+
+
+@needs_display
+def test_the_starred_view_can_be_sorted_by_when_each_route_was_tested(real_app):
+    real_app.starred = [
+        {"city": "Old", "node": "a", "country": "X", "proto": "ikev2", "port": 500, "ping": 1,
+         "tested_at": "2026-11-01 10:00:00"},
+        {"city": "Never", "node": "b", "country": "X", "proto": "ikev2", "port": 501, "ping": 1},
+        {"city": "New", "node": "c", "country": "X", "proto": "ikev2", "port": 502, "ping": 1,
+         "tested_at": "2026-11-27 10:00:00"},
+    ]
+    real_app.set_view("Starred")
+    real_app.render_starred()
+    real_app.update()
+
+    real_app.on_starred_sort("tested")
+    order = [real_app.starred[int(i)]["city"] for i in real_app.starred_tree.get_children()]
+    assert order == ["Old", "New", "Never"], f"oldest first, never-tested last; got {order}"
+
+    real_app.on_starred_sort("tested")
+    order = [real_app.starred[int(i)]["city"] for i in real_app.starred_tree.get_children()]
+    assert order == ["New", "Old", "Never"], f"newest first; got {order}"

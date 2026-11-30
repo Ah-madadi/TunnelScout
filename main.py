@@ -273,7 +273,10 @@ def route_from_result(result):
         return {"city": result["city"], "node": result["node"], "country": result["country"],
                 "proto": result["proto"], "port": int(result["port"]),
                 "ping": None if result.get("ping") is None else int(round(result["ping"])),
-                "status": result.get("status")}
+                "status": result.get("status"),
+                # When this route was last tested, so the Starred tab can be sorted by recency. A
+                # starred row carries the time of the result it came from.
+                "tested_at": result.get("tested_at") or now_iso()}
     except (KeyError, TypeError, ValueError):
         return None
 
@@ -356,6 +359,11 @@ def is_text_widget(widget):
     checking for tk.Entry and ttk.Entry covers both a plain and a CTk text box.
     """
     return isinstance(widget, (tk.Entry, ttk.Entry))
+
+
+def now_iso():
+    """The timestamp format the database already uses, so a starred route can carry one too."""
+    return datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
 def loc_name(city, node):
@@ -1407,7 +1415,10 @@ class WindscribeWorker:
                 status_str = "FAILURE"
                 if connected:
                     self.phase(self.CONNECT, "done", duration)
-                    self.log(f"Connected in {duration:.2f}s", "SUCCESS")
+                    # Name the city: without it the log line cannot be tied to a route, and a
+                    # reader (or a parser) sees "Connected in 12.2s" with no idea what connected.
+                    self.log(f"Connected to {loc_name(city, node)} via {route} in {duration:.2f}s",
+                             "SUCCESS")
 
                     if opts["settle"] > 0:
                         self.phase(self.SETTLE, "active")
@@ -1436,7 +1447,11 @@ class WindscribeWorker:
                         ok += 1
                     else:
                         fail += 1
-                        self.log(f"Tunnel carried no traffic: {err}", "FAILURE")
+                        # The client said Connected and then the tunnel died. Recording this as
+                        # FAILURE put it in the Results table as "Timed out", which is wrong and
+                        # hid the fact that 140 routes did connect on this network.
+                        status_str = "DROPPED"
+                        self.log(f"Connected but the tunnel dropped: {err}", "FAILURE")
                 else:
                     fail += 1
                     self.phase(self.CONNECT, "fail", opts["timeout"])
@@ -2108,9 +2123,9 @@ class App(ctk.CTk):
     BEST_COLUMNS = [("#0", "col_location", 260, False), ("country", "col_country", 130, False),
                     ("route", "col_route", 120, False), ("ping", "col_ping", 76, True),
                     ("loss", "col_loss", 64, True), ("time", "col_connect", 80, True)]
-    STARRED_COLUMNS = [("#0", "col_location", 220, False), ("country", "col_country", 110, False),
-                       ("route", "col_route", 110, False), ("status", "col_result", 110, False),
-                       ("ping", "col_ping", 76, True)]
+    STARRED_COLUMNS = [("#0", "col_location", 200, False), ("country", "col_country", 100, False),
+                       ("route", "col_route", 100, False), ("status", "col_result", 100, False),
+                       ("ping", "col_ping", 70, True), ("tested", "col_tested", 130, True)]
     SORT_KEYS = {
         "#0": lambda r: (r["city"].lower(), r["node"].lower()),
         "country": lambda r: r["country"].lower(),
@@ -3182,6 +3197,7 @@ class App(ctk.CTk):
             if route_key(entry) == key:
                 entry["status"] = status
                 entry["ping"] = int(round(ping)) if (status == "SUCCESS" and ping is not None) else None
+                entry["tested_at"] = now_iso()
                 if self.view == "Starred":
                     self.render_starred()
                 return
@@ -3283,7 +3299,14 @@ class App(ctk.CTk):
             return
         self.lbl_starred_empty.place_forget()
         entries = list(self.starred)
-        if self.starred_sort_col:
+        if self.starred_sort_col == "tested":
+            # Two passes so the never-tested rows stay at the bottom whichever direction is asked for:
+            # reverse=True on a (bool, stamp) key would put them on top.
+            tested = [r for r in entries if r.get("tested_at")]
+            untested = [r for r in entries if not r.get("tested_at")]
+            tested.sort(key=lambda r: r["tested_at"], reverse=self.starred_sort_desc)
+            entries = tested + untested
+        elif self.starred_sort_col:
             entries.sort(key=self.starred_sort_key, reverse=self.starred_sort_desc)
         for n, r in enumerate(entries):
             route = f"{r['proto']}:{r['port']}" if r["proto"] else "–"
@@ -3291,8 +3314,11 @@ class App(ctk.CTk):
             status = self.status_label(r["status"]) if r.get("status") else "–"
             # A star icon, not a quality dot: a starred route can be old or have no recorded ping,
             # and a red dot would read as "this route is bad" instead of "this is your saved route".
+            # "never" rather than a dash: a dash next to a column of times reads like a value.
+            tested = r.get("tested_at") or t("never_tested")
             self.tree_insert(self.starred_tree, str(self.starred.index(r)), f"★  {loc_name(r['city'], r['node'])}",
-                             None, (r["country"], route, status, ping), ("odd" if n % 2 else "even",))
+                             None, (r["country"], route, status, ping, tested),
+                             ("odd" if n % 2 else "even",))
 
     def starred_sort_key(self, r):
         col = self.starred_sort_col
@@ -3394,15 +3420,27 @@ class App(ctk.CTk):
                               else title + arrow)
         self.render_results()
 
+    def result_at(self, tree, iid):
+        """The result a tree item id points at, or None.
+
+        Item ids are the index into self.results / self.starred, but they are not in display order,
+        so nothing may infer a row from its position in the widget.
+        """
+        if not iid or not str(iid).isdigit():
+            return None
+        idx = int(iid)
+        if tree is getattr(self, "starred_tree", None):
+            return self.starred[idx] if 0 <= idx < len(self.starred) else None
+        return self.results[idx] if 0 <= idx < len(self.results) else None
+
     def selected_result(self, tree):
         sel = tree.selection()
         if not sel:
             return None
-        idx = int(sel[0])
-        if tree is getattr(self, "starred_tree", None):
-            # The Starred view indexes self.starred, not self.results.
-            return self.starred[idx] if 0 <= idx < len(self.starred) else None
-        return self.results[idx] if 0 <= idx < len(self.results) else None
+        # The row the user right-clicked is the one they mean, and it is the focus row. Treeview keeps
+        # `sel[0]` in click order, so on a multi-selection it is whichever row was clicked first - not
+        # the one under the cursor.
+        return self.result_at(tree, tree.focus() or sel[0])
 
     VK_A = 65          # Windows virtual-key code for the A key, the same on every keyboard layout
 
@@ -3524,16 +3562,16 @@ class App(ctk.CTk):
         tree.focus(row)
         self._menu_tree = tree
         picked = len(tree.selection())
-        # On a multi-selection the connect entry is removed outright. Disabling it leaves a greyed
-        # line in the menu, which reads as "this exists but I am not allowed" rather than "connecting
-        # to several routes is not a thing" - and the client can only connect to one anyway.
-        can_connect = not self.worker.running and picked == 1
-        # Tk on Windows has no -disabledforeground for menus, so a disabled entry looks exactly
-        # like an enabled one - the screenshot that came back showed a normal-coloured
-        # "Connect to this route" that did nothing when clicked. The label carries the reason
-        # instead, and the entry is left disabled so the click cannot fire either way.
-        label = vis(t("menu_connect")) if can_connect else vis(t("menu_connect_one"))
-        self.row_menu.entryconfigure(0, state="normal" if can_connect else "disabled", label=label)
+        # The entry always names the server a click will use - the one under the cursor. On a single
+        # row that confirms the target; with five rows selected it is the only thing that says which
+        # of them the click means, and Tk on Windows cannot grey a menu entry to say "disabled", so
+        # the wording has to carry it. While a run is going the same wording stays and the click is
+        # refused in connect_result, which already reports that a run is in progress.
+        under = self.result_at(tree, row)
+        place = loc_name(under["city"], under.get("node", "")) if under else t("this_route")
+        self.row_menu.entryconfigure(
+            0, state="normal" if not self.worker.running else "disabled",
+            label=vis(t("menu_connect", place=place)))
         # The label must describe what the click will do: star unless every selected row is starred.
         if tree is getattr(self, "starred_tree", None):
             picked_rows = [self.starred[int(i)] for i in tree.selection()
@@ -4302,7 +4340,10 @@ class App(ctk.CTk):
             "resume": resume, "timeout": timeout, "settle": settle,
             "ping_count": ping_count, "ping_host": host,
             "random_cities": bool(self.sw_random_cities.get()), "chaos_mode": bool(self.sw_chaos.get()),
-            "stop_on_success": (False if starred_run else bool(self.sw_stop_success.get())),
+            # The switch is honoured for a starred run too. It was forced off with the argument that a
+            # health check has to test every route, but that is the caller's decision, not this
+            # function's: someone who ticks "stop on first success" wants the first one that works.
+            "stop_on_success": bool(self.sw_stop_success.get()),
             "profile_name": profile_name,
         }
         self.worker.cli_cmd = cli
@@ -4352,6 +4393,13 @@ class App(ctk.CTk):
         self.bell()
 
     def connect_selected(self, tree):
+        """Connect to the row the user right-clicked.
+
+        The entry reads "Connect (one route at a time)" when several rows are selected, so that is
+        what it has to do: connect to the one under the cursor, not refuse and not pick a row at
+        random. selected_result() resolves the focus row, which right-click and double-click both
+        set. Double-click comes through here too, so the behaviour is the same either way.
+        """
         self.connect_result(self.selected_result(tree))
 
     def connect_result(self, r):

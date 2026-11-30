@@ -154,6 +154,3 @@ def test_the_tree_builders_claim_the_keyboard_on_click():
     for owner in (main.App.make_tree, main.LocationPicker.__init__):
         assert "focus_set" in inspect.getsource(owner), (
             f"{owner.__qualname__} must hand the widget the keyboard on click")
-
-
-

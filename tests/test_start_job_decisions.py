@@ -165,11 +165,22 @@ def test_a_normal_run_still_asks_and_clears(monkeypatch):
 # --- the multi-selection menu is asserted in tests/test_ux_fixes_ui.py, on a real App ----------
 
 
-def test_a_starred_run_ignores_stop_on_success(monkeypatch):
-    # Stopping at the first working route would leave the other starred routes' pings stale - the
-    # opposite of what a health check is for.
+def test_a_starred_run_honours_stop_on_success(monkeypatch):
+    # It used to be forced off here, on the argument that a health check must test every route. That
+    # is the user's call, not this function's: someone who ticks the switch wants the first route
+    # that works. Reported as "stop on first success does not work for starred routes".
     app = Decide(resume_switch=False)
     app.sw_stop_success = type("S", (), {"get": lambda _s: True})()
+    ask(monkeypatch, True)
+    app.start_job(routes=[route()])
+    _, opts = app.started
+    assert opts["stop_on_success"] is True
+
+
+def test_a_starred_run_respects_the_switch_when_it_is_off(monkeypatch):
+    # And the switch still means what it says in both directions.
+    app = Decide(resume_switch=False)
+    app.sw_stop_success = type("S", (), {"get": lambda _s: False})()
     ask(monkeypatch, True)
     app.start_job(routes=[route()])
     _, opts = app.started
