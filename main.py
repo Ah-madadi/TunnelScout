@@ -131,6 +131,10 @@ DEFAULT_CLI = r"C:\Program Files\Windscribe\windscribe-cli.exe" if IS_WINDOWS el
 LOCATIONS_URL = "https://api.windscribe.com/WebsiteStatus"
 LOCATIONS_MAX_BYTES = 10 * 1024 * 1024  # a real list is around 1 MB; anything far larger is not a server list
 
+# Protocols whose transport is TCP. Only these have a meaningful port in the server list; the UDP-based
+# ones (WireGuard, IKEv2, UDP) are addressed by the client itself. Kept for reference by the tests.
+TCP_PROTOCOLS = ("tcp", "stealth", "wstunnel")
+
 def init_fonts(root):
     global SANS, MONO, ICON_FONT
     families = set(tkfont.families(root))
@@ -227,6 +231,56 @@ def loc_key(loc):
     return f"{loc['country']}|{loc['city']}|{loc['location']}"
 
 
+def server_key(result):
+    """The loc_key of the server a result row describes, or None.
+
+    Result rows carry city/node/country rather than the location dict, so it is rebuilt from those.
+    """
+    if not result:
+        return None
+    return f"{result['country']}|{result['city']}|{result['node']}"
+
+
+# `windscribe-cli locations fav` prints one favourite per line as "City - Nickname", the same shape as
+# the location list minus the region, and may append "(10 Gbps)". Only city and nickname are used.
+FAVOURITE_SUFFIX_RE = re.compile(r"\s*\((?:10 Gbps|Pro|Free|Disabled)\)\s*$")
+
+
+def parse_favourites(output):
+    """Turns `windscribe-cli locations fav` output into (city, nickname) pairs.
+
+    The region is not in this output, so a favourite is matched against the server list by city and
+    nickname.
+
+    Only lines shaped like a server are accepted. The CLI also writes diagnostics to stdout - e.g. an
+    "spdlog init failed: ... permission denied" line when it cannot rotate its own log - and reading one
+    of those as a favourite invents a server that does not exist.
+    """
+    favourites = []
+    for line in output.splitlines():
+        name = FAVOURITE_SUFFIX_RE.sub("", line).strip()
+        if not name or " - " not in name:
+            continue
+        city, _, nickname = name.partition(" - ")
+        city, nickname = city.strip(), nickname.strip()
+        if city and nickname:
+            favourites.append((city, nickname))
+    return favourites
+
+
+def favourite_keys(locations, favourites):
+    """The loc_key values in `locations` that `favourites` names.
+
+    `favourites` is the parsed (city, nickname) list from parse_favourites, not raw CLI text: the
+    worker parses once and both callers share the result.
+    """
+    wanted = {(city.lower(), nick.lower()) for city, nick in favourites}
+    if not wanted:
+        return set()
+    return {loc_key(loc) for loc in locations
+            if (loc["city"].lower(), loc["location"].lower()) in wanted}
+
+
 def connect_target(loc):
     """The nickname is the only value that picks ONE datacenter.
 
@@ -299,6 +353,11 @@ class ConfigManager:
             "random_cities": False,
             "chaos_mode": False,
             "stop_on_success": False,
+            "show_free": False,
+            "show_favourites": False,
+            "favourites": [],
+            "filter_free": False,
+            "filter_favourites": False,
             "priority_order": list(DEFAULT_PROTOCOLS.keys()),
             "protocols": {},
         }
@@ -355,7 +414,7 @@ class ConfigManager:
 class LocationManager:
     @staticmethod
     def load_locations():
-        """Returns a flat list of dicts: city, location, country, continent."""
+        """Returns a flat list of dicts: city, location, country, continent, is_free."""
         locations = []
         if not os.path.exists(LOCATIONS_FILE):
             return locations
@@ -383,6 +442,9 @@ class LocationManager:
                         "location": location.strip(),
                         "country": country,
                         "continent": continent,
+                        # is_premium == 0 means the node does not need a paid plan. A missing field is
+                        # treated as paid, so an older server list cannot silently mark everything free.
+                        "is_free": pop.get("is_premium") == 0,
                     })
         except Exception as e:
             print(f"Locations Load Error: {e}")
@@ -790,6 +852,36 @@ class WindscribeWorker:
         """
         up = out.upper()
         return "VPN PROCESS IS NOT RESPONDING" in up
+
+    def read_favourites(self):
+        """The user's favourited servers, as (city, nickname) pairs.
+
+        `windscribe-cli locations fav` needs the app to be running and signed in, so a failure here is
+        reported to the caller instead of being swallowed: an empty list would silently clear the
+        filter and look like "you have no favourites".
+        """
+        code, out = self.run_cli(["locations", "fav"], timeout=20)
+        if code == -1 or not out.strip():
+            return None, "the CLI did not answer"
+        if out.strip().lower().startswith("error"):
+            return None, out.strip().splitlines()[0]
+        return parse_favourites(out), None
+
+    def refresh_favourites_async(self, app, on_done):
+        """Reads the favourites off the UI thread and calls on_done(keys, error) on it.
+
+        The keys are the ones the location list uses, so the picker can compare them directly. A
+        favourite whose server is not in the list is dropped rather than kept as a dangling key.
+        """
+        def work():
+            favourites, error = self.read_favourites()
+            if error:
+                app.post(on_done, None, error)
+                return
+            keys = favourite_keys(LocationManager.load_locations(), favourites)
+            app.post(on_done, keys, None)
+
+        threading.Thread(target=work, daemon=True).start()
 
     @staticmethod
     def windscribe_gui_running():
@@ -1479,6 +1571,9 @@ class LocationPicker(ctk.CTkToplevel):
         self.region = "All"
         self.item_keys = {}
         self.country_items = set()
+        # Favourite keys live on the app (they outlive this dialog); the refresh button re-reads them
+        # from the client and writes them back there.
+        self.favourites = set(app.favourites)
 
         self.title(vis(t("choose_locations")))
         place_dialog(self, app, 560, 700, top=40)
@@ -1500,6 +1595,23 @@ class LocationPicker(ctk.CTkToplevel):
         self.entry.bind("<KeyRelease>", self._on_search)
         self.entry.bind("<Down>", lambda _e: self._focus_tree())
         self.entry.bind("<Return>", lambda _e: self.done())
+
+        # --- filters: free-only and favourites-only. Both are view filters; they never change the
+        # selection, so ticking one and then unticking it brings the full list back untouched.
+        filters = frame(self)
+        filters.pack(fill="x", padx=22, pady=(8, 0))
+        self.var_free = ctk.BooleanVar(value=app.last_settings.get("show_free", False))
+        self.var_fav = ctk.BooleanVar(value=app.last_settings.get("show_favourites", False))
+        for var, text, key in ((self.var_free, t("filter_free"), "show_free"),
+                                (self.var_fav, t("filter_favourites"), "show_favourites")):
+            cb = ctk.CTkCheckBox(filters, text=text, variable=var, font=sans(12), checkbox_width=18,
+                                 checkbox_height=18, corner_radius=4, border_width=2,
+                                 fg_color=ACCENT, hover_color=ACCENT_HOVER, text_color=TEXT_2,
+                                 command=lambda k=key: self._on_filter(k))
+            cb.pack(side=start(), padx=pads(0, 14))
+        self.btn_fav = ghost_button(filters, t("refresh_favourites"), self.refresh_favourites,
+                                    width=app.text_width(t("refresh_favourites"), sans(12)) + 28, height=28)
+        self.btn_fav.pack(side=end())
 
         self.chips = frame(self)
         self.chips.pack(fill="x", padx=22, pady=(10, 0))
@@ -1572,6 +1684,10 @@ class LocationPicker(ctk.CTkToplevel):
         out = []
         for country, locs in self.by_country.items():
             locs = [l for l in locs if matches_region(l, self.region)]
+            if self.var_free.get():
+                locs = [l for l in locs if l.get("is_free")]
+            if self.var_fav.get():
+                locs = [l for l in locs if loc_key(l) in self.favourites]
             if not locs:
                 continue
             if tokens:
@@ -1582,6 +1698,32 @@ class LocationPicker(ctk.CTkToplevel):
             if locs:
                 out.append((country, locs))
         return out, bool(tokens)
+
+    def _on_filter(self, key):
+        """Persist the tick and re-render. The selection is untouched by design."""
+        self.app.config_data.setdefault("last_settings", {})[key] = bool(
+            self.var_free.get() if key == "show_free" else self.var_fav.get())
+        self.render()
+
+    def refresh_favourites(self):
+        """Re-read the favourites from the client and re-render."""
+        self.btn_fav.configure(state="disabled", text=t("updating"))
+        self.app.worker.refresh_favourites_async(self.app, self._favourites_loaded)
+
+    def _favourites_loaded(self, favourites, error):
+        if not self.winfo_exists():
+            return
+        self.btn_fav.configure(state="normal", text=t("refresh_favourites"))
+        if error:
+            self.app.toast(t("favourites_failed", e=error), "warn")
+            return
+        self.favourites = set(favourites)
+        # The app owns the favourites: copy them back so the sidebar filter and hero star see them,
+        # and save. Nothing here is lost when this dialog closes.
+        self.app.favourites = set(favourites)
+        self.app.save_all_config()
+        self.render()
+        self.app.toast(t("favourites_loaded", n=num(len(self.favourites))), "success", ms=2200)
 
     # -- rendering --
     def render(self):
@@ -1613,8 +1755,14 @@ class LocationPicker(ctk.CTkToplevel):
             else:
                 self.tree.item(iid, values=("☑" if n else "☐",), tags=("on",) if n else ())
         n = len(self.selected)
-        self.lbl_count.configure(text=t("n_selected", n=num(n), total=num(self.total)) if n
-                                 else t("nothing_selected", total=num(self.total)))
+        shown = sum(len(locs) for _, locs in self._matches()[0])
+        if self.var_free.get() or self.var_fav.get() or self.entry.get().strip():
+            # With a filter active, "199 selected" alone is confusing: say how many of them the
+            # filter is actually showing.
+            self.lbl_count.configure(text=t("n_shown_selected", shown=num(shown), n=num(n)))
+        else:
+            self.lbl_count.configure(text=t("n_selected", n=num(n), total=num(self.total)) if n
+                                     else t("nothing_selected", total=num(self.total)))
 
     def set_region(self, region):
         self.region = region
@@ -1757,6 +1905,12 @@ class App(ctk.CTk):
         self.locations = LocationManager.load_locations()
         self.all_keys = {loc_key(l) for l in self.locations}
         self.selected_keys = set()
+        # Favourites live here, not in the dialog: the sidebar filter and the hero star both need them
+        # and both outlive the dialog. Keys are loc_key strings, saved in config.json.
+        self.favourites = {k for k in (self.last_settings.get("favourites") or [])}
+        # Sidebar filters narrow the test set itself (unlike the dialog's, which are view-only).
+        self.filter_free = bool(self.last_settings.get("filter_free", False))
+        self.filter_favourites = bool(self.last_settings.get("filter_favourites", False))
         self.sidebar_open = bool(self.config_data.get("sidebar_open", True))
 
         size, radius = max(10, int(14 * self.scale)), 4.0 * self.scale
@@ -1833,9 +1987,17 @@ class App(ctk.CTk):
         return hasattr(self, "worker") and self.worker.running
 
     def scope_locations(self):
-        if not self.selected_keys:
-            return self.locations
-        return [l for l in self.locations if loc_key(l) in self.selected_keys]
+        if self.selected_keys:
+            locs = [l for l in self.locations if loc_key(l) in self.selected_keys]
+        else:
+            locs = self.locations
+        # The sidebar filters live here, the one place the test count and the run both read from, so
+        # the header and the queue can never disagree about what is being tested.
+        if self.filter_free:
+            locs = [l for l in locs if l.get("is_free")]
+        if self.filter_favourites:
+            locs = [l for l in locs if loc_key(l) in self.favourites]
+        return locs
 
     @staticmethod
     def servers_in(n, countries):
@@ -1974,6 +2136,25 @@ class App(ctk.CTk):
         change.grid(row=0, column=gcol(1, 2), rowspan=2, padx=pads(0, 12))
         bind_click([sc, self.lbl_scope_title, self.lbl_scope_sub, change], self.open_location_picker)
         Tooltip(change, t("change_tip"))
+
+        # Two compact filters that narrow the test set itself, so the count below follows immediately.
+        filters = frame(scroll)
+        filters.pack(fill="x", padx=px, pady=(6, 0))
+        self.sw_sidebar_free = ctk.CTkSwitch(filters, text=t("sidebar_free"), font=sans(12), text_color=TEXT_2,
+                                             switch_width=34, switch_height=18, width=34, progress_color=ACCENT,
+                                             button_color=TEXT, button_hover_color="#FFFFFF", fg_color=BORDER_2,
+                                             command=lambda: self.set_sidebar_filters())
+        self.sw_sidebar_free.pack(side=start())
+        self.sw_sidebar_fav = ctk.CTkSwitch(filters, text=t("sidebar_favourites"), font=sans(12),
+                                            text_color=TEXT_2, switch_width=34, switch_height=18, width=34,
+                                            progress_color=ACCENT, button_color=TEXT,
+                                            button_hover_color="#FFFFFF", fg_color=BORDER_2,
+                                            command=lambda: self.set_sidebar_filters())
+        self.sw_sidebar_fav.pack(side=start(), padx=pads(14, 0))
+        if self.filter_free:
+            self.sw_sidebar_free.select()
+        if self.filter_favourites:
+            self.sw_sidebar_fav.select()
 
         tests = ctk.CTkFrame(scroll, fg_color="#141922", corner_radius=8, border_width=1, border_color="#2A3442")
         tests.pack(fill="x", padx=px, pady=(8, 0))
@@ -2223,6 +2404,7 @@ class App(ctk.CTk):
     def build_rec_card(self, parent):
         c = card(parent, fg_color=REC_BG, border_color=REC_LINE, corner_radius=16)
         c.grid_columnconfigure(gcol(0, 3), weight=1)
+        c.grid_columnconfigure(gcol(3, 4), weight=0)
         info = frame(c, fg_color=REC_BG)
         info.grid(row=0, column=gcol(0, 3), sticky=a_start(), padx=24, pady=22)
         caps(info, t("best_route_caption"), ACCENT).pack(anchor=a_start())
@@ -2248,6 +2430,9 @@ class App(ctk.CTk):
                                               width=max(130, self.text_width(t("connect_btn"), sans(13, True)) + 40),
                                               height=46)
         self.btn_rec_connect.grid(row=0, column=gcol(2, 3), padx=pads(0, 24))
+        self.btn_rec_star = ghost_button(c, t("star_btn"), lambda: self.toggle_favourite(self.best_result()),
+                                         height=46, font=sans(12, True))
+        self.btn_rec_star.grid(row=0, column=gcol(3, 4), padx=pads(0, 24))
         return c
 
     def build_stats(self, parent):
@@ -2517,6 +2702,8 @@ class App(ctk.CTk):
             self.rec_stats["ping"].configure(text=f"{best['ping']:.0f} {t('ms')}", text_color=ping_color(best["ping"]))
             self.rec_stats["loss"].configure(text=f"{best['loss']:.0f}%" if best["loss"] is not None else "–")
             self.rec_stats["time"].configure(text=t("secs", v=f"{best['duration']:.1f}"))
+            starred = server_key(best) in self.favourites
+            self.btn_rec_star.configure(text=t("starred_btn") if starred else t("star_btn"))
             self.show_hero("rec")
         else:
             self.reset_live_idle()
@@ -2926,6 +3113,37 @@ class App(ctk.CTk):
     def test_count(self):
         return len(self.scope_locations()) * sum(len(p) for p in self.get_plan().values())
 
+    def set_sidebar_filters(self):
+        """Applies the two sidebar switches to the test scope and saves them."""
+        self.filter_free = bool(self.sw_sidebar_free.get())
+        self.filter_favourites = bool(self.sw_sidebar_fav.get())
+        if self.filter_favourites and not self.favourites:
+            # Turning it on with nothing starred hides every server and the count reads zero with no
+            # explanation. Say where the favourites come from instead.
+            self.toast(t("favourites_empty_tip"), "warn", ms=3200)
+        self.update_scope_preview(user_change=True)
+        self.save_all_config()
+
+    def toggle_favourite(self, result):
+        """Stars or unstars the server behind a result row, and saves it."""
+        if not result:
+            return
+        key = server_key(result)
+        if not key:
+            return
+        name = loc_name(result["city"], result["node"])
+        if key in self.favourites:
+            self.favourites.discard(key)
+            self.toast(t("favourite_removed", name=name), "info", ms=2200)
+        else:
+            self.favourites.add(key)
+            self.toast(t("favourite_added", name=name), "success", ms=2200)
+        self.save_all_config()
+        # A run in progress keeps its queue; the filter only affects the next build.
+        if not self.worker_running():
+            self.update_scope_preview()
+        self.render_hero()
+
     def update_scope_preview(self, user_change=False):
         if not hasattr(self, "btn_start") or not hasattr(self, "lbl_scope_tests"):
             return
@@ -3113,6 +3331,9 @@ class App(ctk.CTk):
         self.combo_profiles.set(vis(t("choose_profile") if self.saved_profiles else t("no_profiles")))
 
     def apply_config_to_ui(self, s):
+        # The picker reads the saved filters out of last_settings, so keep it in step with whatever
+        # settings were just applied (startup, or a loaded profile).
+        self.last_settings = s
         self.set_entry(self.entry_timeout, s.get("timeout", "25"))
         self.set_entry(self.entry_settle, s.get("settle", "2"))
         self.set_entry(self.entry_ping_host, s.get("ping_host", "1.1.1.1"))
@@ -3159,6 +3380,12 @@ class App(ctk.CTk):
             "random_cities": bool(self.sw_random_cities.get()),
             "chaos_mode": bool(self.sw_chaos.get()),
             "stop_on_success": bool(self.sw_stop_success.get()),
+            # These two are owned by the location picker; read from the live filters when it is open.
+            "show_free": self._picker_flag("show_free"),
+            "show_favourites": self._picker_flag("show_favourites"),
+            "favourites": sorted(self.favourites),
+            "filter_free": self.filter_free,
+            "filter_favourites": self.filter_favourites,
             "priority_order": list(self.priority_order),
             "protocols": {},
         }
@@ -3169,8 +3396,19 @@ class App(ctk.CTk):
             }
         return data
 
+    def _picker_flag(self, key):
+        """A filter tick owned by the location picker, or the saved value when it is closed."""
+        picker = self._picker
+        if picker is not None and picker.winfo_exists():
+            return bool(getattr(picker, f"var_{'free' if key == 'show_free' else 'fav'}").get())
+        return bool(self.last_settings.get(key, False))
+
     def save_all_config(self):
         self.config_data["last_settings"] = self.gather_config_data()
+        # last_settings is what the location picker reads its filters and favourites back from, so it
+        # has to follow the save. Without this the dialog reopened with an empty favourites list and
+        # the user had to re-sync from the client after every close.
+        self.last_settings = self.config_data["last_settings"]
         self.config_data["cli_path"] = self.entry_cli.get().strip()
         self.config_data["sidebar_open"] = self.sidebar_open
         ConfigManager.save_config(self.config_data)
@@ -3322,7 +3560,10 @@ class App(ctk.CTk):
         self.step = None
         self.set_connected(None)
         opts = {
-            "keys": set(self.selected_keys), "resume": resume, "timeout": timeout, "settle": settle,
+            # The sidebar filters narrow the scope; sending raw selected_keys would test everything
+            # while the header advertised the filtered count.
+            "keys": {loc_key(l) for l in self.scope_locations()},
+            "resume": resume, "timeout": timeout, "settle": settle,
             "ping_count": ping_count, "ping_host": host,
             "random_cities": bool(self.sw_random_cities.get()), "chaos_mode": bool(self.sw_chaos.get()),
             "stop_on_success": bool(self.sw_stop_success.get()), "profile_name": profile_name,
