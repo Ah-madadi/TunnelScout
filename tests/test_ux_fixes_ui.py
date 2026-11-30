@@ -737,3 +737,170 @@ def test_the_connect_label_always_names_the_server(real_app):
                 f"{count} selected gave a different label"
     finally:
         real_app.tree.identify_row = original
+
+
+@needs_display
+def test_the_picker_can_be_closed_with_nothing_selected(real_app):
+    # It must NOT. An empty set is what an unset selection looks like once stored, so "close with
+    # nothing ticked" used to mean "test every server" - a 199-server sweep nobody asked for.
+    picked = []
+    picker = main.LocationPicker(real_app, real_app.locations, set(), picked.append)
+    picker.update()
+    try:
+        picker.selected.clear()
+        picker.done()
+        assert picked == [], "an empty selection must not be reported as a choice"
+        assert picker.winfo_exists(), "and the dialog must stay open"
+    finally:
+        picker.destroy()
+
+
+@needs_display
+def test_closing_empty_does_not_widen_the_scope_to_every_server(real_app):
+    # Start from a real selection, so "did nothing happen" is observable. With selected_keys already
+    # empty, an ignored call and a call that clears it look identical.
+    three = set(sorted(real_app.all_keys)[:3])
+    real_app.on_locations_chosen(three)
+    assert real_app.selected_keys == three
+
+    real_app.on_locations_chosen(set())
+    assert real_app.selected_keys == three, "an empty pick must not change the scope"
+    real_app.on_locations_chosen({"a-key-that-does-not-exist"})
+    assert real_app.selected_keys == three, "keys that match nothing must not change the scope"
+
+
+@needs_display
+def test_a_few_chosen_servers_are_the_whole_test_scope(real_app):
+    # The shift/ctrl path: pick three servers in the picker, and the run covers exactly those three.
+    keys = set(sorted(real_app.all_keys)[:3])
+    real_app.on_locations_chosen(keys)
+    assert real_app.selected_keys == keys
+    assert len(real_app.scope_locations()) == 3
+    assert real_app.test_count() == 3 * sum(len(p) for p in real_app.get_plan().values()), \
+        f"three servers must queue three servers' worth of tests, not all {len(real_app.locations)}"
+
+
+@needs_display
+def test_choosing_every_server_is_stored_as_no_selection(real_app):
+    # Selecting all and selecting none must not look the same in config, but "all" is the stored
+    # representation of "no filter" - that is the established convention.
+    real_app.on_locations_chosen(set(real_app.all_keys))
+    assert real_app.selected_keys == set()
+    assert len(real_app.scope_locations()) == len(real_app.locations)
+
+
+@needs_display
+def test_the_row_menu_offers_to_test_the_selection(real_app):
+    # Shift-clicking rows in Results or Starred is how the user says "these"; until now the menu only
+    # offered Connect, Star and Copy.
+    real_app.results = [{"id": i, "city": f"C{i}", "node": f"n{i}", "country": "X",
+                         "proto": "ikev2", "port": 500 + i, "status": "SUCCESS",
+                         "duration": 1.0, "ping": 90, "loss": 0} for i in range(4)]
+    real_app.set_view("Results")
+    real_app.render_results()
+    real_app.update()
+    rows = real_app.tree.get_children()
+    real_app.tree.selection_set(rows[:3])
+    real_app.row_menu.tk_popup = lambda *a, **k: None
+    real_app.row_menu.grab_release = lambda *a, **k: None
+
+    original = real_app.tree.identify_row
+    real_app.tree.identify_row = lambda _y, _r=rows[0]: _r
+    try:
+        real_app.show_row_menu(type("E", (), {"y": 0, "x_root": 0, "y_root": 0})(), real_app.tree)
+    finally:
+        real_app.tree.identify_row = original
+
+    label = real_app.row_menu.entrycget(1, "label")
+    assert "3" in label, f"the entry must count the selection, got {label!r}"
+
+
+@needs_display
+def test_testing_a_selection_runs_exactly_those_routes(real_app):
+    real_app.results = [{"id": i, "city": f"C{i}", "node": f"n{i}", "country": "X",
+                         "proto": "ikev2", "port": 500 + i, "status": "SUCCESS",
+                         "duration": 1.0, "ping": 90, "loss": 0} for i in range(5)]
+    real_app.set_view("Results")
+    real_app.render_results()
+    real_app.update()
+    rows = real_app.tree.get_children()
+    real_app.tree.selection_set((rows[0], rows[2], rows[3]))
+
+    started = []
+    real_app.start_job = lambda routes=None: started.append(routes)
+    real_app.test_selected_routes(real_app.tree)
+
+    assert started and started[0] is not None, "the selection must become an explicit route list"
+    assert len(started[0]) == 3, f"three rows selected, {len(started[0])} routes queued"
+    wanted = {real_app.results[int(i)]["port"] for i in (rows[0], rows[2], rows[3])}
+    assert {r["port"] for r in started[0]} == wanted
+
+
+@needs_display
+def test_testing_a_selection_refuses_routes_with_no_protocol(real_app):
+    # A synced client favourite names a server but no route; queuing it would test a guess.
+    real_app.starred = [{"city": "A", "node": "a", "country": "X", "proto": "", "port": 0},
+                        {"city": "B", "node": "b", "country": "X", "proto": "ikev2", "port": 500}]
+    real_app.set_view("Starred")
+    real_app.render_starred()
+    real_app.update()
+    real_app.starred_tree.selection_set(real_app.starred_tree.get_children())
+
+    started, said = [], []
+    real_app.start_job = lambda routes=None: started.append(routes)
+    real_app.toast = lambda text, kind="info", ms=0: said.append(text)
+    real_app.test_selected_routes(real_app.starred_tree)
+
+    assert started and len(started[0]) == 1, "only the row that names a route may be queued"
+    assert started[0][0]["city"] == "B"
+
+
+@needs_display
+def test_a_single_row_offers_no_test_entry(real_app):
+    # "Test selected (1)" is a slower synonym for Connect. It must be absent, not greyed: Windows Tk
+    # accepts entryconfigure(hide=True) and then draws the entry anyway, so the menu is rebuilt.
+    real_app.results = [{"id": i, "city": f"C{i}", "node": f"n{i}", "country": "X",
+                         "proto": "ikev2", "port": 500 + i, "status": "SUCCESS",
+                         "duration": 1.0, "ping": 90, "loss": 0} for i in range(4)]
+    real_app.set_view("Results")
+    real_app.render_results()
+    real_app.update()
+    rows = real_app.tree.get_children()
+    real_app.row_menu.tk_popup = lambda *a, **k: None
+    real_app.row_menu.grab_release = lambda *a, **k: None
+
+    def labels():
+        return [real_app.row_menu.entrycget(i, "label")
+                for i in range(real_app.row_menu.index("end") + 1)
+                if real_app.row_menu.type(i) == "command"]
+
+    original = real_app.tree.identify_row
+    try:
+        for count in (1, 2, 4):
+            real_app.tree.selection_set(rows[:count])
+            real_app.tree.identify_row = lambda _y, _r=rows[0]: _r
+            real_app.show_row_menu(type("E", (), {"y": 0, "x_root": 0, "y_root": 0})(),
+                                   real_app.tree)
+            has_test = any(label.startswith("Test selected") for label in labels())
+            assert has_test == (count > 1), f"{count} selected: test entry present={has_test}"
+    finally:
+        real_app.tree.identify_row = original
+
+
+@needs_display
+def test_the_menu_keeps_its_shape_for_every_selection(real_app):
+    # Two shapes: without a Test entry between Connect and Star, and with one. The copy actions have
+    # to stay reachable in both, which delete()-ing an entry in place would have shifted.
+    real_app.build_row_menu("connect", True, None, "star")
+    single = [real_app.row_menu.entrycget(i, "label")
+              for i in range(real_app.row_menu.index("end") + 1)
+              if real_app.row_menu.type(i) == "command"]
+    assert single == ["connect", "star", main.vis(main.t("menu_copy_route")),
+                      main.vis(main.t("menu_copy_row"))], single
+
+    real_app.build_row_menu("connect", True, "test (2)", "star (2)")
+    both = [real_app.row_menu.entrycget(i, "label")
+            for i in range(real_app.row_menu.index("end") + 1)
+            if real_app.row_menu.type(i) == "command"]
+    assert both == ["connect", "test (2)", "star (2)", main.vis(main.t("menu_copy_route")),
+                    main.vis(main.t("menu_copy_row"))], both

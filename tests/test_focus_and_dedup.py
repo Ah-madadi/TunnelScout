@@ -138,12 +138,16 @@ class MenuState:
         self.results = []
         self._menu_tree = None
         self.worker = type("W", (), {"running": running})()
-        self.row_menu = type("M", (), {"entryconfigure": self._configure})()
+        # show_row_menu still pops the real widget; the stub only needs it to not block.
+        self.row_menu = type("M", (), {"tk_popup": lambda *a, **k: None,
+                                        "grab_release": lambda *a, **k: None})()
 
-    def _configure(self, index, **kw):
-        if index == 0:
-            self.connect_state = kw.get("state", getattr(self, "connect_state", "normal"))
-            self.connect_label = kw.get("label", getattr(self, "connect_label", ""))
+    def build_row_menu(self, connect_label, connect_ok, test_label, star_label):
+        # The real menu is rebuilt per open, so the stub records the arguments it would build.
+        self.connect_label = connect_label
+        self.connect_state = "normal" if connect_ok else "disabled"
+        self.test_label = test_label
+        self.star_label = star_label
 
     def worker_running(self):
         return self._running

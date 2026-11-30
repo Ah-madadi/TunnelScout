@@ -2100,6 +2100,15 @@ class LocationPicker(ctk.CTkToplevel):
         self.refresh_marks()
 
     def done(self):
+        """Close with the chosen servers.
+
+        Refusing an empty selection here, not only in the caller, because closing the dialog and
+        then complaining in a toast leaves the user looking at a picker that shut with nothing
+        chosen - and an empty set is indistinguishable from "no selection yet" once it is stored.
+        """
+        if not self.selected:
+            self.app.toast(t("picker_needs_one"), "warn", ms=3200)
+            return
         self.on_done(set(self.selected))
         self.close()
 
@@ -2874,13 +2883,12 @@ class App(ctk.CTk):
         # instead of the character it would have typed.
         self.bind_all("<KeyPress>", self._on_ctrl_a_table, add="+")   # layout-independent
 
+        # One menu is kept and rebuilt per open. Windows Tk accepts entryconfigure(hide=...) and then
+        # draws the entry anyway - the same class of bug as the missing -disabledforeground - so an
+        # entry can only be absent by never being added. delete() would do, but it renumbers the
+        # entries below it; rebuilding keeps the indices fixed for every caller including the tests.
         self.row_menu = tk.Menu(self, tearoff=0, bg=INPUT, fg=TEXT, activebackground=SELECTED,
                                 activeforeground=TEXT, bd=0, font=sans(10))
-        self.row_menu.add_command(label=vis(t("menu_connect")), command=lambda: self.connect_selected(self._menu_tree))
-        self.row_menu.add_command(label=vis(t("menu_star")), command=lambda: self.star_selected(self._menu_tree))
-        self.row_menu.add_separator()
-        self.row_menu.add_command(label=vis(t("menu_copy_route")), command=lambda: self.copy_selected("route"))
-        self.row_menu.add_command(label=vis(t("menu_copy_row")), command=lambda: self.copy_selected("row"))
         self._menu_tree = self.tree
 
         self.set_view("Results")
@@ -3269,12 +3277,17 @@ class App(ctk.CTk):
             rows.reverse()  # newest first
 
         self.tree.delete(*self.tree.get_children())
+        # One key set for the whole render. is_starred() rebuilds the row key and scans every
+        # starred entry per call, so a full table was rows x stars key builds on every render -
+        # including each keystroke in the search box. Measured 6.6 ms against 0.4 ms on 1091 rows.
+        starred_keys = {route_key(s) for s in self.starred}
         for n, r in enumerate(rows):
             tags = ["odd" if n % 2 else "even"]
             if r["status"] != "SUCCESS":
                 tags.append("muted")
             name = loc_name(r["city"], r["node"])
-            if self.is_starred(r):
+            row_route = route_from_result(r)
+            if row_route and route_key(row_route) in starred_keys:
                 name = f"★  {name}"
             self.tree_insert(self.tree, str(r["id"]), name, self.dots[r["status"]],
                              self.result_values(r), tags)
@@ -3308,6 +3321,8 @@ class App(ctk.CTk):
             entries = tested + untested
         elif self.starred_sort_col:
             entries.sort(key=self.starred_sort_key, reverse=self.starred_sort_desc)
+        # Sorted order is not the list order, and equal dicts are indistinguishable by value.
+        true_index = {id(r): i for i, r in enumerate(self.starred)}
         for n, r in enumerate(entries):
             route = f"{r['proto']}:{r['port']}" if r["proto"] else "–"
             ping = f"{r['ping']} {t('ms')}" if r.get("ping") is not None else "–"
@@ -3316,7 +3331,10 @@ class App(ctk.CTk):
             # and a red dot would read as "this route is bad" instead of "this is your saved route".
             # "never" rather than a dash: a dash next to a column of times reads like a value.
             tested = r.get("tested_at") or t("never_tested")
-            self.tree_insert(self.starred_tree, str(self.starred.index(r)), f"★  {loc_name(r['city'], r['node'])}",
+            # The iid must be the row itself. list.index(r) returns the FIRST dict equal to r, so
+            # two starred routes with the same fields produced the same iid and one row vanished.
+            self.tree_insert(self.starred_tree, str(true_index.get(id(r), 0)),
+                             f"★  {loc_name(r['city'], r['node'])}",
                              None, (r["country"], route, status, ping, tested),
                              ("odd" if n % 2 else "even",))
 
@@ -3551,6 +3569,29 @@ class App(ctk.CTk):
         self.render_results()
         self.render_starred()
 
+    def build_row_menu(self, connect_label, connect_ok, test_label, star_label):
+        """Rebuild the row menu so it contains exactly the entries that apply to this selection.
+
+        Windows Tk accepts entryconfigure(hide=True) and then draws the entry anyway, so "absent" can
+        only be achieved by not adding it. Rebuilding rather than delete()-ing an entry keeps the
+        indices stable - Connect is always 0, Star is 2 with a Test entry between them and 1 without,
+        and tests that address entries by index have a fixed thing to assert.
+        """
+        menu = self.row_menu
+        menu.delete(0, "end")
+        menu.add_command(label=connect_label,
+                         state="normal" if connect_ok else "disabled",
+                         command=lambda: self.connect_selected(self._menu_tree))
+        if test_label:
+            menu.add_command(label=test_label,
+                             command=lambda: self.test_selected_routes(self._menu_tree))
+        menu.add_command(label=star_label, command=lambda: self.star_selected(self._menu_tree))
+        menu.add_separator()
+        menu.add_command(label=vis(t("menu_copy_route")),
+                         command=lambda: self.copy_selected("route"))
+        menu.add_command(label=vis(t("menu_copy_row")),
+                         command=lambda: self.copy_selected("row"))
+
     def show_row_menu(self, event, tree):
         row = tree.identify_row(event.y)
         if not row:
@@ -3569,9 +3610,6 @@ class App(ctk.CTk):
         # refused in connect_result, which already reports that a run is in progress.
         under = self.result_at(tree, row)
         place = loc_name(under["city"], under.get("node", "")) if under else t("this_route")
-        self.row_menu.entryconfigure(
-            0, state="normal" if not self.worker.running else "disabled",
-            label=vis(t("menu_connect", place=place)))
         # The label must describe what the click will do: star unless every selected row is starred.
         if tree is getattr(self, "starred_tree", None):
             picked_rows = [self.starred[int(i)] for i in tree.selection()
@@ -3579,14 +3617,20 @@ class App(ctk.CTk):
         else:
             picked_rows = [self.results[int(i)] for i in tree.selection()
                            if i.isdigit() and int(i) < len(self.results)]
+        # "Test" runs the selected routes, so it is a scope action: on one row it is a slower synonym
+        # for Connect and is left out entirely. Routeless favourites (a synced server with no protocol
+        # yet) cannot be tested, so only the rows that name a route count.
+        runnable = sum(1 for r in picked_rows if r.get("proto") and r.get("port"))
         keys = {route_key(route_from_result(r) or {}) for r in picked_rows}
         all_starred = bool(keys) and all(
             any(route_key(s) == k for s in self.starred) for k in keys)
-        if picked > 1:
-            key = "menu_unstar_n" if all_starred else "menu_star_n"
-        else:
-            key = "menu_unstar" if all_starred else "menu_star"
-        self.row_menu.entryconfigure(1, label=vis(t(key, n=num(picked))))
+        star_key = ("menu_unstar_n" if all_starred else "menu_star_n") if picked > 1 \
+            else ("menu_unstar" if all_starred else "menu_star")
+        self.build_row_menu(
+            connect_label=vis(t("menu_connect", place=place)),
+            connect_ok=not self.worker.running,
+            test_label=vis(t("menu_test_n", n=num(runnable))) if runnable > 1 else None,
+            star_label=vis(t(star_key, n=num(picked))))
         try:
             self.row_menu.tk_popup(event.x_root, event.y_root)
         finally:
@@ -3738,7 +3782,13 @@ class App(ctk.CTk):
         self.toast(msg, "success", ms=6000)
 
     def on_locations_chosen(self, keys):
-        keys &= self.all_keys
+        # An empty set from the picker means the user unticked everything, and turning that into a
+        # 199-server sweep is the opposite of what they asked for. Checked before the intersect,
+        # because a set of keys that all fail to match would otherwise arrive here as empty too.
+        if not keys or not (set(keys) & self.all_keys):
+            self.toast(t("picker_needs_one"), "warn", ms=3200)
+            return
+        keys = set(keys) & self.all_keys
         self.selected_keys = set() if keys == self.all_keys else keys
         self.update_scope_preview(user_change=True)
         self.save_all_config()
@@ -3786,6 +3836,30 @@ class App(ctk.CTk):
     def is_starred(self, result):
         route = route_from_result(result)
         return bool(route) and any(route_key(r) == route_key(route) for r in self.starred)
+
+    def test_selected_routes(self, tree):
+        """Run exactly the routes the user selected in Results or Starred.
+
+        The picker is not the only place a scope comes from: a Shift-click on five rows is the user
+        saying "these five", and until now the only actions on those rows were Connect, Star and Copy.
+        The routes go straight to start_job, which already accepts an explicit list and refuses to
+        re-expand it into locations x plan.
+        """
+        rows = []
+        for iid in tree.selection():
+            row = self.result_at(tree, iid)
+            # A synced client favourite has no protocol yet, so it names a server but not a route -
+            # exactly what the starred-run path refuses with a message of its own.
+            if row and row.get("proto") and row.get("port"):
+                rows.append(row)
+        if not rows:
+            self.toast(t("nothing_to_test"), "warn", ms=3600)
+            return
+        if self.worker.running:
+            self.toast(t("wait_run"), "warn")
+            return
+        self.start_job(routes=[{"city": r["city"], "node": r.get("node", ""), "country": r["country"],
+                                "proto": r["proto"], "port": int(r["port"])} for r in rows])
 
     def test_starred_routes(self):
         """Quick health check: test only the saved routes, and refresh their pings from the results."""

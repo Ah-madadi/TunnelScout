@@ -76,10 +76,13 @@ def real_app():
         "saved_profiles": {}, "last_settings": m.ConfigManager.default_settings(),
         "cli_path": "", "window": "", "sidebar_open": True, "language": "en"})
     window = m.App()
+    # Restore immediately: the stub is only there so App() starts from a clean slate. Leaving it in
+    # place for the whole session made an unrelated save/load round-trip test read the stub and fail -
+    # it passed alone and failed in a full run, which is how this was found.
+    m.ConfigManager.load_config = original_load
     window.geometry("1280x860+-4000+-4000")
     window.update()
     yield window
-    m.ConfigManager.load_config = original_load
     try:
         window.destroy()
     except Exception:

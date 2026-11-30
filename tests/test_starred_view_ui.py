@@ -116,8 +116,13 @@ def test_the_row_menu_has_no_emoji(real_app):
     for key in ("menu_connect", "menu_star", "menu_unstar", "menu_copy_route", "menu_copy_row"):
         label = i18n.t(key)
         assert not any(ch in label for ch in "⭐❌✖★☆"), f"emoji in {key}: {label!r}"
-    # and the live menu entries agree with those strings
-    assert real_app.row_menu.entrycget(1, "label") in (i18n.t("menu_star"), i18n.t("menu_unstar"))
+    # and the live entries agree. Their index depends on the selection, so find the star entry by
+    # its label instead of assuming a position.
+    real_app.build_row_menu("c", True, "t", i18n.t("menu_star"))
+    labels = [real_app.row_menu.entrycget(i, "label")
+              for i in range(real_app.row_menu.index("end") + 1)
+              if real_app.row_menu.type(i) == "command"]
+    assert i18n.t("menu_star") in labels
 
 
 @needs_display

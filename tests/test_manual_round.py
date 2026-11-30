@@ -82,11 +82,14 @@ def test_no_routes_means_no_tasks():
     assert tasks == []
 
 
-def test_the_normal_path_still_builds_the_cartesian_product():
+def test_the_normal_path_still_builds_the_cartesian_product(monkeypatch):
     # Only an explicit route list skips the expansion; a normal run is unchanged.
-    main.LocationManager.load_locations = staticmethod(
+    # monkeypatch, not a bare assignment: a plain replacement leaks into every later test, and it did -
+    # real_app (a session fixture) picked up this two-server list, so the header count and the scope
+    # tests downstream were reading it instead of the real server list.
+    monkeypatch.setattr(main.LocationManager, "load_locations", staticmethod(
         lambda: [{"city": "A", "location": "a", "country": "X", "continent": "Y", "is_free": False},
-                 {"city": "B", "location": "b", "country": "X", "continent": "Y", "is_free": False}])
+                 {"city": "B", "location": "b", "country": "X", "continent": "Y", "is_free": False}]))
     w = main.WindscribeWorker.__new__(main.WindscribeWorker)
     _, tasks = w._build_tasks({"ikev2": [500], "udp": [1194]},
                               {"keys": set(), "scoped": False, "random_cities": False, "chaos_mode": False})

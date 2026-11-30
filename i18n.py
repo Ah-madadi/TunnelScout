@@ -338,6 +338,10 @@ STRINGS = {
     "tab_best": {"en": "Best routes", "fa": "بهترین مسیرها", "ru": "Лучшие"},
     "tab_log": {"en": "Log", "fa": "گزارش", "ru": "Журнал"},
     "tab_starred": {"en": "★ Starred", "fa": "★ ستاره‌شده", "ru": "★ Избранное"},
+    # Runs the selected rows as a scope. The count is the routes that can actually be tested, so a
+    # synced favourite with no protocol yet does not inflate it.
+    "menu_test_n": {"en": "Test selected ({n})", "fa": "تست انتخاب‌شده‌ها ({n})",
+                    "ru": "Тестировать выбранные ({n})"},
     "menu_star": {"en": "Star this route", "fa": "ستاره کردن این مسیر", "ru": "В избранное"},
     "menu_unstar": {"en": "Unstar this route", "fa": "برداشتن ستاره", "ru": "Убрать из избранного"},
     "menu_star_n": {"en": "Star selected ({n})", "fa": "ستاره‌دار کردن انتخاب‌ها ({n})",
@@ -376,6 +380,11 @@ STRINGS = {
     # carries the whole message.
     "menu_connect": {"en": "Connect to {place}", "fa": "اتصال به {place}", "ru": "Подключиться к {place}"},
     # Fallback when the row under the cursor cannot be resolved (an empty tree, a stale id).
+    # An empty selection is not "everything": saying so is cheaper than a 199-server sweep the
+    # user did not ask for.
+    "picker_needs_one": {"en": "Pick at least one server, or press Escape to keep the current set.",
+                         "fa": "حداقل یک سرور انتخاب کن، یا Escape بزن تا انتخاب فعلی بماند.",
+                         "ru": "Выберите хотя бы один сервер или нажмите Escape."},
     "this_route": {"en": "this route", "fa": "این مسیر", "ru": "этот маршрут"},
     "col_tested": {"en": "Tested", "fa": "آخرین تست", "ru": "Проверено"},
     "never_tested": {"en": "never", "fa": "هرگز", "ru": "никогда"},
