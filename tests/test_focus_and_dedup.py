@@ -54,7 +54,12 @@ class FocusTree:
 
 
 class Picker(main.LocationPicker):
-    """_on_ctrl_a / select_all_shown with the widgets replaced."""
+    """_on_ctrl_a / select_all_shown with the widgets replaced.
+
+    The real method asks is_text_widget(event.widget), which is an isinstance check. A bare stub is not
+    a tk widget, so the Event hands it a stand-in that answers the isinstance question: see
+    TextLikeWidget below.
+    """
 
     def __init__(self, entry, tree, item_keys=None, country=()):
         self.entry = entry
@@ -66,17 +71,22 @@ class Picker(main.LocationPicker):
     select_all_shown = main.LocationPicker.select_all_shown
 
 
-def test_ctrl_a_in_the_search_entry_is_left_to_the_entry():
+def test_ctrl_a_in_the_search_entry_is_left_to_the_entry(monkeypatch):
     # Typing Ctrl+A in the box means "select the text I typed", never "select every server".
+    # is_text_widget is the isinstance check and a bare stub is not a tk widget, so the stub is told
+    # which objects count as text boxes here. tests/test_perf_and_edges.py runs the real check against
+    # a real window.
     entry = FakeEntry()
+    monkeypatch.setattr(main, "is_text_widget", lambda w: w is entry)
     p = Picker(entry, FocusTree(["s1", "s2"]))
     result = p._on_ctrl_a(Event(entry))
     assert result is None, "the dialog must not swallow the key"
     assert p.tree.selection() == (), "and must not touch the tree's selection"
 
 
-def test_ctrl_a_anywhere_else_selects_every_server_row():
+def test_ctrl_a_anywhere_else_selects_every_server_row(monkeypatch):
     entry = FakeEntry()
+    monkeypatch.setattr(main, "is_text_widget", lambda w: w is entry)
     tree = FocusTree(["s1", "s2", "c1"], country=("c1",))
     p = Picker(entry, tree)
     # c1 is a country container, so it is in item_keys but must not be in the selection

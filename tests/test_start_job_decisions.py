@@ -244,3 +244,43 @@ def test_a_starred_run_that_start_job_refuses_leaves_no_flag():
     app.test_starred_routes()
     assert app.runs == 1
     assert getattr(app, "_testing_starred", False) is False
+
+
+def test_a_run_over_a_starred_route_remembers_to_save_the_pings():
+    """Test selected on a row that is also starred must persist the fresh ping.
+
+    The flag used to be set only by test_starred_routes(), so a run started from a Shift-select in
+    Results measured the route, showed the number, and threw it away on exit.
+
+    This drives main.App.start_job itself, not the stub on Starter(): the stub never runs the real
+    body, so a mutation in it would go unnoticed.
+    """
+    class Runner(Starter):
+        start_job = main.App.start_job
+
+    app = Runner()
+    app.worker.running = False
+    app.get_plan = lambda: {"udp": [443]}
+    app.scope_locations = lambda: []
+    app.starred = [{"country": "Peru", "city": "Lima", "node": "Miraflores",
+                    "proto": "udp", "port": 443, "ping": 90}]
+    app._testing_starred = False
+    app.start_job(routes=[{"country": "Peru", "city": "Lima", "node": "Miraflores",
+                           "proto": "udp", "port": 443}])
+    assert app._testing_starred is True, "a run that covers a starred route must save its pings"
+
+
+def test_a_run_over_unstarred_routes_leaves_the_flag_alone():
+    class Runner(Starter):
+        start_job = main.App.start_job
+
+    app = Runner()
+    app.worker.running = False
+    app.get_plan = lambda: {"tcp": [443]}
+    app.scope_locations = lambda: []
+    app.starred = [{"country": "Peru", "city": "Lima", "node": "Miraflores",
+                    "proto": "udp", "port": 443, "ping": 90}]
+    app._testing_starred = False
+    app.start_job(routes=[{"country": "Chile", "city": "Santiago", "node": "Costanera",
+                           "proto": "tcp", "port": 443}])
+    assert app._testing_starred is False, "an unstarred route must not touch the starred list"

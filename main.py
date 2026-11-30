@@ -355,10 +355,16 @@ def connect_target(loc):
 def is_text_widget(widget):
     """True when the widget is a place the user types, so a shortcut must keep its hands off.
 
-    customtkinter wraps a real Entry, and focus_get() hands back the inner tkinter.Entry, so
-    checking for tk.Entry and ttk.Entry covers both a plain and a CTk text box.
+    customtkinter wraps a real Entry, and the widget that reports a key may be either the CTkEntry or
+    its inner tkinter.Entry - so a CTkEntry is unwrapped rather than guessed at. tk.Text is here for
+    the Log tab: without it Ctrl+A there ran the table handler and selected rows nobody could see.
     """
-    return isinstance(widget, (tk.Entry, ttk.Entry))
+    # ponytail: an attribute probe, because importing customtkinter here would drag the whole GUI
+    # toolkit into the import path of pure-logic modules. Widen it if another wrapper shows up.
+    inner = getattr(widget, "_entry", None)
+    if inner is not None and isinstance(inner, (tk.Entry, tk.Text, ttk.Entry)):
+        return True
+    return isinstance(widget, (tk.Entry, tk.Text, ttk.Entry))
 
 
 def now_iso():
@@ -681,12 +687,18 @@ class DatabaseManager:
                 return False
 
     def get_row_count(self):
+        """Rows in the results table, or None when the count could not be read.
+
+        None rather than 0 on failure: the caller uses this to decide whether to ask "start fresh?"
+        and then clear the table. A silent 0 meant a broken read looked like an empty database, and
+        the run wiped a full sweep without asking.
+        """
         with self.lock:
             try:
                 self.cursor.execute("SELECT COUNT(*) FROM tests")
                 return self.cursor.fetchone()[0]
             except Exception:
-                return 0
+                return None
 
     def is_tested(self, location, city, country, proto, port):
         """True when this route already has a real verdict.
@@ -863,7 +875,11 @@ class WindscribeWorker:
             extra = max(filter(None, (grace_until, checking_until)), default=None)
             if now - start_time >= timeout and (extra is None or now >= extra):
                 if ever_connected and grace_until is None:
-                    grace_until = min(start_time + timeout + CONNECT_GRACE_SECONDS,
+                    # A fresh window from *now*, not from the deadline. If the tunnel test pushed the
+                    # clock past start+timeout, "start + timeout + grace" is already in the past and
+                    # the window would open expired - the deadline check above would fall straight
+                    # through to the return on the next pass.
+                    grace_until = min(now + CONNECT_GRACE_SECONDS,
                                       start_time + MAX_ROUTE_SECONDS)
                     self.log("Still confirming the connection; waiting a moment longer.", "WARN")
                     continue
@@ -1906,10 +1922,18 @@ class LocationPicker(ctk.CTkToplevel):
         self.favourites = set(favourites) | set(self.favourites)
         # Synced servers stay visible in the Starred tab as protocol-less entries; Test Starred is
         # what gives them a route. client_favs is the durable copy of the same set.
-        self.app.client_favs = set(favourites)
+        # Merge, not replace: the client reports its own favourites, and a server starred from this
+        # dialog (star_selected_servers) is not in that reply. Overwriting dropped it from the durable
+        # list, so it vanished from the filter on the next start.
+        self.app.client_favs = set(getattr(self.app, "client_favs", set())) | set(favourites)
         have = {(r["country"], r["city"], r["node"]) for r in self.app.starred}
         for key in self.favourites:
-            country, city, node = key.split("|")
+            # loc_key() is the only producer of these keys and always has three parts, but a stray
+            # value must not take the whole sync down with a ValueError: skip it and say so.
+            parts = key.split("|")
+            if len(parts) != 3:
+                continue
+            country, city, node = parts
             if (country, city, node) not in have:
                 self.app.starred.append({"city": city, "node": node, "country": country,
                                          "proto": "", "port": 0, "ping": None})
@@ -2026,7 +2050,10 @@ class LocationPicker(ctk.CTkToplevel):
         """
         if event.keycode != self.VK_A or not (event.state & 0x4):
             return None
-        if event.widget is self.entry:
+        # self.entry is a CTkEntry; the widget that reports the key is the inner tkinter.Entry, so
+        # an identity check against self.entry never matched and Ctrl+A in the search box selected
+        # servers instead of the text.
+        if is_text_widget(event.widget):
             return None      # let the entry do its own select-all
         self.select_all_shown()
         return "break"
@@ -2066,7 +2093,21 @@ class LocationPicker(ctk.CTkToplevel):
             return
         self.favourites |= keys
         self.app.client_favs = set(getattr(self.app, "client_favs", set())) | keys
+        # The Starred tab reads self.app.starred, not client_favs, so a server starred here has to get
+        # its routeless entry too - otherwise it shows up in the filter but not in the list, and the two
+        # views disagree about what is starred.
+        have = {f"{r['country']}|{r['city']}|{r['node']}" for r in self.app.starred}
+        for key in keys - have:
+            parts = key.split("|")
+            if len(parts) != 3:
+                continue
+            country, city, node = parts
+            self.app.starred.append({"city": city, "node": node, "country": country,
+                                     "proto": "", "port": 0, "ping": None})
         self.app.save_all_config()
+        self.app.render_starred()
+        if not self.app.worker_running():
+            self.app.update_scope_preview()
         self.render()
         self.app.toast(t("favourites_loaded", n=num(len(keys))), "success", ms=2200)
 
@@ -2078,7 +2119,13 @@ class LocationPicker(ctk.CTkToplevel):
             return
         self.favourites -= keys
         self.app.client_favs = set(getattr(self.app, "client_favs", set())) - keys
+        # and the matching Starred rows, which is where the same server is actually listed
+        self.app.starred = [r for r in self.app.starred
+                            if f"{r['country']}|{r['city']}|{r['node']}" not in keys]
         self.app.save_all_config()
+        self.app.render_starred()
+        if not self.app.worker_running():
+            self.app.update_scope_preview()
         self.render()
         self.app.toast(t("favourite_removed", name=num(len(keys))), "info", ms=2200)
 
@@ -2219,7 +2266,10 @@ class App(ctk.CTk):
         self.sidebar_open = bool(self.config_data.get("sidebar_open", True))
 
         size, radius = max(10, int(14 * self.scale)), 4.0 * self.scale
+        # DROPPED is a real status: the handshake worked and the tunnel died before a ping came
+        # back. Without this key render_results raised KeyError and the table never drew.
         self.dots = {"SUCCESS": make_dot(GOOD, size, radius), "FAILURE": make_dot(BAD, size, radius),
+                     "DROPPED": make_dot(WARN, size, radius),
                      "INVALID_LOC": make_dot(WARN, size, radius), "CLI_STUCK": make_dot(BAD, size, radius),
                      "fast": make_dot(GOOD, size, radius),
                      "medium": make_dot(WARN, size, radius), "slow": make_dot(BAD, size, radius)}
@@ -3289,7 +3339,9 @@ class App(ctk.CTk):
             row_route = route_from_result(r)
             if row_route and route_key(row_route) in starred_keys:
                 name = f"★  {name}"
-            self.tree_insert(self.tree, str(r["id"]), name, self.dots[r["status"]],
+            # get(), not []: one unexpected status must not take the whole table down.
+            self.tree_insert(self.tree, str(r["id"]), name,
+                             self.dots.get(r["status"], self.dots["FAILURE"]),
                              self.result_values(r), tags)
 
         if not self.results:
@@ -3514,6 +3566,18 @@ class App(ctk.CTk):
             tree.selection_set(tuple(rows))
         return "break"
 
+    def forget_client_favourites(self):
+        """Drop from client_favs any server with no starred route left.
+
+        client_favs is what the favourites filter reads and what survives a restart, so a server that
+        lost its last starred route must leave it too. Without this the server stayed in the filter and
+        came back as a protocol-less entry on the next start - a favourite the user had already removed,
+        with no way to tell it apart from one added in the client.
+        """
+        still = {f"{s['country']}|{s['city']}|{s['node']}" for s in self.starred
+                 if s.get("country") and s.get("node")}
+        self.client_favs = {k for k in self.client_favs if k in still}
+
     def star_selected(self, tree):
         """Star every selected row, or unstar all of them if they are already starred.
 
@@ -3528,7 +3592,11 @@ class App(ctk.CTk):
             picked = [self.results[int(i)] for i in sel if i.isdigit() and int(i) < len(self.results)]
         if not picked:
             return
-        keys = {route_key(route_from_result(r) or {}) for r in picked}
+        routes = [route_from_result(r) for r in picked]
+        routes = [r for r in routes if r]     # a row that names no route has no key to compare
+        if not routes:
+            return
+        keys = {route_key(r) for r in routes}
         all_starred = all(any(route_key(s) == k for s in self.starred) for k in keys)
         for r in picked:
             route = route_from_result(r)
@@ -3540,6 +3608,7 @@ class App(ctk.CTk):
                 self.starred = [s for s in self.starred if route_key(s) != key]
             elif not all_starred and not is_on:
                 self.starred.append(route)
+        self.forget_client_favourites()
         self.save_all_config()
         if not self.worker_running():
             self.update_scope_preview()
@@ -3564,8 +3633,11 @@ class App(ctk.CTk):
             return
         gone = {route_key(r) for r in picked}
         self.starred = [s for s in self.starred if route_key(s) not in gone]
+        self.forget_client_favourites()
         self.save_all_config()
-        self.update_scope_preview()
+        if not self.worker_running():
+            self.update_scope_preview()
+        self.render_hero()
         self.render_results()
         self.render_starred()
 
@@ -3621,7 +3693,10 @@ class App(ctk.CTk):
         # for Connect and is left out entirely. Routeless favourites (a synced server with no protocol
         # yet) cannot be tested, so only the rows that name a route count.
         runnable = sum(1 for r in picked_rows if r.get("proto") and r.get("port"))
-        keys = {route_key(route_from_result(r) or {}) for r in picked_rows}
+        # A routeless favourite has no route_key, so it cannot answer "is every row starred?". Drop the
+        # empty ones instead of passing {}: route_key({}) raises KeyError and opening the menu on such a
+        # row closed the whole app.
+        keys = {route_key(route) for route in (route_from_result(r) for r in picked_rows) if route}
         all_starred = bool(keys) and all(
             any(route_key(s) == k for s in self.starred) for k in keys)
         star_key = ("menu_unstar_n" if all_starred else "menu_star_n") if picked > 1 \
@@ -3825,6 +3900,7 @@ class App(ctk.CTk):
         else:
             self.starred.append(route)
             self.toast(t("favourite_added", name=name), "success", ms=2400)
+        self.forget_client_favourites()
         self.save_all_config()
         # A run in progress keeps its queue; the filter only affects the next build.
         if not self.worker_running():
@@ -3863,27 +3939,30 @@ class App(ctk.CTk):
 
     def test_starred_routes(self):
         """Quick health check: test only the saved routes, and refresh their pings from the results."""
+        # Give every routeless entry a route first, not only when nothing else is testable. A synced
+        # client favourite has no protocol until we give it one, and gating this on `not routes` meant
+        # that as soon as one starred route existed the newly synced favourites were silently skipped.
+        plan = self.get_plan()
+        routeless = [r for r in self.starred if not (r.get("proto") and r.get("port"))]
+        if routeless and plan:
+            proto = next(iter(plan))
+            port = plan[proto][0]
+            for r in routeless:
+                r["proto"], r["port"] = proto, port
+            self.save_all_config()
         routes = self.valid_starred()
-        if not routes:
-            # A synced client favourite has no protocol until we give it one. Use the protocols the
-            # user has enabled, so "Test Starred" can actually test what they synced.
-            plan = self.get_plan()
-            routeless = [r for r in self.starred if not r.get("proto")]
-            if routeless and plan:
-                proto = next(iter(plan))
-                port = plan[proto][0]
-                for r in routeless:
-                    r["proto"], r["port"] = proto, port
-                self.save_all_config()
-                routes = self.valid_starred()
         if not routes:
             self.toast(t("nothing_to_test"), "warn", ms=3600)
             return
         self.reload_results_table()
+        # start_job also sets this when the run covers a starred route, but it is set here too because
+        # this method is the one place that knows the whole list is starred: the flag has to be true
+        # even when start_job is stubbed out or a route list came pre-filled.
+        self._testing_starred = True
         self.start_job(routes=routes)
-        # Only claim a starred run is in progress if the run actually started: start_job returns
-        # early for a missing CLI or a bad timeout, and the flag would otherwise stay set and make the
-        # end of some later run save the starred list for no reason.
+        # Only claim a starred run is in progress if the run actually started: start_job returns early
+        # for a missing CLI or a bad timeout, and a flag left set would make the end of some later run
+        # save the starred list for no reason.
         self._testing_starred = self.worker.running
 
     def sync_starred_pings(self):
@@ -4353,6 +4432,12 @@ class App(ctk.CTk):
             if not routes:
                 self.toast(t("nothing_to_test"), "warn", ms=3600)
                 return
+            # A run that covers a starred route must persist the fresh pings, whichever entry point
+            # started it: Test Starred, Test selected on rows in the Starred tab, or a mixed selection
+            # in Results. Setting it only in test_starred_routes() meant those other paths measured the
+            # routes and then threw the numbers away.
+            starred_now = {route_key(r) for r in getattr(self, "starred", [])}
+            self._testing_starred = any(route_key(r) in starred_now for r in routes)
         else:
             plan = self.get_plan()
             if not plan:
@@ -4383,12 +4468,18 @@ class App(ctk.CTk):
 
         resume = False if starred_run else bool(self.sw_resume.get())
         stored = self.worker.db.get_row_count()
-        if not starred_run and not resume and stored and not ask_yes_no(
+        unreadable = stored is None
+        if unreadable:
+            # The count could not be read. Keep whatever is in the table: skipping the "start fresh?"
+            # prompt and the clear_db() below is the only safe move, because a failed read and an empty
+            # database look the same from here and one of them destroys a sweep.
+            self.log_message("Could not read the results count; not clearing the database.", "WARN")
+        if not starred_run and not unreadable and not resume and stored and not ask_yes_no(
                 self, t("start_fresh"), t("start_fresh_q", n=num(stored))):
             return
 
         self.save_all_config()
-        if not starred_run and not resume:
+        if not starred_run and not resume and not unreadable:
             self.worker.db.clear_db()
         # A starred run never clears the database: it is a health check, and the rows it writes replace
         # the old ones for the same route. Asking "start fresh?" or wiping results would destroy a
