@@ -349,6 +349,15 @@ def connect_target(loc):
     return loc["location"] or loc["city"]
 
 
+def is_text_widget(widget):
+    """True when the widget is a place the user types, so a shortcut must keep its hands off.
+
+    customtkinter wraps a real Entry, and focus_get() hands back the inner tkinter.Entry, so
+    checking for tk.Entry and ttk.Entry covers both a plain and a CTk text box.
+    """
+    return isinstance(widget, (tk.Entry, ttk.Entry))
+
+
 def loc_name(city, node):
     return f"{city} – {node}" if node else city
 
@@ -1793,6 +1802,7 @@ class LocationPicker(ctk.CTkToplevel):
         # means "select the text I typed", not "select every server in the list".
         self.bind("<Control-a>", self._on_ctrl_a)
         self.bind("<Control-A>", self._on_ctrl_a)
+        self.bind("<KeyPress>", self._on_ctrl_a, add="+")   # layout-independent
         self.tree.bind("<Button-3>", self._on_right_click)
         if platform.system() == "Darwin":
             self.tree.bind("<Button-2>", self._on_right_click)
@@ -1991,8 +2001,16 @@ class LocationPicker(ctk.CTkToplevel):
             menu.grab_release()
         return "break"
 
+    VK_A = 65          # the A key on every Windows layout, whatever the layout types for it
+
     def _on_ctrl_a(self, event):
-        """Ctrl+A on the dialog: leave the entry alone, otherwise select every visible server."""
+        """Ctrl+A on the dialog: leave the entry alone, otherwise select every visible server.
+
+        Matched by virtual-key code: under a Persian or Russian keyboard Tk resolves <Control-a>
+        against a different character and a keysym binding never fires.
+        """
+        if event.keycode != self.VK_A or not (event.state & 0x4):
+            return None
         if event.widget is self.entry:
             return None      # let the entry do its own select-all
         self.select_all_shown()
@@ -2839,7 +2857,7 @@ class App(ctk.CTk):
         # dead for anyone typing in Persian or Russian - a real complaint, not a corner case. The
         # virtual key code for the A key is 65 on every Windows layout, so this watches the raw key
         # instead of the character it would have typed.
-        self.bind_all("<KeyPress>", self._on_key_press, add="+")
+        self.bind_all("<KeyPress>", self._on_ctrl_a_table, add="+")   # layout-independent
 
         self.row_menu = tk.Menu(self, tearoff=0, bg=INPUT, fg=TEXT, activebackground=SELECTED,
                                 activeforeground=TEXT, bd=0, font=sans(10))
@@ -3388,29 +3406,35 @@ class App(ctk.CTk):
 
     VK_A = 65          # Windows virtual-key code for the A key, the same on every keyboard layout
 
-    def _on_key_press(self, event):
-        """Layout-independent Ctrl+A.
-
-        Tk matches <Control-a> against the character the layout produced, so with a Persian or Russian
-        layout the key arrives as a different keysym and the shortcut silently does nothing. The
-        virtual-key code is a property of the physical key, so this fires whatever is on screen.
-        """
-        if event.keycode == self.VK_A and (event.state & 0x4):     # 0x4 = Ctrl
-            # select_all_rows is idempotent, so also letting the <Control-a> bindings fire is
-            # harmless; swallowing the key here would break Ctrl+A in an entry on some platforms.
-            return self._on_ctrl_a_table(event)
-
     def _on_ctrl_a_table(self, event):
-        """Ctrl+A anywhere in the window: act on the tree that has the focus.
+        """Ctrl+A for the tables of the main window.
 
-        A binding on the toplevel fires no matter which widget was clicked last, so this is what makes
-        the shortcut dependable. In the search box the key still means "select my text", and in a
-        table it selects that table's rows.
+        Three things make this less obvious than it looks.
+
+        The key is matched by virtual-key code, not by character: Tk resolves <Control-a> against the
+        layout, so under a Persian or Russian keyboard the key arrives as a different keysym and the
+        shortcut quietly does nothing. Key code 65 is the A key on every Windows layout.
+
+        `bind_all` is what makes the shortcut reach a widget that neither a per-tree nor a per-window
+        binding covers, but it also fires while a dialog is open - and then it would select rows in
+        the window behind the dialog. The owner of the key is checked, not the widget, because a
+        widget inside a dialog still reports the dialog's toplevel.
+
+        In the search box the key must still mean "select my text", so an entry with the focus is
+        left alone.
         """
+        if event.keycode != self.VK_A or not (event.state & 0x4):     # 0x4 = Ctrl
+            return None
+        try:
+            owner = event.widget.winfo_toplevel()
+        except AttributeError:
+            owner = None
+        if owner is not None and owner is not self:
+            return None                      # a dialog owns the key; its own bindings handle it
         focused = self.focus_get()
         # ttk.Entry and tk.Entry are unrelated classes; both mean "the user is typing".
-        if isinstance(focused, (tk.Entry, ttk.Entry)):
-            return None                      # let the entry handle its own select-all
+        if is_text_widget(focused):
+            return None                      # let the entry do its own select-all
         trees = (self.tree, self.best_tree, self.starred_tree)
         for tree in trees:
             if (focused is tree or (focused is not None and str(focused).startswith(str(tree)))) \
@@ -3504,11 +3528,12 @@ class App(ctk.CTk):
         # line in the menu, which reads as "this exists but I am not allowed" rather than "connecting
         # to several routes is not a thing" - and the client can only connect to one anyway.
         can_connect = not self.worker.running and picked == 1
-        # The entry keeps its label and is only disabled. Blanking the label left an unexplained
-        # empty line at the top of the menu, which reads as a rendering fault rather than as
-        # "connecting to several routes at once is not a thing".
-        self.row_menu.entryconfigure(
-            0, state="normal" if can_connect else "disabled", label=vis(t("menu_connect")))
+        # Tk on Windows has no -disabledforeground for menus, so a disabled entry looks exactly
+        # like an enabled one - the screenshot that came back showed a normal-coloured
+        # "Connect to this route" that did nothing when clicked. The label carries the reason
+        # instead, and the entry is left disabled so the click cannot fire either way.
+        label = vis(t("menu_connect")) if can_connect else vis(t("menu_connect_one"))
+        self.row_menu.entryconfigure(0, state="normal" if can_connect else "disabled", label=label)
         # The label must describe what the click will do: star unless every selected row is starred.
         if tree is getattr(self, "starred_tree", None):
             picked_rows = [self.starred[int(i)] for i in tree.selection()
@@ -4396,15 +4421,37 @@ class App(ctk.CTk):
                        action=lambda: open_path(REPORTS_DIR), action_text=t("open_folder"), ms=7000)
 
     # ---------------- window ----------------
+    # Virtual-key codes, not characters. Tk resolves <Control-e> against the active layout, so every
+    # one of these was dead for a user typing in Persian or Russian - the same bug Ctrl+A had.
+    SHORTCUT_KEYS = {69: "export", 83: "save", 76: "locations", 66: "sidebar", 70: "find"}
+
     def bind_shortcuts(self):
         self.bind("<Control-Return>", lambda _e: self.start_job())
         self.bind("<F5>", lambda _e: self.start_job())
         self.bind("<Escape>", lambda _e: self.stop_job())
-        self.bind("<Control-e>", lambda _e: self.export_csv())
-        self.bind("<Control-s>", lambda _e: self.ask_profile_name())
-        self.bind("<Control-l>", lambda _e: self.open_location_picker())
-        self.bind("<Control-b>", lambda _e: self.toggle_sidebar())
-        self.bind("<Control-f>", lambda _e: (self.set_view("Results"), self.entry_search.focus_set()))
+        # Ctrl+E/S/L/B/F are not bound as characters at all: the key-code dispatch below covers both
+        # a Latin layout and a Persian one, and binding the character too would run the action twice.
+        self.bind_all("<KeyPress>", self._on_shortcut, add="+")
+
+    def _on_shortcut(self, event):
+        """The Ctrl+letter shortcuts, matched by key code so the keyboard layout cannot disable them."""
+        if not (event.state & 0x4):         # 0x4 = Ctrl
+            return None
+        action = self.SHORTCUT_KEYS.get(event.keycode)
+        if action is None:
+            return None
+        try:
+            if event.widget.winfo_toplevel() is not self:
+                return None                 # a dialog owns the key
+        except AttributeError:
+            pass
+        focused = self.focus_get()
+        if action == "find" and is_text_widget(focused):
+            return None                     # Ctrl+F in a text box means the entry's own behaviour
+        {"export": self.export_csv, "save": self.ask_profile_name,
+         "locations": self.open_location_picker, "sidebar": self.toggle_sidebar,
+         "find": lambda: (self.set_view("Results"), self.entry_search.focus_set())}[action]()
+        return "break"
 
     def restore_window(self):
         geo = self.config_data.get("window") or ""

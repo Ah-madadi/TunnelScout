@@ -373,6 +373,10 @@ STRINGS = {
     "status_INVALID_LOC": {"en": "Unavailable", "fa": "ناموجود", "ru": "Недоступно"},
     "status_CLI_STUCK": {"en": "VPN stuck", "fa": "وایند گیر کرد", "ru": "VPN завис"},
     "menu_connect": {"en": "Connect to this route", "fa": "اتصال به این مسیر", "ru": "Подключиться к этому маршруту"},
+    # Tk on Windows cannot grey a menu entry, so the label says why it is unavailable.
+    "menu_connect_one": {"en": "Connect (one route at a time)",
+                         "fa": "اتصال (هر بار یک مسیر)",
+                         "ru": "Подключиться (по одному маршруту)"},
     "menu_copy_route": {"en": "Copy route", "fa": "کپی مسیر", "ru": "Копировать маршрут"},
     "menu_copy_row": {"en": "Copy row", "fa": "کپی ردیف", "ru": "Копировать строку"},
     "empty_results": {"en": "No results yet.\nPress Start (Ctrl+Enter) to begin testing.",

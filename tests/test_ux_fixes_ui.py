@@ -222,9 +222,9 @@ def test_connect_entry_is_disabled_not_blanked_on_a_multi_selection(real_app):
     finally:
         real_app.tree.identify_row = original
 
-    # Disabled, not blanked: a blank label left an empty line at the top of the menu that read as a
-    # rendering fault. The entry stays visible and greyed, which says what it means.
-    assert real_app.row_menu.entrycget(0, "label") == main.vis(main.t("menu_connect"))
+    # Not blanked (that left an empty line) and not silently disabled either: Tk on Windows has no
+    # -disabledforeground, so the label has to say why it cannot be used.
+    assert real_app.row_menu.entrycget(0, "label") == main.vis(main.t("menu_connect_one"))
     assert real_app.row_menu.entrycget(0, "state") == "disabled"
 
 
@@ -285,7 +285,7 @@ def test_ctrl_a_works_on_the_focused_table(real_app):
     real_app.tree.focus_set()
     real_app.update()
 
-    real_app._on_ctrl_a_table(type("E", (), {"widget": real_app.tree})())
+    real_app._on_ctrl_a_table(type("E", (), {"widget": real_app.tree, "keycode": 65, "state": 0x4})())
     assert len(real_app.tree.selection()) == 4
 
 
@@ -299,7 +299,7 @@ def test_ctrl_a_in_the_search_box_is_left_to_the_entry(real_app):
     real_app.entry_search.focus_set()
     real_app.update()
 
-    result = real_app._on_ctrl_a_table(type("E", (), {"widget": real_app.entry_search})())
+    result = real_app._on_ctrl_a_table(type("E", (), {"widget": real_app.entry_search, "keycode": 65, "state": 0x4})())
     assert result is None, "the dialog must not swallow the key from the entry"
     assert real_app.tree.selection() == ()
 
@@ -321,7 +321,7 @@ def test_ctrl_a_with_focus_elsewhere_uses_the_visible_tab(real_app):
     real_app.update()
     real_app.starred_tree.selection_set(())
 
-    real_app._on_ctrl_a_table(type("E", (), {"widget": real_app})())
+    real_app._on_ctrl_a_table(type("E", (), {"widget": real_app, "keycode": 65, "state": 0x4})())
     assert len(real_app.starred_tree.selection()) == 2
 
 
@@ -354,7 +354,7 @@ def test_ctrl_a_twice_is_harmless(real_app):
     real_app.update()
     real_app.tree.focus_set()
     real_app.update()
-    ev = type("E", (), {"widget": real_app.tree})()
+    ev = type("E", (), {"widget": real_app.tree, "keycode": 65, "state": 0x4})()
     real_app._on_ctrl_a_table(ev)
     first = len(real_app.tree.selection())
     real_app._on_ctrl_a_table(ev)
@@ -379,7 +379,7 @@ def test_ctrl_a_works_under_a_persian_keyboard_layout(real_app):
         keysym = "Persian_sheen"       # what Ctrl+A looks like with a Persian layout
         keycode = 65                   # the physical A key
         state = 0x4                    # Ctrl held
-    real_app._on_key_press(PersianEvent())
+    real_app._on_ctrl_a_table(PersianEvent())
     assert len(real_app.tree.selection()) == 5
 
 
@@ -398,13 +398,14 @@ def test_a_plain_key_does_not_select_rows(real_app):
         keysym = "a"
         keycode = 65
         state = 0x0                    # no Ctrl
-    real_app._on_key_press(PlainA())
+    real_app._on_ctrl_a_table(PlainA())
     assert real_app.tree.selection() == ()
 
 
 @needs_display
 def test_the_connect_entry_keeps_its_label_on_a_multi_selection(real_app):
-    # It used to be blanked, which left an unexplained empty line at the top of the menu.
+    # It used to be blanked, which left an unexplained empty line at the top of the menu. Tk cannot
+    # grey a menu entry on Windows, so the wording carries the reason instead.
     real_app.results = [{"id": i, "city": f"C{i}", "node": f"n{i}", "country": "X",
                          "proto": "ikev2", "port": 500 + i, "status": "SUCCESS",
                          "duration": 1.0, "ping": 90, "loss": 0} for i in range(3)]
@@ -419,5 +420,151 @@ def test_the_connect_entry_keeps_its_label_on_a_multi_selection(real_app):
         y = real_app.tree.bbox(real_app.tree.get_children()[0])[1] + 4
         x_root = y_root = 0
     real_app.show_row_menu(Ev(), real_app.tree)
-    assert real_app.row_menu.entrycget(0, "label") == main.vis(main.t("menu_connect"))
+    assert real_app.row_menu.entrycget(0, "label") == main.vis(main.t("menu_connect_one"))
     assert real_app.row_menu.entrycget(0, "state") == "disabled"
+
+
+@needs_display
+def test_ctrl_a_in_a_dialog_does_not_touch_the_window_behind_it(real_app):
+    # bind_all is what makes the shortcut reach a widget with no binding of its own, but it also
+    # fires while a dialog is open. Without the owner check, Ctrl+A in Choose locations selected the
+    # rows of the Results table sitting behind it.
+    real_app.results = [{"id": i, "city": f"C{i}", "node": f"n{i}", "country": "X",
+                         "proto": "ikev2", "port": 500 + i, "status": "SUCCESS",
+                         "duration": 1.0, "ping": 90, "loss": 0} for i in range(4)]
+    real_app.render_results()
+    real_app.update()
+    real_app.tree.selection_set(())
+    picker = main.LocationPicker(real_app, real_app.locations, set(), lambda *a: None)
+    picker.update()
+    try:
+        picker.tree.focus_set()
+        picker.update()
+        real_app._on_ctrl_a_table(
+            type("E", (), {"widget": picker.tree, "keycode": 65, "state": 0x4})())
+        assert real_app.tree.selection() == (), "the dialog must not select rows behind it"
+    finally:
+        picker.destroy()
+
+
+@needs_display
+def test_ctrl_a_in_the_picker_selects_its_own_servers_under_any_layout(real_app):
+    picker = main.LocationPicker(real_app, real_app.locations, set(), lambda *a: None)
+    picker.update()
+    try:
+        picker.tree.selection_set(())
+        # a Persian layout reports a different keysym but the same physical key
+        class PersianEvent:
+            widget = picker.tree
+            keysym = "Persian_sheen"
+            keycode = 65
+            state = 0x4
+        picker._on_ctrl_a(PersianEvent())
+        assert picker.tree.selection(), "the picker must select its own rows under a Persian layout"
+    finally:
+        picker.destroy()
+
+
+@needs_display
+def test_every_ctrl_shortcut_works_under_a_persian_layout(real_app):
+    # The same trap Ctrl+A had: Tk resolves <Control-e> against the layout, so all five of these were
+    # dead for anyone typing in Persian or Russian.
+    calls = []
+    real_app.export_csv = lambda: calls.append("export")
+    real_app.ask_profile_name = lambda: calls.append("save")
+    real_app.open_location_picker = lambda: calls.append("locations")
+    real_app.toggle_sidebar = lambda: calls.append("sidebar")
+
+    class Key:
+        widget = real_app
+        keysym = "Persian_teh"        # what the layout types for that key
+        state = 0x4
+    for code, wanted in ((69, "export"), (83, "save"), (76, "locations"), (66, "sidebar")):
+        calls.clear()
+        ev = Key()
+        ev.keycode = code
+        real_app._on_shortcut(ev)
+        assert calls == [wanted], f"keycode {code} should run {wanted}, ran {calls}"
+
+
+@needs_display
+def test_a_shortcut_without_ctrl_does_nothing(real_app):
+    calls = []
+    real_app.export_csv = lambda: calls.append("export")
+
+    class Key:
+        widget = real_app
+        keycode = 69                  # the E key
+        state = 0x0                   # no Ctrl
+    real_app._on_shortcut(Key())
+    assert calls == []
+
+
+@needs_display
+def test_a_shortcut_fires_once_not_twice(real_app):
+    # Bound through the key-code dispatch only; adding a <Control-e> character binding back would run
+    # the action a second time for the same press.
+    calls = []
+    real_app.export_csv = lambda: calls.append("export")
+
+    class Key:
+        widget = real_app
+        keysym = "e"
+        keycode = 69
+        state = 0x4
+    real_app._on_shortcut(Key())
+    assert calls == ["export"]
+    assert not real_app.bind("<Control-e>"), "the character binding must stay gone"
+
+
+@needs_display
+def test_the_picker_ignores_keys_that_are_not_ctrl_a(real_app):
+    # The key-code check is what makes the picker's shortcut layout-independent, but it also has to
+    # reject everything else: without it any key press selected every server in the list.
+    picker = main.LocationPicker(real_app, real_app.locations, set(), lambda *a: None)
+    picker.update()
+    try:
+        picker.tree.selection_set(())
+
+        class PlainKey:
+            widget = picker.tree
+            keycode = 65              # the A key
+            state = 0x0               # but no Ctrl
+        picker._on_ctrl_a(PlainKey())
+        assert picker.tree.selection() == (), "a plain key must not select every server"
+
+        class OtherKey:
+            widget = picker.tree
+            keycode = 66              # B, with Ctrl
+            state = 0x4
+        picker._on_ctrl_a(OtherKey())
+        assert picker.tree.selection() == (), "Ctrl+B is not Ctrl+A"
+    finally:
+        picker.destroy()
+
+
+@needs_display
+def test_ctrl_f_leaves_the_search_box_alone(real_app):
+    # Ctrl+F when the cursor is already in a text field must not yank the user out of it: the
+    # shortcut exists to get you to the box, not to fight the box.
+    real_app.starred = [{"city": "A", "node": "a", "country": "X", "proto": "ikev2", "port": 500,
+                         "ping": 1}]
+    real_app.set_view("Starred")
+    real_app.render_starred()
+    real_app.update()
+
+    # Drive the branch directly: the shared window cannot be relied on to give the focus to a
+    # particular widget after a couple of dozen tests have run against it.
+    original = real_app.focus_get
+    real_app.focus_get = lambda: real_app.entry_search._entry
+    try:
+        assert main.is_text_widget(real_app.focus_get()), "the inner Entry is what focus_get returns"
+
+        class CtrlF:
+            widget = real_app.entry_search
+            keycode = 70
+            state = 0x4
+        assert real_app._on_shortcut(CtrlF()) is None, "the handler must decline the key"
+        assert real_app.view == "Starred", "Ctrl+F in the search box must not jump tabs"
+    finally:
+        real_app.focus_get = original

@@ -10,11 +10,14 @@ import main
 # --- 1. focus and Ctrl+A -------------------------------------------------------------------------
 
 class Event:
-    def __init__(self, widget, y=0):
+    def __init__(self, widget, y=0, keycode=65, state=0x4):
         self.widget = widget
         self.y = y
         self.x_root = 0
         self.y_root = 0
+        # a real Ctrl+A: the A key by virtual-key code, with Ctrl held
+        self.keycode = keycode
+        self.state = state
 
 
 class FakeEntry:
