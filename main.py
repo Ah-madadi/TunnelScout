@@ -7,7 +7,7 @@ if sys.stdout is None:
 if sys.stderr is None:
     sys.stderr = open(os.devnull, "w")
 
-import csv
+import csv  # noqa: F401  (kept on main for test monkeypatching of csv.writer)
 import datetime
 import json
 import platform
@@ -15,7 +15,6 @@ import queue
 import random
 import re
 import shutil
-import sqlite3
 import subprocess
 import threading
 import time
@@ -26,11 +25,13 @@ from tkinter import font as tkfont
 
 import customtkinter as ctk
 
+import db as _db
+import diagnostics as diag
 import i18n
 from i18n import num, t, vis
 
 APP_NAME = "TunnelScout"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 
 # ---------------------------------------------------------------------------
 # Theme
@@ -440,6 +441,7 @@ class ConfigManager:
             "client_favourites": [],
             "filter_free": False,
             "filter_favourites": False,
+            "best_per_country": False,
             "priority_order": list(DEFAULT_PROTOCOLS.keys()),
             "protocols": {},
         }
@@ -632,131 +634,15 @@ class PingRunner:
 # ---------------------------------------------------------------------------
 # Database
 # ---------------------------------------------------------------------------
-class DatabaseManager:
-    EXPORT_COLUMNS = ["city", "location", "country", "protocol", "port", "status",
-                      "duration", "ping", "packet_loss", "profile_name", "timestamp"]
+class DatabaseManager(_db.DatabaseManager):
+    """Binds db.DatabaseManager to main's runtime DB_FILE / REPORTS_DIR globals."""
 
-    def __init__(self, app=None):
-        self.app = app
-        self.lock = threading.RLock()
-        self.conn = sqlite3.connect(DB_FILE, check_same_thread=False)
-        self.cursor = self.conn.cursor()
-        self.create_table()
-
-    def create_table(self):
-        with self.lock:
-            self.cursor.execute('''
-                CREATE TABLE IF NOT EXISTS tests (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    location TEXT,
-                    city TEXT,
-                    country TEXT,
-                    protocol TEXT,
-                    port INTEGER,
-                    status TEXT,
-                    duration REAL,
-                    ping REAL,
-                    packet_loss REAL,
-                    profile_name TEXT,
-                    timestamp TEXT,
-                    UNIQUE(location, city, country, protocol, port)
-                )
-            ''')
-            self.conn.commit()
-            # Older databases from the speedtest version: add the new column if missing.
-            cols = [r[1] for r in self.cursor.execute("PRAGMA table_info(tests)").fetchall()]
-            if "packet_loss" not in cols:
-                self.cursor.execute("ALTER TABLE tests ADD COLUMN packet_loss REAL")
-                self.conn.commit()
-
-    def record_result(self, location, city, country, proto, port, status, duration, ping, loss, profile_name):
-        timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        with self.lock:
-            try:
-                self.cursor.execute('''
-                    INSERT OR REPLACE INTO tests
-                    (location, city, country, protocol, port, status, duration, ping, packet_loss, profile_name, timestamp)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ''', (location, city, country, proto, port, status, round(duration, 2), ping, loss,
-                      profile_name, timestamp))
-                self.conn.commit()
-                return True
-            except Exception as e:
-                if self.app:
-                    self.app.post(self.app.log_message, f"DB ERROR: {e}", "FAILURE")
-                return False
-
-    def get_row_count(self):
-        """Rows in the results table, or None when the count could not be read.
-
-        None rather than 0 on failure: the caller uses this to decide whether to ask "start fresh?"
-        and then clear the table. A silent 0 meant a broken read looked like an empty database, and
-        the run wiped a full sweep without asking.
-        """
-        with self.lock:
-            try:
-                self.cursor.execute("SELECT COUNT(*) FROM tests")
-                return self.cursor.fetchone()[0]
-            except Exception:
-                return None
-
-    def is_tested(self, location, city, country, proto, port):
-        """True when this route already has a real verdict.
-
-        CLI_STUCK is excluded on purpose: it says the Windscribe client was broken at that moment,
-        not that the route does not work. Counting it would make Resume skip that route forever.
-        """
-        with self.lock:
-            self.cursor.execute(
-                "SELECT 1 FROM tests WHERE location=? AND city=? AND country=? AND protocol=? AND port=?"
-                " AND status <> 'CLI_STUCK'",
-                (location, city, country, proto, port))
-            return self.cursor.fetchone() is not None
-
-    def fetch_results(self):
-        with self.lock:
-            self.cursor.execute(
-                "SELECT city, location, country, protocol, port, status, duration, ping, packet_loss "
-                "FROM tests ORDER BY id")
-            return self.cursor.fetchall()
-
-    def export_to_csv(self, current_profile_name="Manual"):
-        try:
-            os.makedirs(REPORTS_DIR, exist_ok=True)
-        except OSError as e:
-            return -1, f"Failed to create directory: {e}"
-
-        max_id = 0
-        for f in os.listdir(REPORTS_DIR):
-            if f.endswith(".csv"):
-                head = f.split("_")[0]
-                if head.isdigit():
-                    max_id = max(max_id, int(head))
-
-        ts = datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-        safe_profile = "".join(c for c in current_profile_name if c.isalnum() or c in (" ", "-", "_")).strip()
-        safe_profile = safe_profile.replace(" ", "_") or "Manual"
-        csv_file = os.path.join(REPORTS_DIR, f"{max_id + 1}_{safe_profile}_{ts}.csv")
-
-        with self.lock:
-            self.cursor.execute(f"SELECT {', '.join(self.EXPORT_COLUMNS)} FROM tests ORDER BY id")
-            rows = self.cursor.fetchall()
-
-        try:
-            with open(csv_file, "w", newline="", encoding="utf-8") as f:
-                writer = csv.writer(f)
-                writer.writerow(self.EXPORT_COLUMNS)
-                writer.writerows(rows)
-            return len(rows), csv_file
-        except PermissionError:
-            return -1, "File Open Error - Close the file if open."
-        except OSError as e:  # disk full, path too long, ...
-            return -1, f"Could not write the report: {e}"
-
-    def clear_db(self):
-        with self.lock:
-            self.cursor.execute("DELETE FROM tests")
-            self.conn.commit()
+    def __init__(self, app=None, db_file=None, reports_dir=None):
+        super().__init__(
+            app=app,
+            db_file=DB_FILE if db_file is None else db_file,
+            reports_dir=REPORTS_DIR if reports_dir is None else reports_dir,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -1363,6 +1249,7 @@ class WindscribeWorker:
                 self.phase(self.CONNECT, "active")
                 start_ts = self.now()
                 target = connect_target(loc)
+                client_log_off = diag.client_log_offset()
                 self.run_cli(["connect", "-n", target, route], timeout=opts["timeout"] + 15)
                 self.stop_event.wait(1)
 
@@ -1453,6 +1340,7 @@ class WindscribeWorker:
                 ping_avg = loss = None
                 carried = False
                 status_str = "FAILURE"
+                err = ""
                 if connected:
                     self.phase(self.CONNECT, "done", duration)
                     # Name the city: without it the log line cannot be tied to a route, and a
@@ -1497,10 +1385,18 @@ class WindscribeWorker:
                     self.phase(self.CONNECT, "fail", opts["timeout"])
                     self.log(f"Timed out on {route}", "FAILURE")
 
-                self.db.record_result(node, city, country, proto, port, status_str, duration, ping_avg, loss,
-                                      opts["profile_name"])
+                reason = "" if status_str == "SUCCESS" else diag.classify_failure(
+                    diag.read_client_log_since(client_log_off), status_str, err or "")
+                try:
+                    self.db.record_result(node, city, country, proto, port, status_str, duration,
+                                          ping_avg, loss, opts["profile_name"], reason=reason)
+                except TypeError:
+                    self.db.record_result(node, city, country, proto, port, status_str, duration,
+                                          ping_avg, loss, opts["profile_name"])
                 self.app.post(self.app.add_result_row, city, node, country, proto, port, status_str,
                               duration, ping_avg, loss)
+                if reason and getattr(self.app, "set_result_reason", None):
+                    self.app.post(self.app.set_result_reason, city, node, country, proto, port, reason)
 
                 if carried and opts["stop_on_success"]:
                     kept_connection = f"{loc_name(city, node)} · {route}"
@@ -2287,6 +2183,8 @@ class App(ctk.CTk):
         # Sidebar filters narrow the test set itself (unlike the dialog's, which are view-only).
         self.filter_free = bool(self.last_settings.get("filter_free", False))
         self.filter_favourites = bool(self.last_settings.get("filter_favourites", False))
+        self.best_per_country = bool(self.last_settings.get("best_per_country", False))
+        self._probing_routes = None
         self.sidebar_open = bool(self.config_data.get("sidebar_open", True))
 
         size, radius = max(10, int(14 * self.scale)), 4.0 * self.scale
@@ -2549,7 +2447,12 @@ class App(ctk.CTk):
         ph = frame(scroll)
         ph.pack(fill="x", padx=px, pady=(20, 6))
         caps(ph, t("protocols")).pack(side=start())
-        label(ph, t("top_first"), 10, MUTED).pack(side=end())
+        self.btn_smart_probe = ctk.CTkButton(
+            ph, text=t("smart_probe"), width=10, height=22, fg_color="transparent", hover_color=HOVER,
+            text_color=ACCENT, text_color_disabled=MUTED, font=sans(11), command=self.start_smart_probe)
+        self.btn_smart_probe.pack(side=end())
+        Tooltip(self.btn_smart_probe, t("smart_probe_tip"))
+        label(ph, t("top_first"), 10, MUTED).pack(side=end(), padx=pads(0, 8))
         self.protocol_container = ctk.CTkFrame(scroll, fg_color=BORDER, corner_radius=10)
         self.protocol_container.pack(fill="x", padx=px)
         self.refresh_protocol_list()
@@ -2881,6 +2784,19 @@ class App(ctk.CTk):
                      height=28).pack(side=end())
         ghost_button(self.log_tools, t("clear"), self.clear_logs, width=self.text_width(t("clear"), sans(12)) + 28,
                      height=28).pack(side=end(), padx=pads(0, 6))
+        ghost_button(self.log_tools, t("support_report"), self.export_support_report,
+                     width=self.text_width(t("support_report"), sans(12)) + 28,
+                     height=28).pack(side=start())
+
+        self.best_tools = frame(tb, fg_color=CARD)
+        self.sw_best_country = ctk.CTkSwitch(
+            self.best_tools, text=t("best_per_country"), font=sans(12), text_color=TEXT_2,
+            switch_width=34, switch_height=18, width=34, progress_color=ACCENT,
+            button_color=TEXT, button_hover_color="#FFFFFF", fg_color=BORDER_2,
+            command=self.toggle_best_per_country)
+        self.sw_best_country.pack(side=start())
+        if self.best_per_country:
+            self.sw_best_country.select()
 
         # Starred tab toolbar: re-test the saved routes, or move them between machines.
         self.starred_tools = frame(tb, fg_color=CARD)
@@ -3050,10 +2966,13 @@ class App(ctk.CTk):
             else:
                 f.grid_remove()
         self.results_tools.pack_forget()
+        self.best_tools.pack_forget()
         self.log_tools.pack_forget()
         self.starred_tools.pack_forget()
         if name == "Results":
             self.results_tools.pack(side=start(), fill="x", expand=True, padx=pads(10, 0))
+        elif name == "Best routes":
+            self.best_tools.pack(side=start(), fill="x", expand=True, padx=pads(10, 0))
         elif name == "Log":
             self.log_tools.pack(side=start(), fill="x", expand=True, padx=pads(10, 0))
         elif name == "Starred":
@@ -3246,7 +3165,7 @@ class App(ctk.CTk):
         self.after(1000, self._tick)
 
     # ---------------- results ----------------
-    def add_result_row(self, city, node, country, proto, port, status, duration, ping, loss):
+    def add_result_row(self, city, node, country, proto, port, status, duration, ping, loss, reason=""):
         """Records a finished test, replacing the earlier row for the same route.
 
         The database already keys on (location, city, country, protocol, port) and uses INSERT OR
@@ -3255,7 +3174,8 @@ class App(ctk.CTk):
         """
         node = node or ""
         fresh = {"city": city, "node": node, "country": country, "proto": proto, "port": port,
-                 "status": status, "duration": duration or 0, "ping": ping, "loss": loss}
+                 "status": status, "duration": duration or 0, "ping": ping, "loss": loss,
+                 "reason": reason or ""}
         for i, r in enumerate(self.results):
             if (r["city"] == city and r["node"] == node and r["country"] == country
                     and r["proto"] == proto and r["port"] == port):
@@ -3265,6 +3185,16 @@ class App(ctk.CTk):
             self.results.append(dict(fresh, id=len(self.results)))
         self.render_data()
         self.apply_live_starred(city, node, country, proto, port, status, ping)
+
+    def set_result_reason(self, city, node, country, proto, port, reason):
+        """Attaches a failure reason key to a recorded row and refreshes Results."""
+        node = node or ""
+        for r in self.results:
+            if (r["city"] == city and r["node"] == node and r["country"] == country
+                    and r["proto"] == proto and r["port"] == port):
+                r["reason"] = reason or ""
+                self.render_results()
+                return
 
     def apply_live_starred(self, city, node, country, proto, port, status, ping):
         """Updates a starred route the moment its test returns, so the Starred tab shows progress.
@@ -3286,10 +3216,13 @@ class App(ctk.CTk):
 
     def reload_results_table(self):
         self.results = []
+        reasons = self.worker.db.fetch_reasons() if hasattr(self.worker.db, "fetch_reasons") else {}
         for city, node, country, proto, port, status, duration, ping, loss in self.worker.db.fetch_results():
-            self.results.append({"id": len(self.results), "city": city, "node": node or "", "country": country,
+            node_s = node or ""
+            self.results.append({"id": len(self.results), "city": city, "node": node_s, "country": country,
                                  "proto": proto, "port": port, "status": status, "duration": duration or 0,
-                                 "ping": ping, "loss": loss})
+                                 "ping": ping, "loss": loss,
+                                 "reason": reasons.get((city, node_s, country, proto, port), "")})
         self.render_data()
 
     def render_data(self):
@@ -3302,12 +3235,15 @@ class App(ctk.CTk):
             self.render_hero()
 
     def best_routes(self):
-        rows = [r for r in self.results if r["status"] == "SUCCESS" and r["ping"] is not None]
-        rows.sort(key=lambda r: (r["ping"], r["loss"] or 0, r["duration"]))
-        return rows
+        return diag.rank_best_routes(self.results, per_country=self.__dict__.get("best_per_country", False))
+
+    def toggle_best_per_country(self):
+        self.best_per_country = bool(self.sw_best_country.get())
+        self.save_all_config()
+        self.render_best()
 
     def best_result(self):
-        rows = self.best_routes()
+        rows = diag.rank_best_routes(self.results, per_country=False)
         return rows[0] if rows else None
 
     @staticmethod
@@ -3315,8 +3251,19 @@ class App(ctk.CTk):
         key = f"status_{status}"
         return t(key) if key in i18n.STRINGS else status
 
+    @classmethod
+    def status_text(cls, r):
+        base = cls.status_label(r["status"])
+        reason = r.get("reason") or ""
+        rkey = f"reason_{reason}"
+        if reason and rkey in i18n.STRINGS and r["status"] != "SUCCESS":
+            detail = t(rkey)
+            if detail != base:
+                return f"{base} · {detail}"
+        return base
+
     def result_values(self, r):
-        return (r["country"], f"{r['proto']}:{r['port']}", self.status_label(r["status"]),
+        return (r["country"], f"{r['proto']}:{r['port']}", self.status_text(r),
                 t("secs", v=f"{r['duration']:.1f}") if r["status"] == "SUCCESS" else "–",
                 f"{r['ping']:.0f} {t('ms')}" if r["ping"] is not None else "–",
                 f"{r['loss']:.0f}%" if r["loss"] is not None else "–")
@@ -3341,7 +3288,7 @@ class App(ctk.CTk):
                 continue
             if query:
                 hay = f"{loc_name(r['city'], r['node'])} {r['country']} {r['proto']}:{r['port']} " \
-                      f"{self.status_label(r['status'])}".lower()
+                      f"{self.status_text(r)}".lower()
                 if not all(tok in hay for tok in query.split()):
                     continue
             rows.append(r)
@@ -3795,6 +3742,23 @@ class App(ctk.CTk):
         self.clipboard_clear()
         self.clipboard_append(self.log_box.get("1.0", "end-1c"))
         self.toast(t("log_copied"), "success", ms=1800)
+
+    def export_support_report(self):
+        """Writes a single diagnostic bundle (route yield summary + recent log) to disk."""
+        path = filedialog.asksaveasfilename(
+            parent=self, title=t("support_report"), defaultextension=".txt",
+            initialfile="tunnelscout-support.txt",
+            filetypes=[("Text files", "*.txt"), ("All files", "*.*")])
+        if not path:
+            return
+        try:
+            report = diag.build_support_report(APP_NAME, APP_VERSION, LOG_FILE)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(report)
+        except OSError as e:
+            self.toast(t("support_failed", e=str(e)), "error", ms=3600)
+            return
+        self.toast(t("support_saved", f=os.path.basename(path)), "success", ms=3000)
 
     # ---------------- language ----------------
     def change_language(self, shown):
@@ -4283,6 +4247,9 @@ class App(ctk.CTk):
                         self.port_vars[proto][port_int].set(enabled)
 
         self.priority_order = self.sanitize_priority(s.get("priority_order"))
+        self.best_per_country = bool(s.get("best_per_country", False))
+        if hasattr(self, "sw_best_country"):
+            self.sw_best_country.select() if self.best_per_country else self.sw_best_country.deselect()
         self.refresh_protocol_list()
 
     def gather_config_data(self):
@@ -4303,6 +4270,7 @@ class App(ctk.CTk):
             "client_favourites": sorted(self.client_favs),
             "filter_free": self.filter_free,
             "filter_favourites": self.filter_favourites,
+            "best_per_country": self.__dict__.get("best_per_country", False),
             "priority_order": list(self.priority_order),
             "protocols": {},
         }
@@ -4433,8 +4401,60 @@ class App(ctk.CTk):
             self.btn_start.grid()
             self.update_scope_preview()
         self.btn_disconnect.configure(state="disabled" if running else "normal")
+        if hasattr(self, "btn_smart_probe"):
+            self.btn_smart_probe.configure(state="disabled" if running else "normal")
 
-    def start_job(self, routes=None):
+    def start_smart_probe(self):
+        """Probes every client protocol:port on one server first, then keeps only working ones."""
+        if self.worker.running:
+            return
+        cli = self.refresh_cli_status()
+        if not cli:
+            self.focus_cli_entry()
+            return
+        locs = self.scope_locations() or self.locations
+        if not locs:
+            self.toast(t("nothing_to_test"), "warn", ms=3600)
+            return
+        loc = locs[0]
+        combos = diag.discover_client_combos(cli, DEFAULT_PROTOCOLS)
+        routes = [{"city": loc["city"], "node": loc.get("location", ""), "country": loc["country"],
+                   "proto": proto, "port": int(port)} for proto, port in combos]
+        self._probing_routes = routes
+        self.start_job(routes=routes, force_stop_on_success=False)
+        if not self.worker.running:
+            self._probing_routes = None
+
+    def apply_probe_results(self, probe_routes):
+        """Narrows enabled protocols and ports to the combinations that actually carried traffic."""
+        if not probe_routes:
+            return
+        probed_keys = {
+            (r["city"], r.get("node", ""), r["country"], r["proto"], int(r["port"]))
+            for r in probe_routes
+        }
+        winners = [
+            (r["proto"], int(r["port"])) for r in self.results
+            if r.get("status") == "SUCCESS"
+            and (r["city"], r.get("node", ""), r["country"], r["proto"], int(r["port"])) in probed_keys
+        ]
+        narrowed = diag.narrow_plan_from_probe(winners, self.priority_order, DEFAULT_PROTOCOLS)
+        if not narrowed:
+            self.toast(t("probe_none"), "warn", ms=5000)
+            return
+        new_order, enabled_protos, enabled_ports = narrowed
+        self.priority_order = new_order
+        for proto, on in enabled_protos.items():
+            if proto in self.protocol_vars:
+                self.protocol_vars[proto].set(on)
+            for port, p_on in enabled_ports.get(proto, {}).items():
+                if proto in self.port_vars and port in self.port_vars[proto]:
+                    self.port_vars[proto][port].set(p_on)
+        self.refresh_protocol_list()
+        self.save_all_config()
+        self.toast(t("probe_done", n=num(len(winners))), "success", ms=6000)
+
+    def start_job(self, routes=None, force_stop_on_success=None):
         """Starts a run over the current scope, or over `routes` when given (the Starred tab).
 
         One code path for both: a starred run is the same pipeline with a pre-built work plan and a
@@ -4535,7 +4555,8 @@ class App(ctk.CTk):
             # The switch is honoured for a starred run too. It was forced off with the argument that a
             # health check has to test every route, but that is the caller's decision, not this
             # function's: someone who ticks "stop on first success" wants the first one that works.
-            "stop_on_success": bool(self.sw_stop_success.get()),
+            "stop_on_success": (bool(self.sw_stop_success.get())
+                                if force_stop_on_success is None else bool(force_stop_on_success)),
             "profile_name": profile_name,
         }
         self.worker.cli_cmd = cli
@@ -4574,6 +4595,10 @@ class App(ctk.CTk):
         self.render_data()
         # A "Test Starred" run writes its fresh pings back into the saved routes.
         self.sync_starred_pings()
+        probed = self.__dict__.get("_probing_routes")
+        self._probing_routes = None
+        if probed:
+            self.apply_probe_results(probed)
         if kept_connection:
             self.set_connected(kept_connection)
             self.log_message("Job finished (connection kept).", "HEADER")
