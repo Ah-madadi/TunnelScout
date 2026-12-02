@@ -192,20 +192,21 @@ def test_the_reason_is_still_stored_in_the_database(tmp_path):
     assert "handshake_blocked" in open(csv_path, encoding="utf-8").read()
 
 
-def test_single_route_connect_shows_the_ping_phase(monkeypatch):
-    """A Connect that jumped from Connect straight to done looked broken while pings were in flight."""
-    phases = []
-    logs = []
+def _drive_connect(worker_carried=True, settle=0, ping_count=3, connected=True):
+    """Run one _connect_one against stubs and return (phases, logs, set_ping_calls)."""
+    phases, logs, pings = [], [], []
 
     class FakeApp:
         def post(self, fn, *a, **kw):
-            pass
+            # The worker posts UI callbacks; call them so set_ping is actually observable.
+            if getattr(fn, "__name__", "") in ("set_ping", "manual_connect_finished"):
+                fn(*a, **kw)
 
         def set_ping(self, *a):
-            pass
+            pings.append(a)
 
         def manual_connect_finished(self, *a, **kw):
-            pass           # _connect_one posts this in its finally; the phase/log check comes first
+            pass
 
     worker = main.WindscribeWorker(app_instance=None)
     worker.app = FakeApp()
@@ -213,19 +214,103 @@ def test_single_route_connect_shows_the_ping_phase(monkeypatch):
     worker.log = lambda msg, tag="INFO": logs.append((msg, tag))
     worker.ensure_disconnected = lambda: True
     worker.run_cli = lambda *a, **k: (0, "Disconnected")
-    worker.wait_for_connection = lambda *a, **k: (True, 1.0)
+    worker.wait_for_connection = lambda *a, **k: (connected, 1.5)
     worker.tunnel_carries_traffic = lambda *a, **k: (
-        True, {"avg": 151.0, "min": 120.0, "max": 200.0, "loss": 0.0}, None)
-    worker.app.post = lambda fn, *a, **kw: None
+        worker_carried,
+        {"avg": 151.0, "min": 120.0, "max": 200.0, "loss": 0.0} if worker_carried else None,
+        None if worker_carried else "the connection dropped during the ping")
 
     r = {"city": "Berlin", "node": "Castle", "country": "Germany", "proto": "stealth", "port": 443}
-    worker._connect_one(r, 5)
+    worker._connect_one(r, 5, settle=settle, ping_count=ping_count)
+    return phases, logs, pings
 
-    ping_phases = [s for i, s in phases if i == main.WindscribeWorker.PING]
-    assert "active" in ping_phases and "done" in ping_phases, f"ping phase missing: {phases}"
-    ping_logs = [m for m, tag in logs if m.startswith("Ping avg")]
-    assert ping_logs, f"no ping stats line: {logs}"
-    assert "151 ms" in ping_logs[0] and "loss 0%" in ping_logs[0]
+
+def test_single_connect_runs_the_four_phases_in_the_same_order_as_a_batch():
+    W = main.WindscribeWorker
+    phases, logs, pings = _drive_connect(settle=0)
+
+    order = [p for p in phases]
+    assert order == [
+        (W.DISCONNECT, "active"), (W.DISCONNECT, "done"),
+        (W.CONNECT, "active"), (W.CONNECT, "done"),
+        (W.SETTLE, "skip"),
+        (W.PING, "active"), (W.PING, "done"),
+    ], f"phase order must mirror _run, got {order}"
+
+    assert len(pings) == 1, f"set_ping must be posted exactly once, got {len(pings)}"
+    assert any(m.startswith("Ping avg") and tag == "INFO" for m, tag in logs)
+    assert any("Connected to" in m for m, tag in logs)
+
+
+def test_single_connect_waits_when_a_settle_is_configured():
+    W = main.WindscribeWorker
+    phases, _logs, _pings = _drive_connect(settle=3)
+    settle_phases = [s for i, s in phases if i == W.SETTLE]
+    assert settle_phases == ["active", "done"], f"settle must run, got {settle_phases}"
+    assert (W.SETTLE, "done") in phases
+
+
+def test_a_dropped_single_connect_fails_the_ping_pill_not_the_connect_pill():
+    W = main.WindscribeWorker
+    phases, logs, _pings = _drive_connect(worker_carried=False)
+    assert (W.CONNECT, "done") in phases, "the handshake did succeed; Connect must show that"
+    assert (W.PING, "fail") in phases
+    assert (W.CONNECT, "fail") not in phases, "Ping already carries the failure; Connect is not re-failed"
+    assert any("carries no traffic" in m for m, tag in logs)
+
+
+def test_a_failed_single_connect_fails_the_connect_pill_and_skips_ping():
+    W = main.WindscribeWorker
+    phases, logs, pings = _drive_connect(connected=False)
+    assert (W.CONNECT, "fail") in phases
+    assert (W.PING, "active") not in phases, "no tunnel means nothing to ping"
+    assert pings == []
+    assert any("Could not connect" in m for m, tag in logs)
+
+
+def test_connect_to_passes_settle_and_ping_count_through():
+    worker = main.WindscribeWorker(app_instance=None)
+    captured = {}
+
+    def fake_thread(target=None, args=(), daemon=None, **kw):
+        captured["args"] = args
+        return type("T", (), {"start": lambda self: None})()
+
+    real = main.threading.Thread
+    main.threading.Thread = fake_thread
+    try:
+        assert worker.connect_to({"city": "C", "node": "n", "country": "X",
+                                  "proto": "ikev2", "port": 500}, 10, "1.1.1.1", 4, 7) is True
+    finally:
+        main.threading.Thread = real
+    assert captured["args"] == ({"city": "C", "node": "n", "country": "X",
+                                 "proto": "ikev2", "port": 500}, 10, "1.1.1.1", 4, 7)
+
+
+def test_connect_to_keeps_its_old_two_and_three_arg_calls_working():
+    worker = main.WindscribeWorker(app_instance=None)
+
+    class T:
+        def __init__(self, *a, **k):
+            pass
+
+        def start(self):
+            pass
+
+    real = main.threading.Thread
+    main.threading.Thread = T
+    try:
+        assert worker.connect_to({"city": "C", "node": "n", "country": "X",
+                                  "proto": "ikev2", "port": 500}, 10) is True
+    finally:
+        main.threading.Thread = real
+    worker.running = False
+    main.threading.Thread = T
+    try:
+        assert worker.connect_to({"city": "C", "node": "n", "country": "X",
+                                  "proto": "ikev2", "port": 500}, 10, "9.9.9.9") is True
+    finally:
+        main.threading.Thread = real
 
 
 def test_apply_probe_results_updates_protocol_vars_and_leaves_untouched_on_empty():

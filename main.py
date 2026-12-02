@@ -1159,14 +1159,15 @@ class WindscribeWorker:
         self.stop_event.set()
         self.log("Stopping after the current step...", "WARN")
 
-    def connect_to(self, result, timeout, ping_host="1.1.1.1"):
+    def connect_to(self, result, timeout, ping_host="1.1.1.1", settle=0, ping_count=3):
         """Connects to a single route picked from the results. False when already busy."""
         with self._state_lock:
             if self.running:
                 return False
             self.stop_event.clear()
             self.running = True
-            threading.Thread(target=self._connect_one, args=(result, timeout, ping_host),
+            threading.Thread(target=self._connect_one,
+                             args=(result, timeout, ping_host, settle, ping_count),
                              daemon=True).start()
             return True
 
@@ -1180,7 +1181,13 @@ class WindscribeWorker:
             threading.Thread(target=self._disconnect, daemon=True).start()
             return True
 
-    def _connect_one(self, r, timeout, ping_host="1.1.1.1"):
+    def _connect_one(self, r, timeout, ping_host="1.1.1.1", settle=0, ping_count=3):
+        """Connects to one route and proves it carries traffic.
+
+        The phase order deliberately mirrors _run's: Connect finishes the moment the client reports
+        connected, then Settle, then Ping. The old version pinged first and finished Connect after,
+        so the pills lit out of order and a drop marked Connect failed after Ping had already run.
+        """
         connected = False
         attempted = False
         duration = 0.0
@@ -1198,6 +1205,7 @@ class WindscribeWorker:
                 self.log("Could not disconnect the current session first.", "FAILURE")
                 return
             self.phase(self.DISCONNECT, "done", time.time() - t0)
+
             self.phase(self.CONNECT, "active")
             start_ts = self.now()
             result_loc = {"city": r["city"], "location": r.get("node", ""), "country": r.get("country", "")}
@@ -1206,36 +1214,48 @@ class WindscribeWorker:
             self.run_cli(["connect", "-n", connect_target(result_loc), route], timeout=timeout + 15)
             connected, duration = self.wait_for_connection(start_ts, timeout)
             expected = cli_server_name(r["city"], r.get("node", ""))
-            if connected:
-                # Same rule as the batch runner: status text is not proof, a reply through the tunnel is.
-                # The Ping phase is shown here too, not just in a batch: the user watches the same
-                # four pills either way, and a Connect that jumped from Connect to done looked broken
-                # while three pings were in flight.
-                self.phase(self.PING, "active")
-                t_ping = time.time()
-                carried, ping_res, err = self.tunnel_carries_traffic(ping_host, 3, expected=expected)
-                self.phase(self.PING, "done" if carried else "fail", time.time() - t_ping)
-                self.app.post(self.app.set_ping, ping_res)
-                if isinstance(ping_res, dict):
-                    self.log(f"Ping avg {ping_res['avg']:.0f} ms (min {ping_res['min']:.0f} / "
-                             f"max {ping_res['max']:.0f}), loss {ping_res['loss']:.0f}%", "INFO")
-                self.app.post(self.app.set_ping, ping_res)
-                if carried:
-                    status_str = "SUCCESS"
-                else:
-                    connected = False
-                    status_str = "DROPPED"
-                    self.phase(self.CONNECT, "fail")
-                    self.log(f"{r['city']} via {route} reports connected but carries no traffic", "FAILURE")
-            if connected:
-                self.phase(self.CONNECT, "done", duration)
-                self.log(f"Connected to {r['city']} via {route} in {duration:.1f}s", "SUCCESS")
-            else:
+
+            if not connected:
                 reason = diag.classify_failure(
                     diag.read_client_log_since(client_log_off), status_str, err or "")
-                self.phase(self.CONNECT, "fail")
+                self.phase(self.CONNECT, "fail", timeout)
                 self.log(f"Could not connect to {r['city']} via {route}{failure_suffix(reason)}", "FAILURE")
                 # Leave nothing half-connected behind: the next action should not inherit this route.
+                self.run_cli(["disconnect"])
+                return
+
+            self.phase(self.CONNECT, "done", duration)
+            self.log(f"Connected to {r['city']} via {route} in {duration:.2f}s", "SUCCESS")
+
+            if settle > 0:
+                self.phase(self.SETTLE, "active")
+                self.stop_event.wait(settle)
+                self.phase(self.SETTLE, "done", settle)
+            else:
+                self.phase(self.SETTLE, "skip")
+
+            self.phase(self.PING, "active")
+            t_ping = time.time()
+            carried, ping_res, err = self.tunnel_carries_traffic(ping_host, ping_count, expected=expected)
+            self.phase(self.PING, "done" if carried else "fail", time.time() - t_ping)
+            self.app.post(self.app.set_ping, ping_res)
+            if isinstance(ping_res, dict):
+                self.log(f"Ping avg {ping_res['avg']:.0f} ms (min {ping_res['min']:.0f} / "
+                         f"max {ping_res['max']:.0f}), loss {ping_res['loss']:.0f}%", "INFO")
+            else:
+                self.log(f"Ping failed: {err}", "WARN")
+
+            # "Connected" with no reply is the flapping case: the tunnel is up while the handshake
+            # keeps dying. Ping already carries the fail phase, so Connect is not touched again.
+            if carried:
+                status_str = "SUCCESS"
+            else:
+                connected = False
+                status_str = "DROPPED"
+                reason = diag.classify_failure(
+                    diag.read_client_log_since(client_log_off), status_str, err or "")
+                self.log(f"{r['city']} via {route} reports connected but carries no traffic"
+                         f"{failure_suffix(reason)}", "FAILURE")
                 self.run_cli(["disconnect"])
         except Exception as e:
             self.log(f"Critical Error: {e}", "FAILURE")
@@ -4868,7 +4888,18 @@ class App(ctk.CTk):
             timeout = 25
         self.worker.cli_cmd = cli
         host = self.entry_ping_host.get().strip() or "1.1.1.1"
-        if not self.worker.connect_to(r, timeout, host):
+        # Same clamped parsing as start_job, and the same defaults the fields are created with, so a
+        # nonsense value falls back instead of silently changing what a single Connect does.
+        try:
+            settle = max(0, min(60, int(self.entry_settle.get().strip())))
+        except ValueError:
+            settle = 1
+        try:
+            ping_count = max(1, min(20, int(self.entry_ping_count.get().strip())))
+        except ValueError:
+            ping_count = 5
+        if not self.worker.connect_to(r, timeout, host, settle, ping_count):
+            return                       # already testing something; keep the current state
             return                       # already testing something; keep the current state
         self.set_connected(None)
         self.set_running_ui(True)
