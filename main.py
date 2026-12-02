@@ -29,8 +29,8 @@ import customtkinter as ctk
 import i18n
 from i18n import num, t, vis
 
-APP_NAME = "AutoScribe"
-APP_VERSION = "1.2.0"
+APP_NAME = "TunnelScout"
+APP_VERSION = "1.0.0"
 
 # ---------------------------------------------------------------------------
 # Theme
@@ -143,7 +143,7 @@ DB_FILE = os.path.join(APP_PATH, "windscribe_results.db")
 CONFIG_FILE = os.path.join(APP_PATH, "config.json")
 LOCATIONS_FILE = os.path.join(APP_PATH, "locations.json")
 REPORTS_DIR = os.path.join(APP_PATH, "reports")
-LOG_FILE = os.path.join(APP_PATH, "autoscribe.log")
+LOG_FILE = os.path.join(APP_PATH, "tunnelscout.log")
 LOG_MAX_BYTES = 2 * 1024 * 1024   # one rotated copy is kept; a run's log is a few hundred KB
 
 DEFAULT_CLI = r"C:\Program Files\Windscribe\windscribe-cli.exe" if IS_WINDOWS else "windscribe-cli"

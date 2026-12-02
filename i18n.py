@@ -1,4 +1,4 @@
-"""Translations (English, Farsi, Russian) and right-to-left text handling for AutoScribe."""
+"""Translations (English, Farsi, Russian) and right-to-left text handling for TunnelScout."""
 import re
 
 LANGUAGES = {"en": "English", "fa": "فارسی", "ru": "Русский"}

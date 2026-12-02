@@ -62,3 +62,23 @@ def test_the_summary_counts_per_route(tmp_path):
     assert agg["ikev2:500"] == {"tried": 2, "connected": 1, "ok": 1}
     assert agg["stealth:21"] == {"tried": 1, "connected": 1, "ok": 0}
     assert agg["tcp:80"] == {"tried": 1, "connected": 0, "ok": 0}
+
+
+def test_default_log_walks_the_whole_name_history(tmp_path, monkeypatch):
+    # The app has been renamed twice; an older log must still be found, but a newer name always wins.
+    contrib_file = tmp_path / "contrib" / "route_yield.py"
+    contrib_file.parent.mkdir()
+    contrib_file.write_text("", encoding="utf-8")
+    monkeypatch.setattr(route_yield, "__file__", str(contrib_file))
+    monkeypatch.setattr(route_yield.os.path, "expanduser", lambda p: str(tmp_path / "nonexistent"))
+
+    assert route_yield.default_log() is None
+    for name, expected_next in (("autoscribe.log", "windpath.log"),
+                                ("windpath.log", "tunnelscout.log"),
+                                ("tunnelscout.log", None)):
+        (tmp_path / name).write_text("", encoding="utf-8")
+        assert route_yield.default_log() == str(tmp_path / name), f"{name} must be picked up"
+        if expected_next:
+            (tmp_path / expected_next).write_text("", encoding="utf-8")
+            assert route_yield.default_log() == str(tmp_path / expected_next), \
+                f"{expected_next} must win over {name}"

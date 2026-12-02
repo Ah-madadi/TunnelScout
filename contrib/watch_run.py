@@ -1,4 +1,4 @@
-"""Watch one AutoScribe run and say what actually happened, line by line.
+"""Watch one TunnelScout run and say what actually happened, line by line.
 
 Run this in one window, start the test in the app, then read the report. It reads the same logs
 Windscribe writes, so it sees what the app saw - including the failures the app cannot name.
@@ -71,7 +71,7 @@ def main():
     deadline = start + args.minutes * 60 if args.minutes else None
 
     print(f"Watching {CLIENT_LOG}")
-    print("Start the test in AutoScribe now. Ctrl+C to stop.\n")
+    print("Start the test in TunnelScout now. Ctrl+C to stop.\n")
 
     c_off = os.path.getsize(CLIENT_LOG)
     o_off = os.path.getsize(OPENVPN_LOG) if os.path.exists(OPENVPN_LOG) else 0

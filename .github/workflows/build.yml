@@ -1,5 +1,5 @@
 
-name: Build AutoScribe
+name: Build TunnelScout
 
 on:
   workflow_dispatch:
@@ -46,7 +46,7 @@ jobs:
         run: >
           pyinstaller --noconfirm --clean --onefile
           --noconsole
-          --name AutoScribe
+          --name TunnelScout
           --collect-data customtkinter
           main.py
 
@@ -58,16 +58,16 @@ jobs:
         run: |
           cd dist
           if [ "$RUNNER_OS" = "Windows" ]; then
-            7z a "../AutoScribe-${{ matrix.platform }}.zip" AutoScribe.exe locations.json
+            7z a "../TunnelScout-${{ matrix.platform }}.zip" TunnelScout.exe locations.json
           else
-            chmod +x AutoScribe
-            zip "../AutoScribe-${{ matrix.platform }}.zip" AutoScribe locations.json
+            chmod +x TunnelScout
+            zip "../TunnelScout-${{ matrix.platform }}.zip" TunnelScout locations.json
           fi
 
       - uses: actions/upload-artifact@v4
         with:
-          name: AutoScribe-${{ matrix.platform }}
-          path: AutoScribe-${{ matrix.platform }}.zip
+          name: TunnelScout-${{ matrix.platform }}
+          path: TunnelScout-${{ matrix.platform }}.zip
           if-no-files-found: error
           retention-days: 30
 

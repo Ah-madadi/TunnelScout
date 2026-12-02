@@ -1,36 +1,37 @@
 <div align="center">
 
-# AutoScribe
+# TunnelScout
 
 **Find the Windscribe servers and protocols that actually work on your network.**
 
 **English** · [فارسی](README.fa.md) · [Русский](README.ru.md)
 
+
+[![CI](https://github.com/Ah-madadi/TunnelScout/actions/workflows/ci.yml/badge.svg)](https://github.com/Ah-madadi/TunnelScout/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Ah-madadi/TunnelScout)](https://github.com/Ah-madadi/TunnelScout/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT%20%2B%20removal--on--request-blue)](LICENSE)
 </div>
 
 ---
 
-AutoScribe is a desktop app that drives the official **Windscribe CLI** for you. It works through every
+TunnelScout is a desktop app that drives the official **Windscribe CLI** for you. It works through every
 server, protocol and port you pick, connects to each one, measures ping and packet loss through the
-tunnel, and ranks the combinations that work best. It's useful on networks where VPNs are filtered or
-throttled and you'd otherwise have to try routes by hand.
+tunnel, and ranks the combinations that work best. It is built for networks where VPNs are filtered or
+throttled and you would otherwise have to test routes by hand.
+
+> **Attribution:** TunnelScout v1 builds upon [AutoScribe](https://github.com/rasool-mrr/AutoScribe) by Russell, expanded with Starred route management, Windscribe favourites sync, free-server filtering, multi-select actions, layout-independent shortcuts, smarter tunnel-check probing, and automated tests.
 
 ## Features
 
 - **Automatic testing** – city × protocol × port, with WireGuard, IKEv2, UDP, TCP, Stealth and WStunnel.
-- **Ping & packet loss** through the tunnel, measured with the system `ping` (nothing extra to install).
-- **Best routes** – a live leaderboard of the fastest working routes. Double-click a route to connect to it.
-- **Searchable location picker** – type to find any country, city or server, filter by region, and select whole countries or single servers. You see how many tests that adds up to before you start.
+- **Ping & real traffic verification** – measures ping and packet loss through the active tunnel, distinguishing genuine working tunnels from routes that connect and immediately drop (`Dropped`).
+- **Smarter connection verdict** – tracks Windscribe's own tunnel-check progress instead of cutting off slow-but-working handshakes at an arbitrary timeout.
+- **Best routes & ★ Starred tab** – live leaderboard of fastest working routes plus a dedicated **★ Starred** tab to save routes (`server + proto:port`), re-check them with **Test Starred**, sort by status/ping/recency, or **Export / Import** JSON backups.
+- **Free-server & Windscribe favourites filters** – filter by free nodes (`is_free`) or favourites both in the location picker and in the sidebar, and sync favourites directly from the Windscribe client (**Sync with Windscribe**).
+- **Multi-select & dynamic context menu** – `Shift`/`Ctrl`-click or `Ctrl+A` (layout-independent, works on Persian/Russian keyboards too) to test, star/unstar, or copy multiple routes at once.
 - **Up-to-date server list** – one click on **Update list** downloads the current server list from windscribe.com.
-- **Protocol priority** – reorder protocols and choose exactly which ports to test.
-- **Resume** – skip combinations that are already tested and pick up where you left off.
-- **Stop on first success** – stop the run and stay connected as soon as one route works.
-- **Profiles** – save and load complete sets of settings.
-- **Live dashboard** – the server being tested, each step (disconnect → connect → settle → ping), progress, time left, success rate and best ping.
-- **What works here** – success rate per protocol, with a tip when a protocol keeps failing.
-- **Searchable, sortable results**, with a right-click menu to copy or connect.
-- **CSV export** of all results to the `reports/` folder.
-- **Keyboard shortcuts** for the common actions.
+- **Protocol priority, Resume & Stop on first success** – reorder protocols, choose ports, skip already tested routes, or stay connected on the first working route.
+- **Profiles & live insights** – save/load settings, see per-protocol success rates, and export CSV reports to `reports/`.
 - **Three languages** – English, Farsi (fully right-to-left) and Russian. Switch at the bottom of the sidebar; the first launch follows your Windows display language.
 
 ## Requirements
@@ -42,8 +43,8 @@ throttled and you'd otherwise have to try routes by hand.
 ## Installation
 
 ```bash
-git clone https://github.com/rasool-mrr/AutoScribe.git
-cd AutoScribe
+git clone https://github.com/Ah-madadi/TunnelScout.git
+cd TunnelScout
 python -m venv .venv
 .venv\Scripts\activate          # Linux/macOS: source .venv/bin/activate
 pip install -r requirements.txt
@@ -53,11 +54,11 @@ python main.py
 ## Usage
 
 1. Check that the badge at the bottom-left reads **Windscribe CLI ready**. If it doesn't, click it and set the path to `windscribe-cli`.
-2. Under **Locations**, click **Change** (or press `Ctrl+L`). Search for a country, city or server, or pick a region, and tick what you want. Nothing ticked means every server. The sidebar shows how many tests that is. Click **Update list** to get the newest servers from windscribe.com.
+2. Under **Locations**, click **Change** (or press `Ctrl+L`). Filter by region, **Free servers only**, or **Favourites only**, click **Sync with Windscribe** to import your client favourites, or search and tick servers. Nothing ticked means every server (after sidebar filters). Click **Update list** to get the newest servers from windscribe.com.
 3. Under **Protocols**, turn protocols on or off, use **▲ / ▼** to set the order, and click the ports button to choose ports.
 4. Press **Start** (or `Ctrl+Enter`). Results appear as they come in.
-5. When the run ends, the best route is shown at the top with a **Connect** button. The **Best routes** tab ranks the rest; double-click one to connect.
-6. Press **Export CSV** to save a report.
+5. Star useful routes via the top hero button or right-click menu to keep them in the **★ Starred** tab. Use **Test Starred** to quickly re-verify your saved routes, or right-click selected rows to **Test selected** / **Connect**.
+6. Press **Export CSV** (`Ctrl+E`) to save a CSV report, or use **Export / Import** in **★ Starred** to back up your starred routes as JSON.
 
 ### Keyboard shortcuts
 
@@ -65,6 +66,9 @@ python main.py
 |---|---|
 | `Ctrl+Enter` / `F5` | Start |
 | `Esc` | Stop after the current step |
+| `Ctrl+A` | Select all rows in the active table or location picker |
+| `Delete` | Unstar selected rows in the **★ Starred** tab |
+| `Space` | Toggle checked state for selected rows in the location picker |
 | `Ctrl+F` | Search results |
 | `Ctrl+L` | Choose locations |
 | `Ctrl+B` | Show or hide the setup panel |
@@ -80,20 +84,21 @@ python main.py
 | Connect timeout | How long to wait for a connection, in seconds (3–300) |
 | Settle delay | Pause after connecting, before pinging (0–60 s) |
 
-### Automatic recovery
+### Automatic recovery & logging
 
 Windscribe's client can stop responding after an aborted connection — its status line then reads
 `Connection:  Error: A required VPN process is not responding`, and no `connect`, `disconnect` or
-`firewall` call changes that. When AutoScribe sees this state, **it closes and restarts your
+`firewall` call changes that. When TunnelScout sees this state, **it closes and restarts your
 Windscribe window** (the background service is left alone, and you stay signed in), then retries the
 route it was on. It does this at most three times per run; past that it stops and tells you to restart
 the client yourself.
 
-This means a run can make your Windscribe window disappear and come back. If you would rather drive
-that yourself, stop the run when the message appears instead of letting it continue.
+Every attempt is written to `tunnelscout.log` next to `main.py` (rotated past 2 MB). To summarise which
+`protocol:port` combinations actually carried traffic in a log, run:
 
-Every attempt is also written to `autoscribe.log` next to `main.py`. It is appended to on each launch
-(and rotated once past 2 MB) so a finished run stays readable afterwards.
+```bash
+python contrib/route_yield.py
+```
 
 ## Files
 
@@ -101,8 +106,9 @@ Every attempt is also written to `autoscribe.log` next to `main.py`. It is appen
 |---|---|
 | `main.py` | The application |
 | `i18n.py` | Translations and right-to-left text handling |
+| `contrib/route_yield.py` | Log analyser showing per-route traffic yield |
 | `locations.json` | Windscribe server list used by the location picker. Click **Update list** in the app to download the latest one |
-| `config.json` | Your settings and profiles (created automatically) |
+| `config.json` | Your settings, profiles and starred routes (created automatically) |
 | `windscribe_results.db` | SQLite database of results (created automatically) |
 | `reports/` | Exported CSV files |
 | `tests/` | Automated tests, run with `python -m pytest` |
@@ -111,10 +117,27 @@ Every attempt is also written to `autoscribe.log` next to `main.py`. It is appen
 
 ```bash
 pip install pyinstaller
-pyinstaller --noconsole --onefile --name AutoScribe --collect-data customtkinter main.py
+pyinstaller --noconsole --onefile --name TunnelScout --collect-data customtkinter main.py
 ```
 
-Put `locations.json` in the same folder as `dist\AutoScribe.exe`.
+Put `locations.json` in the same folder as `dist\TunnelScout.exe`.
+
+### Antivirus false positives on the `.exe`
+
+The Windows build is an unsigned `--onefile` PyInstaller binary. Unsigned single-file executables are
+a common false-positive shape for Windows Defender and other engines, so a download may be quarantined
+or flagged. Nothing in TunnelScout writes outside its own folder, the only network calls go through the
+Windscribe CLI, and it opens no listening ports - the source is here to check.
+
+If you would rather not trust a binary, build it yourself (two commands, about a minute) or run
+`python main.py` from a clone.
+
+## When `locations.json` cannot be downloaded
+
+**Update list** fetches the server list from `api.windscribe.com`. On networks where that host is
+blocked the download fails and the picker keeps the list it already had. To update it anyway, get
+`locations.json` on another machine, or through any working connection, and drop it next to `main.py`
+(or `TunnelScout.exe`), replacing the old file. The app reads it on start, so nothing else is needed.
 
 ## Contributing
 
@@ -134,12 +157,12 @@ same in all three (a test checks this).
 ## License
 
 Released under the **MIT License with a removal-on-request condition**. See [LICENSE](LICENSE).
-You may use, modify and publish this code, but **if the author asks you to delete or take down your
+You may use, modify and publish this code, but **if the copyright holder asks you to delete or take down your
 copy or a derivative of it, you must do so.**
 
 ## Disclaimer
 
-AutoScribe is an independent, unofficial project. It is **not affiliated with, endorsed by, or
+TunnelScout is an independent, unofficial project. It is **not affiliated with, endorsed by, or
 supported by Windscribe Limited**. "Windscribe" is a trademark of its owner. You need your own
 Windscribe account, and you are responsible for following Windscribe's terms of service and the
 laws where you live.
