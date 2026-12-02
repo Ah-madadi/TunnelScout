@@ -153,8 +153,15 @@ def discover_client_combos(cli_cmd, protocols, run_fn=None, use_fallback=True):
     return order_protocol_combos(found)
 
 
-def narrow_plan_from_probe(working_combos, priority_order, all_protocols):
-    """Computes updated protocol priority, enabled flags, and port selections from probe winners."""
+def narrow_plan_from_probe(working_combos, priority_order, all_protocols, preserve_protos=None):
+    """Computes updated protocol priority, enabled flags, and port selections from probe winners.
+
+    `preserve_protos` are protocols a single failed server must not veto - a protocol with one
+    port cannot survive being disabled, and ikev2:500 working on Las Vegas fifteen minutes ago is
+    real evidence that one bad probe server is not. They stay enabled with their ports intact and
+    are only demoted below the protocols that won.
+    """
+    preserve_protos = set(preserve_protos or ())
     by_proto = collections.defaultdict(set)
     first_seen_order = []
     for proto, port in working_combos:
@@ -164,15 +171,21 @@ def narrow_plan_from_probe(working_combos, priority_order, all_protocols):
             first_seen_order.append(proto)
         by_proto[proto].add(int(port))
 
-    if not by_proto:
+    if not by_proto and not preserve_protos:
         return None
 
-    new_order = list(first_seen_order) + [p for p in priority_order if p not in by_proto]
-    enabled_protos = {p: (p in by_proto) for p in all_protocols}
-    enabled_ports = {
-        p: {int(port): (int(port) in by_proto.get(p, set())) for port in ports}
-        for p, ports in all_protocols.items()
-    }
+    kept = [p for p in priority_order if p in preserve_protos and p not in by_proto]
+    new_order = list(first_seen_order) + kept + [
+        p for p in priority_order if p not in by_proto and p not in kept]
+
+    enabled_protos = {p: (p in by_proto or p in preserve_protos) for p in all_protocols}
+    enabled_ports = {}
+    for proto, ports in all_protocols.items():
+        if proto in preserve_protos:
+            enabled_ports[proto] = {int(port): True for port in ports}   # nothing proven, keep them
+        else:
+            enabled_ports[proto] = {int(port): (int(port) in by_proto.get(proto, set()))
+                                    for port in ports}
     return new_order, enabled_protos, enabled_ports
 
 
@@ -268,10 +281,32 @@ def classify_failure(client_log_text="", status="", err_msg=""):
     return ""
 
 
+def route_health(loss):
+    """0 for a route you would actually use, 1 for degraded, 2 for one that barely carries traffic."""
+    loss = loss or 0
+    return 0 if loss <= 15 else (1 if loss <= 35 else 2)
+
+
+def route_score(ping, loss):
+    """One comparable number: latency plus ten milliseconds for every percent of loss.
+
+    Neither raw ping nor raw loss orders routes correctly on its own. Sorting by loss puts a
+    1000 ms route with 5% ahead of a 10 ms route with 10%; sorting by ping puts a drop-prone
+    route first. Ten ms per percent makes a little loss cheap and a lot of loss decisive.
+    """
+    return (ping or 0) + (loss or 0) * 10
+
+
 def rank_best_routes(results, per_country=False):
-    """Returns successful routes sorted by clean packet loss first, then fastest ping."""
+    """Returns successful routes best-first: healthy tier, then score, then loss/ping as tie-breaks.
+
+    The tier is what keeps a barely-working route out of the top spot no matter how fast it
+    answers: 80 ms with 75% loss lands in tier 2, below every route under 35% loss.
+    """
     rows = [r for r in results if r.get("status") == "SUCCESS" and r.get("ping") is not None]
-    rows.sort(key=lambda r: (r.get("loss") or 0, r["ping"], r.get("duration") or 0))
+    rows.sort(key=lambda r: (route_health(r.get("loss")),
+                             route_score(r["ping"], r.get("loss")),
+                             r.get("loss") or 0, r["ping"], r.get("duration") or 0))
     if not per_country:
         return rows
     out = []

@@ -198,6 +198,9 @@ def test_apply_probe_results_updates_protocol_vars_and_leaves_untouched_on_empty
         def save_all_config(self):
             self.saved += 1
 
+        def refresh_locations_quietly(self):
+            pass            # a bare App has no background refresh; the real one is tested separately
+
         def toast(self, msg, kind="info", ms=0):
             self.toasts.append((msg, kind))
 
@@ -356,6 +359,168 @@ def test_new_reason_keys_are_translated_in_all_three_languages():
     for key in ("reason_tunnel_reset", "reason_tunnel_dropped", "probe_stopped"):
         assert set(i18n.STRINGS[key]) == {"en", "fa", "ru"}, key
         assert all(i18n.STRINGS[key].values()), key
+
+
+# --- ranking: health tiers ----------------------------------------------------------------------
+
+def _row(city, ping, loss, duration=1.0):
+    return {"city": city, "country": "X", "status": "SUCCESS", "ping": ping,
+            "loss": loss, "duration": duration}
+
+
+def test_a_fast_clean_route_beats_a_slow_clean_one():
+    ranked = diag.rank_best_routes([_row("Slow", 300, 0), _row("Fast", 40, 0)])
+    assert [r["city"] for r in ranked] == ["Fast", "Slow"]
+
+
+def test_ten_percent_loss_at_10ms_beats_five_percent_at_1000ms():
+    # Sorting on loss alone ranked the 1000 ms route first; ten ms per percent fixes that.
+    ranked = diag.rank_best_routes([_row("SlowClean", 1000, 5), _row("FastLossy", 10, 10)])
+    assert [r["city"] for r in ranked] == ["FastLossy", "SlowClean"]
+
+
+def test_a_route_that_barely_carries_traffic_never_tops_the_list():
+    ranked = diag.rank_best_routes([_row("Falling", 80, 75), _row("Steady", 90, 0)])
+    assert [r["city"] for r in ranked] == ["Steady", "Falling"]
+
+
+def test_ranking_survives_a_missing_loss_reading():
+    ranked = diag.rank_best_routes([_row("NoLoss", 50, None), _row("HasLoss", 60, 0)])
+    assert [r["city"] for r in ranked] == ["NoLoss", "HasLoss"]
+
+
+def test_per_country_keeps_the_best_of_each():
+    rows = [_row("A1", 40, 0), _row("A2", 90, 0), _row("B1", 200, 0)]
+    rows[0]["country"] = "A"
+    rows[1]["country"] = "A"
+    rows[2]["country"] = "B"
+    ranked = diag.rank_best_routes(rows, per_country=True)
+    assert [r["city"] for r in ranked] == ["A1", "B1"]
+
+
+# --- preserve_protos: one bad server must not veto a single-port protocol -----------------------
+
+def test_preserve_protos_keeps_single_port_protocols_enabled_but_demoted():
+    priority = ["wireguard", "ikev2", "wstunnel", "stealth"]
+    all_protos = {"wireguard": [443, 53], "ikev2": [500], "wstunnel": [443], "stealth": [443, 8443]}
+    # Only wireguard won: ikev2 and wstunnel never got a fair test on this one server.
+    narrowed = diag.narrow_plan_from_probe([("wireguard", 443)], priority, all_protos,
+                                           preserve_protos={"ikev2", "wstunnel"})
+    new_order, enabled_protos, enabled_ports = narrowed
+    assert enabled_protos["ikev2"] is True, "a single-port protocol must not be switched off"
+    assert enabled_protos["wstunnel"] is True
+    assert enabled_ports["ikev2"] == {500: True}
+    assert enabled_ports["wstunnel"] == {443: True}
+    assert new_order[0] == "wireguard", "the winner still leads"
+    assert new_order.index("ikev2") < new_order.index("stealth"), "preserved beats untested-dead"
+
+
+def test_without_preserve_protos_the_old_behaviour_is_unchanged():
+    priority = ["wireguard", "ikev2"]
+    all_protos = {"wireguard": [443], "ikev2": [500]}
+    _o, enabled, _p = diag.narrow_plan_from_probe([("wireguard", 443)], priority, all_protos)
+    assert enabled["ikev2"] is False
+
+
+def test_preserve_protos_still_returns_none_when_nothing_won_and_nothing_is_preserved():
+    assert diag.narrow_plan_from_probe([], ["wireguard"], {"wireguard": [443]}) is None
+
+
+def test_preserve_protos_alone_still_produces_a_plan():
+    # Every combo failed, but ikev2 is protected: the plan must not be None, or the caller loses them.
+    narrowed = diag.narrow_plan_from_probe([], ["ikev2", "wireguard"],
+                                           {"ikev2": [500], "wireguard": [443]},
+                                           preserve_protos={"ikev2"})
+    assert narrowed is not None
+    order, enabled, ports = narrowed
+    assert enabled["ikev2"] is True and enabled["wireguard"] is False
+
+
+# --- locations.json mirrors ---------------------------------------------------------------------
+
+def _payload(servers=200):
+    pops = [{"status": 1, "name": f"Pop {i}", "is_premium": 0} for i in range(servers)]
+    return json.dumps({"data": {"locations": {"1": {"name": "Country", "pops": pops}}}}).encode()
+
+
+def test_download_falls_back_to_the_second_mirror(tmp_path, monkeypatch):
+    target = tmp_path / "locations.json"
+    target.write_text('{"old": true}', encoding="utf-8")
+    monkeypatch.setattr(main, "LOCATIONS_FILE", str(target))
+    good = _payload()
+
+    def fake(url):
+        if "api.windscribe.com" in url:
+            raise OSError("blocked on this network")
+        return good
+
+    monkeypatch.setattr(main.LocationManager, "_fetch_locations", staticmethod(fake))
+    main.LocationManager.download()
+    assert json.loads(target.read_text(encoding="utf-8"))["data"]["locations"]
+
+
+def test_download_leaves_the_old_file_when_every_mirror_fails(tmp_path, monkeypatch):
+    target = tmp_path / "locations.json"
+    target.write_text('{"old": true}', encoding="utf-8")
+    monkeypatch.setattr(main, "LOCATIONS_FILE", str(target))
+
+    def fake(url):
+        raise OSError("blocked")
+
+    monkeypatch.setattr(main.LocationManager, "_fetch_locations", staticmethod(fake))
+    with pytest.raises(OSError):
+        main.LocationManager.download()
+    assert target.read_text(encoding="utf-8") == '{"old": true}'
+
+
+def test_fetch_locations_rejects_a_captive_portal_page():
+    # The guard has to live in the validator, not in download(): a hotel wifi page is exactly what a
+    # filtered network returns, and it must never be written over a good server list.
+    import io
+
+    class FakeResponse(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch_target = main.urllib.request
+    real = monkeypatch_target.urlopen
+    try:
+        monkeypatch_target.urlopen = lambda req, timeout=0: FakeResponse(b"<html>login to wifi</html>")
+        with pytest.raises(Exception):
+            main.LocationManager._fetch_locations("https://example.invalid/locations.json")
+    finally:
+        monkeypatch_target.urlopen = real
+
+
+# --- Smart Probe must not spend the user's full ping budget -------------------------------------
+
+def test_smart_probe_caps_timeout_pings_and_settle():
+    captured = {}
+
+    class FakeApp:
+        def start_smart_probe(self):
+            pass
+
+    app = _ProbeApp()
+    app.worker = type("W", (), {"running": False})()
+    app.refresh_cli_status = lambda: "windscribe-cli"
+    app.scope_locations = lambda: [{"city": "A", "location": "a", "country": "X", "is_free": True}]
+    app.locations = app.scope_locations()
+    app._probing_routes = None
+    app.start_smart_probe = main.App.start_smart_probe.__get__(app)
+
+    def fake_start_job(**kw):
+        captured.update(kw)
+
+    app.start_job = fake_start_job
+    app.start_smart_probe()
+
+    assert captured["timeout_override"] == 12
+    assert captured["ping_count_override"] == 4
+    assert captured["settle_override"] == 0
 
 
 # --- Smart Probe: Stop must not rewrite the user's settings ---------------------------------------
@@ -560,6 +725,9 @@ def test_manual_connect_and_sweep_update_and_persist_starred():
             self.connected = None
 
         def set_running_ui(self, *_a):
+            pass
+
+        def refresh_locations_quietly(self):
             pass
 
         def render_data(self):

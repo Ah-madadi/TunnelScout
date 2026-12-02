@@ -150,6 +150,13 @@ LOG_MAX_BYTES = 2 * 1024 * 1024   # one rotated copy is kept; a run's log is a f
 DEFAULT_CLI = r"C:\Program Files\Windscribe\windscribe-cli.exe" if IS_WINDOWS else "windscribe-cli"
 # The public server list that windscribe.com/vpn-servers loads; same format as locations.json.
 LOCATIONS_URL = "https://api.windscribe.com/WebsiteStatus"
+# The same document on CDNs that survive the filtering which eats api.windscribe.com. They are
+# only as fresh as the last release, so the API stays first and these are the fallback.
+LOCATIONS_MIRRORS = (
+    LOCATIONS_URL,
+    "https://cdn.jsdelivr.net/gh/Ah-madadi/TunnelScout@main/locations.json",
+    "https://raw.githubusercontent.com/Ah-madadi/TunnelScout/main/locations.json",
+)
 LOCATIONS_MAX_BYTES = 10 * 1024 * 1024  # a real list is around 1 MB; anything far larger is not a server list
 
 # Protocols whose transport is TCP. Only these have a meaningful port in the server list; the UDP-based
@@ -427,7 +434,7 @@ class ConfigManager:
     def default_settings():
         settings = {
             "timeout": "25",
-            "settle": "2",
+            "settle": "1",
             "ping_host": "1.1.1.1",
             "ping_count": "5",
             "resume": False,
@@ -535,10 +542,9 @@ class LocationManager:
         return locations
 
     @staticmethod
-    def download():
-        """Fetches the current server list from windscribe.com and replaces locations.json.
-        Raises on any network or format problem, leaving the old file untouched."""
-        req = urllib.request.Request(LOCATIONS_URL, headers={
+    def _fetch_locations(url):
+        """Downloads and validates one server list, returning its raw bytes. Raises on any problem."""
+        req = urllib.request.Request(url, headers={
             "User-Agent": f"{APP_NAME}/{APP_VERSION}", "Accept": "application/json",
             # The same placeholder token windscribe.com's own server list page sends.
             "Authorization": "Bearer 1234"})
@@ -552,6 +558,26 @@ class LocationManager:
             raise ValueError("the response did not contain a server list")
         if not any(isinstance(v, dict) and v.get("pops") for v in locations.values()):
             raise ValueError("the server list has no servers in it")
+        return raw
+
+    @staticmethod
+    def download():
+        """Fetches the current server list, trying the API and then CDN mirrors, and replaces
+        locations.json. Raises the last error when every source fails, leaving the old file untouched.
+
+        The API is blocked on exactly the networks this app exists for, so a single-source download
+        failed when a fresh list mattered most. Every mirror goes through the same validation, so a
+        captive portal or a blocked-DNS error page can never overwrite a good file.
+        """
+        raw, last_error = None, None
+        for url in LOCATIONS_MIRRORS:
+            try:
+                raw = LocationManager._fetch_locations(url)
+                break
+            except Exception as e:
+                last_error = e
+        if raw is None:
+            raise last_error
         tmp = LOCATIONS_FILE + ".tmp"
         with open(tmp, "wb") as f:
             f.write(raw)
@@ -4489,6 +4515,8 @@ class App(ctk.CTk):
             routes=initial_routes,
             force_stop_on_success=False,
             timeout_override=12,
+            ping_count_override=4,
+            settle_override=0,
             probe_candidates=candidates,
         )
         if not self.worker.running:
@@ -4502,22 +4530,40 @@ class App(ctk.CTk):
             (r["city"], r.get("node", ""), r["country"], r["proto"], int(r["port"]))
             for r in probe_routes
         }
+        winning_rows = [
+            r for r in self.results
+            if r.get("status") == "SUCCESS"
+            and (r["city"], r.get("node", ""), r["country"], r["proto"], int(r["port"])) in probed_keys
+        ]
+        # Order the survivors by measured quality, not by the order the probe happened to reach them.
+        # narrow_plan_from_probe keeps the order it is given, so this decides which protocol the next
+        # run tries first. A winner with no ping reading still counts - it carried traffic, which is
+        # all that was asked - so those follow the ranked ones.
+        ranked_rows = diag.rank_best_routes(winning_rows)
         winners = []
         seen_winners = set()
-        for r in self.results:
-            if (r.get("status") == "SUCCESS"
-                    and (r["city"], r.get("node", ""), r["country"], r["proto"], int(r["port"])) in probed_keys):
-                pair = (r["proto"], int(r["port"]))
-                if pair not in seen_winners:
-                    seen_winners.add(pair)
-                    winners.append(pair)
+        for r in ranked_rows + winning_rows:
+            pair = (r["proto"], int(r["port"]))
+            if pair not in seen_winners:
+                seen_winners.add(pair)
+                winners.append(pair)
         if stopped:
             # Stop is not a verdict about the network. Narrowing from a half-finished probe would
             # disable the protocols it never got to test, and silently rewrite the user's settings
             # on a run they just cancelled. The rows already recorded stay in Results/DB.
             self.toast(t("probe_stopped"), "info", ms=5000)
             return
-        narrowed = diag.narrow_plan_from_probe(winners, self.priority_order, DEFAULT_PROTOCOLS)
+        if not winners:
+            # Nothing worked, so there is nothing to prefer. Narrowing here would switch off every
+            # protocol on the strength of one server, which is the mistake this whole path exists
+            # to avoid - leaving the settings alone is the only honest outcome.
+            self.toast(t("probe_none"), "warn", ms=5000)
+            return
+        # A protocol with one port cannot survive being switched off because one probe server failed
+        # it; ikev2:500 working elsewhere ten minutes ago is proof the protocol itself is fine.
+        single_port = {p for p, ports in DEFAULT_PROTOCOLS.items() if len(ports) <= 1}
+        narrowed = diag.narrow_plan_from_probe(winners, self.priority_order, DEFAULT_PROTOCOLS,
+                                               preserve_protos=single_port)
         if not narrowed:
             self.toast(t("probe_none"), "warn", ms=5000)
             return
@@ -4533,11 +4579,16 @@ class App(ctk.CTk):
         self.save_all_config()
         self.toast(t("probe_done", n=num(len(winners))), "success", ms=6000)
 
-    def start_job(self, routes=None, force_stop_on_success=None, timeout_override=None, probe_candidates=None):
+    def start_job(self, routes=None, force_stop_on_success=None, timeout_override=None,
+                  probe_candidates=None, ping_count_override=None, settle_override=None):
         """Starts a run over the current scope, or over `routes` when given (the Starred tab).
 
         One code path for both: a starred run is the same pipeline with a pre-built work plan and a
         fixed server set, so timeout/settle/ping/stop-on-success behave identically.
+
+        The three `*_override` arguments cap what the entries say for this run only; they never
+        touch the user's saved settings. Smart Probe uses them because a probe route that already
+        carried traffic does not need twenty pings to prove it again.
         """
         if self.worker.running:
             return
@@ -4586,6 +4637,12 @@ class App(ctk.CTk):
         ping_count = self.read_number(self.entry_ping_count, "name_pings", 1, 20)
         if ping_count is None:
             return
+        # Per-run caps, never written back to the config: a probe route already proved it carries
+        # traffic, so it does not need the user's full settle and ping budget to prove it again.
+        if ping_count_override is not None:
+            ping_count = max(1, min(ping_count, int(ping_count_override)))
+        if settle_override is not None:
+            settle = min(settle, int(settle_override))
         host = self.entry_ping_host.get().strip()
         if not valid_ping_host(host):
             self.flag_invalid(self.entry_ping_host, t("bad_host"))
@@ -4690,6 +4747,7 @@ class App(ctk.CTk):
             self.set_connected(kept_connection)
             self.log_message("Job finished (connection kept).", "HEADER")
             self.toast(t("connected_to", x=kept_connection), "success")
+            self.refresh_locations_quietly()   # a live tunnel is the only reliable moment to fetch
         else:
             self.log_message("Job finished.", "HEADER")
             if not stopped and self.results:
@@ -4766,6 +4824,7 @@ class App(ctk.CTk):
         if connected:
             self.set_connected(f"{where} · {route}")
             self.toast(t("connected_via", w=where, r=route), "success")
+            self.refresh_locations_quietly()
         else:
             self.toast(t("could_not_connect", w=where, r=route), "error")
         self.render_hero()
@@ -4788,6 +4847,39 @@ class App(ctk.CTk):
         if done:
             self.set_connected(None)
         self.toast(t("disconnected") if done else t("could_not_disconnect"), "info" if done else "error", ms=2200)
+
+    def refresh_locations_quietly(self):
+        """Re-downloads the server list in the background, only when it is missing or a day old.
+
+        The list is normally fetched while the user is online but the VPN is not, which is exactly the
+        state where api.windscribe.com is blocked. A tunnel that is up is the one moment the download
+        reliably works, so the refresh rides on it. Failures are swallowed on purpose: this is
+        housekeeping, and an error toast over a working connection would be noise.
+        """
+        stamp = LocationManager.last_updated()
+        if stamp is not None and (datetime.datetime.now() - stamp) < datetime.timedelta(days=1):
+            return
+
+        def work():
+            try:
+                LocationManager.download()
+            except Exception:
+                return
+            self.post(self.reload_locations)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def reload_locations(self):
+        """Re-reads locations.json after a background download. Runs on the Tk thread."""
+        try:
+            fresh = LocationManager.load_locations()
+        except Exception:
+            return
+        if not fresh:
+            return
+        self.locations = fresh
+        self.render_header()
+        self.log_message(t("locations_refreshed", n=num(len(fresh))), "INFO")
 
     def export_csv(self):
         count, path = self.worker.db.export_to_csv(self.current_profile_name)
