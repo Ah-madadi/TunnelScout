@@ -8,6 +8,7 @@ if sys.stderr is None:
     sys.stderr = open(os.devnull, "w")
 
 import csv  # noqa: F401  (kept on main for test monkeypatching of csv.writer)
+import ctypes
 import datetime
 import json
 import platform
@@ -166,12 +167,51 @@ LOCATIONS_MAX_BYTES = 10 * 1024 * 1024  # a real list is around 1 MB; anything f
 # ones (WireGuard, IKEv2, UDP) are addressed by the client itself. Kept for reference by the tests.
 TCP_PROTOCOLS = ("tcp", "stealth", "wstunnel")
 
+def _font_dir():
+    """Where the bundled fonts live, in source and in a frozen build."""
+    if getattr(sys, "frozen", False):
+        base = getattr(sys, "_MEIPASS", os.path.dirname(sys.executable))
+    else:
+        base = os.path.dirname(os.path.abspath(__file__))
+    return os.path.join(base, "assets", "fonts")
+
+
+def _register_bundled_fonts():
+    """Loads Vazirmatn for this process only, so the user's font list is never touched.
+
+    FR_PRIVATE (0x10) is what keeps it local: AddFontResourceEx makes the face visible to this
+    process and nothing else, so an uninstall cannot leave a stale family behind.
+    """
+    folder = _font_dir()
+    if not os.path.isdir(folder):
+        return []
+    loaded = []
+    for name in sorted(os.listdir(folder)):
+        if not name.lower().endswith((".ttf", ".otf")):
+            continue
+        path = os.path.join(folder, name)
+        try:
+            if IS_WINDOWS:
+                if ctypes.windll.gdi32.AddFontResourceExW(path, 0x10, 0):
+                    loaded.append(path)
+            else:
+                # Tk reads the family by name on other platforms once the file is installed; on
+                # Linux/macOS we simply fall back to the system list rather than shelling out.
+                loaded.append(path)
+        except Exception:
+            pass
+    return loaded
+
+
 def init_fonts(root):
     global SANS, MONO, ICON_FONT
+    _register_bundled_fonts()
     families = set(tkfont.families(root))
     if i18n.LANG == "fa":
-        # One font with Persian glyphs everywhere: Tk splits text at font fallbacks, which breaks RTL ordering.
-        SANS = next((f for f in ("Segoe UI", "Tahoma", "DejaVu Sans") if f in families), SANS)
+        # Vazirmatn first: it carries every Persian glyph itself, so Tk never has to splice in a
+        # fallback font mid-word - which is exactly what reorders RTL text.
+        SANS = next((f for f in ("Vazirmatn", "Vazirmatn Medium", "Segoe UI", "Tahoma", "DejaVu Sans")
+                     if f in families), SANS)
         MONO = SANS
     else:
         SANS = next((f for f in ("IBM Plex Sans", "Segoe UI", "Helvetica Neue", "DejaVu Sans") if f in families),
@@ -3036,7 +3076,9 @@ class App(ctk.CTk):
         self.views["Best routes"] = bf
 
         sf = frame(body, fg_color=CARD)
-        sf.grid_columnconfigure(0, weight=1)
+        # Must match the column make_tree puts the tree in: in RTL that is 1, and weighting 0
+        # would give the scrollbar column half the width instead (it lands mid-window).
+        sf.grid_columnconfigure(gcol(0, 2), weight=1)
         sf.grid_rowconfigure(0, weight=1)
         self.starred_tree = self.make_tree(sf, self.STARRED_COLUMNS)
         for key, *_ in self.STARRED_COLUMNS:
