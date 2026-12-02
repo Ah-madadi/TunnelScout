@@ -63,7 +63,7 @@ def _never_touch_the_users_files(tmp_path, monkeypatch):
     import main
     monkeypatch.setattr(main, "DB_FILE", str(tmp_path / "windscribe_results.db"))
     monkeypatch.setattr(main, "CONFIG_FILE", str(tmp_path / "config.json"))
-    monkeypatch.setattr(main, "LOG_FILE", str(tmp_path / "windpath.log"))
+    monkeypatch.setattr(main, "LOG_FILE", str(tmp_path / "tunnelscout.log"))
     monkeypatch.setattr(main, "REPORTS_DIR", str(tmp_path / "reports"))
 
 
