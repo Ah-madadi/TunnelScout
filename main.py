@@ -1347,6 +1347,7 @@ class WindscribeWorker:
             else:
                 batches = [tasks]
 
+            probe_protos = set()     # distinct protocols that worked on ANY candidate
             for b_idx, batch_tasks in enumerate(batches):
                 is_probe = bool(probe_candidates)
                 has_next = is_probe and (b_idx + 1 < len(batches))
@@ -1540,6 +1541,7 @@ class WindscribeWorker:
                             ok += 1
                             cand_ok += 1
                             cand_protos.add(proto)
+                            probe_protos.add(proto)
                         else:
                             fail += 1
                             # The client said Connected and then the tunnel died. Recording this as
@@ -1579,14 +1581,14 @@ class WindscribeWorker:
 
                     # Quick Find only needs to learn which protocols survive here, not every port of
                     # each one. Stopping at the target is most of the time saving.
-                    if target_protos and len(cand_protos) >= target_protos:
-                        self.log(f"Quick Find: {len(cand_protos)} working protocols found; "
+                    if target_protos and len(probe_protos) >= target_protos:
+                        self.log(f"Quick Find: {len(probe_protos)} working protocols so far; "
                                  f"stopping this server early.", "HEADER")
                         break
 
                 if self.stop_event.is_set() or aborted or kept_connection:
                     break
-                if not is_probe or cand_ok > 0:
+                if not is_probe or len(probe_protos) >= max(target_protos, 1):
                     break
                 if has_next and not switched_invalid and batch_tasks:
                     self.log(f"Smart Probe: 0 working routes on {batch_tasks[0][0]['city']}; "
@@ -2788,7 +2790,7 @@ class App(ctk.CTk):
     def build_header(self, parent):
         h = frame(parent)
         h.grid(row=0, column=0, sticky="ew")
-        n = 5
+        n = 6
         h.grid_columnconfigure(gcol(0, n), weight=1)
         left = frame(h)
         left.grid(row=0, column=gcol(0, n), sticky=a_start())
@@ -4470,7 +4472,6 @@ class App(ctk.CTk):
             "resume": bool(self.sw_resume.get()),
             "selected": sorted(self.selected_keys),
             "random_cities": bool(self.sw_random_cities.get()),
-            "chaos_mode": bool(self.sw_chaos.get()),
             "stop_on_success": bool(self.sw_stop_success.get()),
             # These two are owned by the location picker; read from the live filters when it is open.
             "show_free": self._picker_flag("show_free"),
@@ -4653,9 +4654,8 @@ class App(ctk.CTk):
         if not candidates:
             self.toast(t("nothing_to_test"), "warn", ms=3600)
             return
-        combos = diag.discover_client_combos(cli, DEFAULT_PROTOCOLS)
-        wanted = set(diag.PROBE_ORDER[:12])
-        combos = [c for c in combos if c in wanted] or combos[:12]
+        available = diag.discover_client_combos(cli, DEFAULT_PROTOCOLS)
+        combos = diag.quick_probe_combos(available) or available[:12]
         if not combos:
             self.toast(t("nothing_to_test"), "warn", ms=3600)
             return
@@ -4663,18 +4663,22 @@ class App(ctk.CTk):
         routes = [{"city": first["city"], "node": first.get("location", ""),
                    "country": first["country"], "proto": proto, "port": int(port)}
                   for proto, port in combos]
-        self._quick_find = {"phase": "probe", "candidates": candidates, "routes": routes}
-        self._probing_routes = [
-            {"city": loc["city"], "node": loc.get("location", ""), "country": loc["country"],
-             "proto": proto, "port": int(port)}
-            for loc in candidates for proto, port in combos]
-        self.start_job(
+        # Every candidate's routes, not just the first: the probe walks all of them, so a winner
+        # found after switching servers would otherwise never be matched up later.
+        all_routes = [{"city": loc["city"], "node": loc.get("location", ""),
+                       "country": loc["country"], "proto": proto, "port": int(port)}
+                      for loc in candidates for proto, port in combos]
+        self._quick_find = {"phase": "probe", "candidates": candidates, "routes": all_routes}
+        self._probing_routes = all_routes
+        launched = self.start_job(
             routes=routes,
             force_stop_on_success=False,
             probe_candidates=candidates,
-            overrides={"timeout": 10, "ping_count": 3, "settle": 0, "probe_target_protos": 2},
+            overrides={"timeout": 10, "ping_count": 3, "settle": 1, "probe_target_protos": 2,
+                       "random_cities": False, "chaos_mode": False, "keep_quick_find": True},
         )
-        if not self.worker.running:
+        if not launched:
+            # start_job refused (already busy): nothing is chained, so drop the state.
             self._end_quick_find()
             self._probing_routes = None
 
@@ -4711,7 +4715,9 @@ class App(ctk.CTk):
         self.start_job(
             routes=routes,
             force_stop_on_success=True,
-            overrides={"timeout": 25, "settle": 1, "ping_count": 4, "skip_fresh_prompt": True},
+            overrides={"timeout": 25, "settle": 1, "ping_count": 4,
+                       "skip_fresh_prompt": True, "random_cities": True,
+                       "chaos_mode": False, "keep_quick_find": True},
         )
         if not self.worker.running:
             self._end_quick_find()
@@ -4823,8 +4829,11 @@ class App(ctk.CTk):
         """
         if self.worker.running:
             return
-        # A manual run always wins: any Quick Find chain in flight is abandoned here.
-        self._end_quick_find()
+        # A manual run always wins: any Quick Find chain in flight is abandoned here. The
+        # framework's own two calls pass keep_quick_find, or Phase 1 would wipe its own state
+        # before it ran and never chain into Phase 2.
+        if not (overrides or {}).get("keep_quick_find"):
+            self._end_quick_find()
         if probe_candidates is None:
             self._probing_routes = None
         starred_run = routes is not None
@@ -4930,8 +4939,10 @@ class App(ctk.CTk):
             "scoped": True,
             "resume": resume, "timeout": timeout, "settle": settle,
             "ping_count": ping_count, "ping_host": host,
-            "random_cities": bool(self.sw_random_cities.get()) or bool(o.get("random_cities")),
-            "chaos_mode": bool(self.sw_chaos.get()),
+            "random_cities": (bool(o["random_cities"]) if "random_cities" in o
+                             else bool(self.sw_random_cities.get())),
+            "chaos_mode": (bool(o["chaos_mode"]) if "chaos_mode" in o
+                           else bool(self.sw_chaos.get())),
             "probe_target_protos": o.get("probe_target_protos"),
             # The switch is honoured for a starred run too. It was forced off with the argument that a
             # health check has to test every route, but that is the caller's decision, not this
@@ -4946,7 +4957,7 @@ class App(ctk.CTk):
         }
         self.worker.cli_cmd = cli
         if not self.worker.start(plan, opts):
-            return                       # a job is already in flight; do not paint a second one
+            return False                # a job is already in flight; do not paint a second one
         self.set_running_ui(True)
         self.show_hero("live")
         self.lbl_caption.configure(text=t("cap_starting").upper(), text_color=ACCENT)
@@ -4958,6 +4969,7 @@ class App(ctk.CTk):
         # Stay on the Starred tab when the user started the run from there, so the pings update live
         # in front of them instead of jumping to Results.
         self.set_view(self.view_after_start())
+        return True
 
     def view_after_start(self):
         """The tab to show when a run begins: the Starred tab if the user is watching it."""
@@ -4995,6 +5007,12 @@ class App(ctk.CTk):
                 self._end_quick_find()
                 self.toast(t("probe_none"), "warn", ms=5000)
             else:
+                # A sweep that only ever saw INVALID_LOC means the account cannot use these
+                # servers at all, which reads exactly like "the network hates me". Say the real reason.
+                invalid = sum(1 for r in self.results if r.get("status") == "INVALID_LOC")
+                connected = sum(1 for r in self.results if r.get("status") == "SUCCESS")
+                if invalid >= 3 and not connected and not self.filter_free:
+                    self.toast(t("quick_free_hint"), "warn", ms=8000)
                 self._end_quick_find()
         elif probed:
             self.apply_probe_results(probed, stopped=stopped)

@@ -50,6 +50,32 @@ PROBE_ORDER = [
 
 _PROBE_RANK = {combo: i for i, combo in enumerate(PROBE_ORDER)}
 
+# Quick Find probes this fixed set instead of a slice of PROBE_ORDER. PROBE_ORDER is sorted by
+# yield, and a `[:12]` slice of it never reached udp at all - the fastest protocol on many
+# filtered networks. One entry per protocol keeps the probe short while covering every family.
+QUICK_PROBE_COMBOS = (
+    ("wstunnel", 443),
+    ("stealth", 443),
+    ("stealth", 8443),
+    ("udp", 53),
+    ("udp", 443),
+    ("udp", 1194),
+    ("wireguard", 1194),
+    ("wireguard", 443),
+    ("wireguard", 53),
+    ("ikev2", 500),
+    ("tcp", 443),
+    ("tcp", 8080),
+)
+
+
+def quick_probe_combos(available):
+    """QUICK_PROBE_COMBOS filtered to what the client actually offers, in that order."""
+    offered = {(str(p), int(port)) for p, port in available}
+    return [c for c in QUICK_PROBE_COMBOS if c in offered]
+
+
+
 DEFAULT_CLIENT_LOG = os.path.expandvars(r"%LOCALAPPDATA%\Windscribe\Windscribe2\client.log") \
     if platform.system() == "Windows" else ""
 

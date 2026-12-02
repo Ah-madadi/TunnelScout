@@ -323,3 +323,75 @@ def test_the_probe_stops_once_the_target_protocol_count_is_reached(monkeypatch):
 
     assert len(tested) < 12, f"the probe must stop early, tested {len(tested)} of 12"
     assert len(tested) >= 2
+
+
+# --- the wiring test that would have caught the first bug ---------------------------------------
+
+def test_start_quick_find_does_not_wipe_its_own_state():
+    """start_job used to call _end_quick_find unconditionally, so Phase 1 erased itself."""
+    app = QuickApp()
+    app.start_quick_find()                       # REAL start_quick_find -> REAL start_job
+    assert app.jobs, "Phase 1 never launched"
+    assert app._quick_find is not None, \
+        "start_job erased the Quick Find state before Phase 1 could use it"
+    assert app._quick_find["phase"] == "probe"
+
+    _plan, opts = app.jobs[0]
+    assert opts["stop_on_success"] is False, "Phase 1 must not stop at the first success"
+    assert opts["timeout"] <= 10 and opts["ping_count"] <= 3
+    assert opts["probe_target_protos"] == 2
+
+
+def test_a_manual_start_job_still_cancels_quick_find():
+    app = QuickApp()
+    app._quick_find = {"phase": "probe", "routes": [route()]}
+    app.start_job(routes=[route()])
+    assert app._quick_find is None, "a deliberate manual run must end the chain"
+
+
+def test_quick_probe_combos_cover_every_major_protocol():
+    offered = [(p, port) for p, ports in main.DEFAULT_PROTOCOLS.items() for port in ports]
+    combos = main.diag.quick_probe_combos(offered)
+    protos = {p for p, _ in combos}
+    assert protos == {"wstunnel", "stealth", "udp", "wireguard", "ikev2", "tcp"}, \
+        f"a family is missing from the quick probe: {protos}"
+    assert len(combos) == 12
+    # order is the declared one, not the client's
+    assert combos[0] == ("wstunnel", 443)
+
+
+def test_quick_probe_combos_only_returns_offered_pairs():
+    combos = main.diag.quick_probe_combos([("stealth", 443), ("udp", 53)])
+    assert combos == [("stealth", 443), ("udp", 53)]
+
+
+def test_phase_two_runs_shuffled_but_not_chaotic():
+    """Phase 2 shuffles servers and keeps the ranked order within each server."""
+    app = QuickApp()
+    app._quick_find = {"phase": "probe", "routes": [route()]}
+    app.results = [route()]
+    _finished(app)
+    _plan, opts = app.jobs[0]
+    assert opts["random_cities"] is True
+    assert opts["chaos_mode"] is False, "chaos would shuffle the ranked protocols too"
+
+
+def test_phase_one_keeps_its_order_deterministic():
+    app = QuickApp()
+    app.start_quick_find()
+    _plan, opts = app.jobs[0]
+    assert opts["random_cities"] is False
+    assert opts["chaos_mode"] is False
+
+
+def test_header_grid_has_room_for_the_quick_button():
+    """gcol(5, 5) wrapped to -1 in RTL, putting the button on top of another column."""
+    prev = main.i18n.RTL
+    try:
+        for rtl in (False, True):
+            main.i18n.RTL = rtl
+            for i in range(6):
+                col = main.gcol(i, 6)
+                assert 0 <= col <= 5, f"gcol({i}, 6) = {col} with RTL={rtl}"
+    finally:
+        main.i18n.RTL = prev
