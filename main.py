@@ -771,6 +771,11 @@ class WindscribeWorker:
         self.db = DatabaseManager(app=app_instance)
         self.pinger = PingRunner()
         self.stop_event = threading.Event()
+        # Guards running/stop_event and the thread launch. Two fast clicks on Start used to put two
+        # _run threads on one worker: both drove the same CLI, and the second one's cleanup cleared
+        # running while the first was still testing. ponytail: one lock for the whole job state,
+        # split it only if a job ever needs to be started while another is stopping.
+        self._state_lock = threading.Lock()
         self.running = False
         self.cli_cmd = cli_cmd
         self.consecutive_timeouts = 0
@@ -1170,24 +1175,43 @@ class WindscribeWorker:
 
     # -- job control --
     def start(self, work_plan, opts):
-        self.stop_event.clear()
-        self.running = True
-        threading.Thread(target=self._run, args=(work_plan, opts), daemon=True).start()
+        """Launch one batch run. False when a job is already in flight.
+
+        Checked under the lock: a second click a millisecond later would otherwise read
+        running=False before the first thread set it and start a duplicate.
+        """
+        with self._state_lock:
+            if self.running:
+                return False
+            self.stop_event.clear()
+            self.running = True
+            threading.Thread(target=self._run, args=(work_plan, opts), daemon=True).start()
+            return True
 
     def stop(self):
         self.stop_event.set()
         self.log("Stopping after the current step...", "WARN")
 
     def connect_to(self, result, timeout, ping_host="1.1.1.1"):
-        """Connects to a single route picked from the results."""
-        self.stop_event.clear()
-        self.running = True
-        threading.Thread(target=self._connect_one, args=(result, timeout, ping_host), daemon=True).start()
+        """Connects to a single route picked from the results. False when already busy."""
+        with self._state_lock:
+            if self.running:
+                return False
+            self.stop_event.clear()
+            self.running = True
+            threading.Thread(target=self._connect_one, args=(result, timeout, ping_host),
+                             daemon=True).start()
+            return True
 
     def disconnect(self):
-        self.stop_event.clear()
-        self.running = True
-        threading.Thread(target=self._disconnect, daemon=True).start()
+        """Disconnect the client. False when another action is already in flight."""
+        with self._state_lock:
+            if self.running:
+                return False
+            self.stop_event.clear()
+            self.running = True
+            threading.Thread(target=self._disconnect, daemon=True).start()
+            return True
 
     def _connect_one(self, r, timeout, ping_host="1.1.1.1"):
         connected = False
@@ -3539,9 +3563,12 @@ class App(ctk.CTk):
             owner = None
         if owner is not None and owner is not self:
             return None                      # a dialog owns the key; its own bindings handle it
+        # The widget the key came from is authoritative. focus_get() returns None whenever the
+        # window has not got the keyboard focus (another app in front, a freshly opened window),
+        # and then Ctrl+A in the search box fell through and selected table rows, not the text.
         focused = self.focus_get()
         # ttk.Entry and tk.Entry are unrelated classes; both mean "the user is typing".
-        if is_text_widget(focused):
+        if is_text_widget(event.widget) or is_text_widget(focused):
             return None                      # let the entry do its own select-all
         trees = (self.tree, self.best_tree, self.starred_tree)
         for tree in trees:
@@ -4512,7 +4539,8 @@ class App(ctk.CTk):
             "profile_name": profile_name,
         }
         self.worker.cli_cmd = cli
-        self.worker.start(plan, opts)
+        if not self.worker.start(plan, opts):
+            return                       # a job is already in flight; do not paint a second one
         self.set_running_ui(True)
         self.show_hero("live")
         self.lbl_caption.configure(text=t("cap_starting").upper(), text_color=ACCENT)
@@ -4586,9 +4614,10 @@ class App(ctk.CTk):
         except ValueError:
             timeout = 25
         self.worker.cli_cmd = cli
-        self.set_connected(None)
         host = self.entry_ping_host.get().strip() or "1.1.1.1"
-        self.worker.connect_to(r, timeout, host)
+        if not self.worker.connect_to(r, timeout, host):
+            return                       # already testing something; keep the current state
+        self.set_connected(None)
         self.set_running_ui(True)
         self.show_hero("live")
         self.set_target("cap_connecting", r["city"], r["node"], r["country"], f"{r['proto']}:{r['port']}")
@@ -4615,7 +4644,8 @@ class App(ctk.CTk):
             self.focus_cli_entry()
             return
         self.worker.cli_cmd = cli
-        self.worker.disconnect()
+        if not self.worker.disconnect():
+            return
         self.set_running_ui(True, stoppable=False)
         self.btn_stop.configure(text=t("disconnecting"))
 
@@ -4659,7 +4689,9 @@ class App(ctk.CTk):
         except AttributeError:
             pass
         focused = self.focus_get()
-        if action == "find" and is_text_widget(focused):
+        # event.widget matters for the same reason as in _on_ctrl_a_table: focus_get() is None
+        # when the window has lost the OS focus, and Ctrl+F in a text box must still stay put.
+        if action == "find" and (is_text_widget(event.widget) or is_text_widget(focused)):
             return None                     # Ctrl+F in a text box means the entry's own behaviour
         {"export": self.export_csv, "save": self.ask_profile_name,
          "locations": self.open_location_picker, "sidebar": self.toggle_sidebar,

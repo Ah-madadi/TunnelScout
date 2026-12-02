@@ -34,3 +34,21 @@ jobs:
 
       - name: Test
         run: python -m pytest -q
+
+  test-windows-ui:
+    # The three UI modules build a real Tk window and skip themselves without a display, so the
+    # ubuntu job never exercised them. Without this job a push could go green on those skips alone.
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: Test
+        run: python -m pytest -q

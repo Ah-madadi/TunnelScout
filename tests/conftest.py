@@ -28,6 +28,14 @@ def _stub_gui():
         def configure(self, *args, **kwargs):
             pass
 
+    for cls in ("Entry", "Text"):
+        setattr(tk, cls, type(cls, (Widget,), {}))
+    sys.modules["tkinter.ttk"].Entry = type("Entry", (Widget,), {})
+    sys.modules["tkinter.filedialog"].asksaveasfilename = lambda **k: ""
+    sys.modules["tkinter.filedialog"].askopenfilename = lambda **k: ""
+    sys.modules["tkinter.messagebox"].askyesno = lambda *a, **k: False
+    sys.modules["tkinter.font"].families = lambda root=None: ()
+
     ctk = sys.modules["customtkinter"]
     for cls in ("CTk", "CTkToplevel", "CTkLabel", "CTkButton", "CTkEntry", "CTkFrame", "CTkProgressBar"):
         setattr(ctk, cls, type(cls, (Widget,), {}))
@@ -55,7 +63,7 @@ def _never_touch_the_users_files(tmp_path, monkeypatch):
     import main
     monkeypatch.setattr(main, "DB_FILE", str(tmp_path / "windscribe_results.db"))
     monkeypatch.setattr(main, "CONFIG_FILE", str(tmp_path / "config.json"))
-    monkeypatch.setattr(main, "LOG_FILE", str(tmp_path / "autoscribe.log"))
+    monkeypatch.setattr(main, "LOG_FILE", str(tmp_path / "windpath.log"))
     monkeypatch.setattr(main, "REPORTS_DIR", str(tmp_path / "reports"))
 
 
@@ -75,11 +83,13 @@ def real_app():
     m.ConfigManager.load_config = staticmethod(lambda: {
         "saved_profiles": {}, "last_settings": m.ConfigManager.default_settings(),
         "cli_path": "", "window": "", "sidebar_open": True, "language": "en"})
-    window = m.App()
-    # Restore immediately: the stub is only there so App() starts from a clean slate. Leaving it in
-    # place for the whole session made an unrelated save/load round-trip test read the stub and fail -
-    # it passed alone and failed in a full run, which is how this was found.
-    m.ConfigManager.load_config = original_load
+    try:
+        window = m.App()
+    finally:
+        # Restore immediately: the stub is only there so App() starts from a clean slate. Leaving it in
+        # place for the whole session made an unrelated save/load round-trip test read the stub and fail -
+        # it passed alone and failed in a full run, which is how this was found.
+        m.ConfigManager.load_config = original_load
     window.geometry("1280x860+-4000+-4000")
     window.update()
     yield window
