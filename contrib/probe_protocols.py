@@ -13,7 +13,6 @@ and a reply has to come back through the tunnel.
     python probe_protocols.py --timeout 12     # short patience for a quick sweep
 """
 import argparse
-import re
 import subprocess
 import sys
 import time
@@ -23,65 +22,20 @@ import os
 # Run from contrib/ during development: main.py lives one level up.
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import main
+import diagnostics as diag  # noqa: E402
+import main  # noqa: E402
 
-# Most likely to survive filtering first, so a usable answer appears in the first few tries instead
-# of after all 36. 443/587/8080/8443 are what real networks leave open; 21/22/123/143/3306 are
-# exotic and are tried last because they are almost always filtered.
-ORDER = [
-    ("wstunnel", 443),
-    ("stealth", 443),
-    ("stealth", 8443),
-    ("tcp", 443),
-    ("tcp", 8080),
-    ("tcp", 587),
-    ("ikev2", 500),
-    ("wireguard", 443),
-    ("wireguard", 80),
-    ("wireguard", 53),
-    ("wireguard", 1194),
-    ("wireguard", 123),
-    ("wireguard", 65142),
-    ("udp", 443),
-    ("udp", 80),
-    ("udp", 53),
-    ("udp", 1194),
-    ("udp", 54783),
-    ("udp", 123),
-    ("stealth", 80),
-    ("stealth", 587),
-    ("stealth", 8080),
-    ("stealth", 22),
-    ("tcp", 80),
-    ("tcp", 1194),
-    ("tcp", 54783),
-    ("stealth", 21),
-    ("stealth", 123),
-    ("stealth", 143),
-    ("stealth", 3306),
-    ("stealth", 54783),
-    ("tcp", 21),
-    ("tcp", 22),
-    ("tcp", 123),
-    ("tcp", 143),
-    ("tcp", 3306),
-]
+ORDER = diag.PROBE_ORDER
 
 
 def combinations(cli):
-    """Every protocol:port the installed client actually offers.
-
-    Queried instead of hardcoded: a hardcoded list drifts when Windscribe adds or drops a port, and a
-    combination the CLI does not support would be reported as 'no connection' - a false negative that
-    looks exactly like filtering. The ORDER list above only decides which ones are tried first.
-    """
-    found = []
-    for proto in main.PROTO_NAMES:
-        out = subprocess.run([cli, "ports", proto], capture_output=True, text=True).stdout
-        ports = [int(x) for x in re.split(r"[,\s]+", out.strip()) if x.isdigit()]
-        found.extend((proto, port) for port in ports)
-    rank = {combo: i for i, combo in enumerate(ORDER)}
-    return sorted(found, key=lambda c: rank.get(c, len(ORDER)))
+    """Every protocol:port the installed client actually offers, ordered by censorship survival."""
+    return diag.discover_client_combos(
+        cli,
+        main.PROTO_NAMES,
+        run_fn=lambda args: subprocess.run([cli] + args, capture_output=True, text=True).stdout,
+        use_fallback=False,
+    )
 
 
 class HeadlessApp:

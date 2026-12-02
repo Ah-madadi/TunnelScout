@@ -7,7 +7,7 @@ if sys.stdout is None:
 if sys.stderr is None:
     sys.stderr = open(os.devnull, "w")
 
-import csv
+import csv  # noqa: F401  (kept on main for test monkeypatching of csv.writer)
 import datetime
 import json
 import platform
@@ -15,7 +15,6 @@ import queue
 import random
 import re
 import shutil
-import sqlite3
 import subprocess
 import threading
 import time
@@ -26,11 +25,13 @@ from tkinter import font as tkfont
 
 import customtkinter as ctk
 
+import db as _db
+import diagnostics as diag
 import i18n
 from i18n import num, t, vis
 
 APP_NAME = "TunnelScout"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 
 # ---------------------------------------------------------------------------
 # Theme
@@ -149,6 +150,16 @@ LOG_MAX_BYTES = 2 * 1024 * 1024   # one rotated copy is kept; a run's log is a f
 DEFAULT_CLI = r"C:\Program Files\Windscribe\windscribe-cli.exe" if IS_WINDOWS else "windscribe-cli"
 # The public server list that windscribe.com/vpn-servers loads; same format as locations.json.
 LOCATIONS_URL = "https://api.windscribe.com/WebsiteStatus"
+# The mirrors serve the copy the daily updater commits, so they are a real alternative source and not
+# just a retry: the API is blocked on exactly the networks this app exists for. They can lag the API by
+# up to a day, which is why download() checks their age before replacing a local file.
+LOCATIONS_MIRRORS = (
+    "https://raw.githubusercontent.com/Ah-madadi/TunnelScout/main/locations.json",
+    "https://cdn.jsdelivr.net/gh/Ah-madadi/TunnelScout@main/locations.json",
+)
+# Last commit that touched locations.json on main: the age of what the mirrors are serving.
+LOCATIONS_GITHUB_API = ("https://api.github.com/repos/Ah-madadi/TunnelScout/commits"
+                        "?path=locations.json&per_page=1")
 LOCATIONS_MAX_BYTES = 10 * 1024 * 1024  # a real list is around 1 MB; anything far larger is not a server list
 
 # Protocols whose transport is TCP. Only these have a meaningful port in the server list; the UDP-based
@@ -426,7 +437,7 @@ class ConfigManager:
     def default_settings():
         settings = {
             "timeout": "25",
-            "settle": "2",
+            "settle": "1",
             "ping_host": "1.1.1.1",
             "ping_count": "5",
             "resume": False,
@@ -440,6 +451,7 @@ class ConfigManager:
             "client_favourites": [],
             "filter_free": False,
             "filter_favourites": False,
+            "best_per_country": False,
             "priority_order": list(DEFAULT_PROTOCOLS.keys()),
             "protocols": {},
         }
@@ -533,10 +545,9 @@ class LocationManager:
         return locations
 
     @staticmethod
-    def download():
-        """Fetches the current server list from windscribe.com and replaces locations.json.
-        Raises on any network or format problem, leaving the old file untouched."""
-        req = urllib.request.Request(LOCATIONS_URL, headers={
+    def _fetch_locations(url):
+        """Downloads and validates one server list, returning its raw bytes. Raises on any problem."""
+        req = urllib.request.Request(url, headers={
             "User-Agent": f"{APP_NAME}/{APP_VERSION}", "Accept": "application/json",
             # The same placeholder token windscribe.com's own server list page sends.
             "Authorization": "Bearer 1234"})
@@ -550,10 +561,82 @@ class LocationManager:
             raise ValueError("the response did not contain a server list")
         if not any(isinstance(v, dict) and v.get("pops") for v in locations.values()):
             raise ValueError("the server list has no servers in it")
+        return raw
+
+    @staticmethod
+    def _mirror_source_time():
+        """When the mirrored locations.json was last committed, as a naive UTC datetime, or None.
+
+        The GitHub API answers with the commit that touched the file; the raw endpoint's Last-Modified
+        header is the fallback because the API is rate limited to 60 requests an hour per IP.
+        """
+        try:
+            req = urllib.request.Request(LOCATIONS_GITHUB_API, headers={
+                "User-Agent": f"{APP_NAME}/{APP_VERSION}", "Accept": "application/vnd.github+json"})
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                payload = json.loads(resp.read(65536).decode("utf-8", "replace"))
+            stamp = payload[0]["commit"]["committer"]["date"]          # "2026-12-02T21:05:36Z"
+            return datetime.datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ")
+        except Exception:
+            pass
+        try:
+            req = urllib.request.Request(LOCATIONS_MIRRORS[0], headers={
+                "User-Agent": f"{APP_NAME}/{APP_VERSION}", "Accept": "application/json"})
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                raw = resp.headers.get("Last-Modified")               # RFC 1123, always GMT
+            if raw:
+                return datetime.datetime.strptime(raw, "%a, %d %b %Y %H:%M:%S %Z")
+        except Exception:
+            pass
+        return None
+
+    @staticmethod
+    def _local_stamp():
+        """mtime of locations.json as a naive UTC datetime, or None when there is no file."""
+        try:
+            return datetime.datetime.fromtimestamp(os.path.getmtime(LOCATIONS_FILE),
+                                                   datetime.timezone.utc).replace(tzinfo=None)
+        except OSError:
+            return None
+
+    @staticmethod
+    def _install(raw):
         tmp = LOCATIONS_FILE + ".tmp"
         with open(tmp, "wb") as f:
             f.write(raw)
         os.replace(tmp, LOCATIONS_FILE)
+
+    @staticmethod
+    def download():
+        """Fetches the current server list and replaces locations.json.
+
+        The API is tried first: it is the only live source. When it fails - which is the normal case
+        on a filtered network, the exact situation this app exists for - the mirror is used, but only
+        if it is genuinely newer than what is already on disk. Without that check a blocked API would
+        silently replace a fresh list with a mirror that lags it by a day, and "Update list" would
+        report success while making the data older. Raises with a message the UI can show.
+        """
+        try:
+            LocationManager._install(LocationManager._fetch_locations(LOCATIONS_URL))
+            return
+        except Exception as api_error:
+            primary_error = api_error
+
+        local = LocationManager._local_stamp()
+        remote = LocationManager._mirror_source_time()
+        if remote is not None and local is not None and local >= remote:
+            raise RuntimeError(
+                f"windscribe.com is unreachable and the GitHub copy is not newer "
+                f"({remote:%Y-%m-%d %H:%M} UTC vs your {local:%Y-%m-%d %H:%M} UTC); keeping your list")
+
+        last_error = primary_error
+        for url in LOCATIONS_MIRRORS:
+            try:
+                LocationManager._install(LocationManager._fetch_locations(url))
+                return
+            except Exception as e:
+                last_error = e
+        raise last_error
 
     @staticmethod
     def last_updated():
@@ -632,131 +715,15 @@ class PingRunner:
 # ---------------------------------------------------------------------------
 # Database
 # ---------------------------------------------------------------------------
-class DatabaseManager:
-    EXPORT_COLUMNS = ["city", "location", "country", "protocol", "port", "status",
-                      "duration", "ping", "packet_loss", "profile_name", "timestamp"]
+class DatabaseManager(_db.DatabaseManager):
+    """Binds db.DatabaseManager to main's runtime DB_FILE / REPORTS_DIR globals."""
 
-    def __init__(self, app=None):
-        self.app = app
-        self.lock = threading.RLock()
-        self.conn = sqlite3.connect(DB_FILE, check_same_thread=False)
-        self.cursor = self.conn.cursor()
-        self.create_table()
-
-    def create_table(self):
-        with self.lock:
-            self.cursor.execute('''
-                CREATE TABLE IF NOT EXISTS tests (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    location TEXT,
-                    city TEXT,
-                    country TEXT,
-                    protocol TEXT,
-                    port INTEGER,
-                    status TEXT,
-                    duration REAL,
-                    ping REAL,
-                    packet_loss REAL,
-                    profile_name TEXT,
-                    timestamp TEXT,
-                    UNIQUE(location, city, country, protocol, port)
-                )
-            ''')
-            self.conn.commit()
-            # Older databases from the speedtest version: add the new column if missing.
-            cols = [r[1] for r in self.cursor.execute("PRAGMA table_info(tests)").fetchall()]
-            if "packet_loss" not in cols:
-                self.cursor.execute("ALTER TABLE tests ADD COLUMN packet_loss REAL")
-                self.conn.commit()
-
-    def record_result(self, location, city, country, proto, port, status, duration, ping, loss, profile_name):
-        timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        with self.lock:
-            try:
-                self.cursor.execute('''
-                    INSERT OR REPLACE INTO tests
-                    (location, city, country, protocol, port, status, duration, ping, packet_loss, profile_name, timestamp)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ''', (location, city, country, proto, port, status, round(duration, 2), ping, loss,
-                      profile_name, timestamp))
-                self.conn.commit()
-                return True
-            except Exception as e:
-                if self.app:
-                    self.app.post(self.app.log_message, f"DB ERROR: {e}", "FAILURE")
-                return False
-
-    def get_row_count(self):
-        """Rows in the results table, or None when the count could not be read.
-
-        None rather than 0 on failure: the caller uses this to decide whether to ask "start fresh?"
-        and then clear the table. A silent 0 meant a broken read looked like an empty database, and
-        the run wiped a full sweep without asking.
-        """
-        with self.lock:
-            try:
-                self.cursor.execute("SELECT COUNT(*) FROM tests")
-                return self.cursor.fetchone()[0]
-            except Exception:
-                return None
-
-    def is_tested(self, location, city, country, proto, port):
-        """True when this route already has a real verdict.
-
-        CLI_STUCK is excluded on purpose: it says the Windscribe client was broken at that moment,
-        not that the route does not work. Counting it would make Resume skip that route forever.
-        """
-        with self.lock:
-            self.cursor.execute(
-                "SELECT 1 FROM tests WHERE location=? AND city=? AND country=? AND protocol=? AND port=?"
-                " AND status <> 'CLI_STUCK'",
-                (location, city, country, proto, port))
-            return self.cursor.fetchone() is not None
-
-    def fetch_results(self):
-        with self.lock:
-            self.cursor.execute(
-                "SELECT city, location, country, protocol, port, status, duration, ping, packet_loss "
-                "FROM tests ORDER BY id")
-            return self.cursor.fetchall()
-
-    def export_to_csv(self, current_profile_name="Manual"):
-        try:
-            os.makedirs(REPORTS_DIR, exist_ok=True)
-        except OSError as e:
-            return -1, f"Failed to create directory: {e}"
-
-        max_id = 0
-        for f in os.listdir(REPORTS_DIR):
-            if f.endswith(".csv"):
-                head = f.split("_")[0]
-                if head.isdigit():
-                    max_id = max(max_id, int(head))
-
-        ts = datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-        safe_profile = "".join(c for c in current_profile_name if c.isalnum() or c in (" ", "-", "_")).strip()
-        safe_profile = safe_profile.replace(" ", "_") or "Manual"
-        csv_file = os.path.join(REPORTS_DIR, f"{max_id + 1}_{safe_profile}_{ts}.csv")
-
-        with self.lock:
-            self.cursor.execute(f"SELECT {', '.join(self.EXPORT_COLUMNS)} FROM tests ORDER BY id")
-            rows = self.cursor.fetchall()
-
-        try:
-            with open(csv_file, "w", newline="", encoding="utf-8") as f:
-                writer = csv.writer(f)
-                writer.writerow(self.EXPORT_COLUMNS)
-                writer.writerows(rows)
-            return len(rows), csv_file
-        except PermissionError:
-            return -1, "File Open Error - Close the file if open."
-        except OSError as e:  # disk full, path too long, ...
-            return -1, f"Could not write the report: {e}"
-
-    def clear_db(self):
-        with self.lock:
-            self.cursor.execute("DELETE FROM tests")
-            self.conn.commit()
+    def __init__(self, app=None, db_file=None, reports_dir=None):
+        super().__init__(
+            app=app,
+            db_file=DB_FILE if db_file is None else db_file,
+            reports_dir=REPORTS_DIR if reports_dir is None else reports_dir,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -1192,14 +1159,15 @@ class WindscribeWorker:
         self.stop_event.set()
         self.log("Stopping after the current step...", "WARN")
 
-    def connect_to(self, result, timeout, ping_host="1.1.1.1"):
+    def connect_to(self, result, timeout, ping_host="1.1.1.1", settle=0, ping_count=3):
         """Connects to a single route picked from the results. False when already busy."""
         with self._state_lock:
             if self.running:
                 return False
             self.stop_event.clear()
             self.running = True
-            threading.Thread(target=self._connect_one, args=(result, timeout, ping_host),
+            threading.Thread(target=self._connect_one,
+                             args=(result, timeout, ping_host, settle, ping_count),
                              daemon=True).start()
             return True
 
@@ -1213,8 +1181,20 @@ class WindscribeWorker:
             threading.Thread(target=self._disconnect, daemon=True).start()
             return True
 
-    def _connect_one(self, r, timeout, ping_host="1.1.1.1"):
+    def _connect_one(self, r, timeout, ping_host="1.1.1.1", settle=0, ping_count=3):
+        """Connects to one route and proves it carries traffic.
+
+        The phase order deliberately mirrors _run's: Connect finishes the moment the client reports
+        connected, then Settle, then Ping. The old version pinged first and finished Connect after,
+        so the pills lit out of order and a drop marked Connect failed after Ping had already run.
+        """
         connected = False
+        attempted = False
+        duration = 0.0
+        ping_res = None
+        status_str = "FAILURE"
+        reason = ""
+        err = ""
         route = f"{r['proto']}:{r['port']}"
         try:
             self.log(f"Connecting to {r['city']} via {route}", "HEADER")
@@ -1225,32 +1205,65 @@ class WindscribeWorker:
                 self.log("Could not disconnect the current session first.", "FAILURE")
                 return
             self.phase(self.DISCONNECT, "done", time.time() - t0)
+
             self.phase(self.CONNECT, "active")
             start_ts = self.now()
             result_loc = {"city": r["city"], "location": r.get("node", ""), "country": r.get("country", "")}
+            client_log_off = diag.client_log_offset()
+            attempted = True
             self.run_cli(["connect", "-n", connect_target(result_loc), route], timeout=timeout + 15)
             connected, duration = self.wait_for_connection(start_ts, timeout)
             expected = cli_server_name(r["city"], r.get("node", ""))
-            if connected:
-                # Same rule as the batch runner: status text is not proof, a reply through the tunnel is.
-                carried, _res, _err = self.tunnel_carries_traffic(ping_host, 3, expected=expected)
-                if not carried:
-                    connected = False
-                    self.phase(self.CONNECT, "fail")
-                    self.log(f"{r['city']} via {route} reports connected but carries no traffic", "FAILURE")
-            if connected:
-                self.phase(self.CONNECT, "done", duration)
-                self.log(f"Connected to {r['city']} via {route} in {duration:.1f}s", "SUCCESS")
-            else:
-                self.phase(self.CONNECT, "fail")
-                self.log(f"Could not connect to {r['city']} via {route}", "FAILURE")
+
+            if not connected:
+                reason = diag.classify_failure(
+                    diag.read_client_log_since(client_log_off), status_str, err or "")
+                self.phase(self.CONNECT, "fail", timeout)
+                self.log(f"Could not connect to {r['city']} via {route}{failure_suffix(reason)}", "FAILURE")
                 # Leave nothing half-connected behind: the next action should not inherit this route.
+                self.run_cli(["disconnect"])
+                return
+
+            self.phase(self.CONNECT, "done", duration)
+            self.log(f"Connected to {r['city']} via {route} in {duration:.2f}s", "SUCCESS")
+
+            if settle > 0:
+                self.phase(self.SETTLE, "active")
+                self.stop_event.wait(settle)
+                self.phase(self.SETTLE, "done", settle)
+            else:
+                self.phase(self.SETTLE, "skip")
+
+            self.phase(self.PING, "active")
+            t_ping = time.time()
+            carried, ping_res, err = self.tunnel_carries_traffic(ping_host, ping_count, expected=expected)
+            self.phase(self.PING, "done" if carried else "fail", time.time() - t_ping)
+            self.app.post(self.app.set_ping, ping_res)
+            if isinstance(ping_res, dict):
+                self.log(f"Ping avg {ping_res['avg']:.0f} ms (min {ping_res['min']:.0f} / "
+                         f"max {ping_res['max']:.0f}), loss {ping_res['loss']:.0f}%", "INFO")
+            else:
+                self.log(f"Ping failed: {err}", "WARN")
+
+            # "Connected" with no reply is the flapping case: the tunnel is up while the handshake
+            # keeps dying. Ping already carries the fail phase, so Connect is not touched again.
+            if carried:
+                status_str = "SUCCESS"
+            else:
+                connected = False
+                status_str = "DROPPED"
+                reason = diag.classify_failure(
+                    diag.read_client_log_since(client_log_off), status_str, err or "")
+                self.log(f"{r['city']} via {route} reports connected but carries no traffic"
+                         f"{failure_suffix(reason)}", "FAILURE")
                 self.run_cli(["disconnect"])
         except Exception as e:
             self.log(f"Critical Error: {e}", "FAILURE")
         finally:
             self.running = False
-            self.app.post(self.app.manual_connect_finished, r, connected)
+            self.app.post(self.app.manual_connect_finished, r, connected,
+                          ping_res=ping_res, duration=duration, status_str=status_str,
+                          reason=reason, attempted=attempted)
 
     def _disconnect(self):
         done = False
@@ -1305,36 +1318,125 @@ class WindscribeWorker:
             total = len(tasks)
             self.log(f"Queued {len(locations)} locations, {total} tests", "HEADER")
 
-            for i, (loc, proto, port) in enumerate(tasks, 1):
-                if self.stop_event.is_set():
-                    break
+            probe_candidates = opts.get("probe_candidates") or []
+            if probe_candidates:
+                combos = [(p, int(port)) for _l, p, port in tasks]
+                batches = [[(cand, proto, port) for proto, port in combos] for cand in probe_candidates]
+            else:
+                batches = [tasks]
 
-                city, node, country = loc["city"], loc["location"], loc["country"]
-                route = f"{proto}:{port}"
+            for b_idx, batch_tasks in enumerate(batches):
+                is_probe = bool(probe_candidates)
+                has_next = is_probe and (b_idx + 1 < len(batches))
+                cand_ok = 0
+                switched_invalid = False
+                aborted = False
+                total = len(batch_tasks)
+                if b_idx > 0 and batch_tasks:
+                    cand = batch_tasks[0][0]
+                    self.log(f"Smart Probe: trying fallback server {cand['city']} ({cand['country']})", "HEADER")
 
-                if opts["resume"] and self.db.is_tested(node, city, country, proto, port):
-                    continue
+                for i, (loc, proto, port) in enumerate(batch_tasks, 1):
+                    if self.stop_event.is_set():
+                        break
 
-                executed += 1
-                self.app.post(self.app.begin_test, i, total, executed, city, node, country, route)
-                self.log(f"[{i}/{total}] {city} ({country}) via {route}", "HEADER")
+                    city, node, country = loc["city"], loc["location"], loc["country"]
+                    route = f"{proto}:{port}"
 
-                self.phase(self.DISCONNECT, "active")
-                t0 = time.time()
-                if not self.ensure_disconnected():
-                    self.phase(self.DISCONNECT, "fail")
-                    recovered = False
-                    if self.engine_is_hung() and stuck_recoveries < MAX_STUCK_RECOVERIES:
-                        # Same dead end as the Error-6 text, same cure. This is the only other place
-                        # allowed to restart, so the cap still holds.
-                        stuck_recoveries += 1
-                        recovered = self.recover_engine()
-                        if recovered:
-                            self.log("Windscribe stopped answering; restarted it.", "WARN")
-                            # Same readiness rule as the Error-6 path: a restarted client answers
-                            # "Disconnected" while it still drops connect requests.
-                            if not self.wait_until_accepts_connect(connect_target(loc), route):
+                    if opts["resume"] and self.db.is_tested(node, city, country, proto, port):
+                        continue
+
+                    executed += 1
+                    self.app.post(self.app.begin_test, i, total, executed, city, node, country, route)
+                    self.log(f"[{i}/{total}] {city} ({country}) via {route}", "HEADER")
+
+                    self.phase(self.DISCONNECT, "active")
+                    t0 = time.time()
+                    if not self.ensure_disconnected():
+                        self.phase(self.DISCONNECT, "fail")
+                        recovered = False
+                        if self.engine_is_hung() and stuck_recoveries < MAX_STUCK_RECOVERIES:
+                            # Same dead end as the Error-6 text, same cure. This is the only other place
+                            # allowed to restart, so the cap still holds.
+                            stuck_recoveries += 1
+                            recovered = self.recover_engine()
+                            if recovered:
+                                self.log("Windscribe stopped answering; restarted it.", "WARN")
+                                # Same readiness rule as the Error-6 path: a restarted client answers
+                                # "Disconnected" while it still drops connect requests.
+                                if not self.wait_until_accepts_connect(connect_target(loc), route):
+                                    if self.stop_event.is_set():
+                                        break
+                                    self.log("Windscribe restarted but would not accept a connection; "
+                                             "recording this route and moving on.", "FAILURE")
+                                    self.db.record_result(node, city, country, proto, port, "CLI_STUCK", 0,
+                                                          None, None, opts["profile_name"])
+                                    self.app.post(self.app.add_result_row, city, node, country, proto, port,
+                                                  "CLI_STUCK", 0, None, None)
+                                    fail += 1
+                                    continue
+                        if not recovered:
+                            if self.stop_event.is_set():
+                                break
+                            if self.engine_is_hung():
+                                # The client is gone and cannot be brought back: every remaining route
+                                # would wait out a timeout and record nothing. Stop, like the Error-6 path.
+                                self.log(f"Windscribe stopped answering and could not be restarted "
+                                         f"({stuck_recoveries}/{MAX_STUCK_RECOVERIES} restarts used). "
+                                         f"Close Windscribe, open it again, then restart the run.", "FAILURE")
+                                aborted = True
+                                break
+                            self.log("Could not disconnect, skipping this test.", "FAILURE")
+                            continue
+                    self.phase(self.DISCONNECT, "done", time.time() - t0)
+                    if self.stop_event.is_set():
+                        break
+
+                    self.phase(self.CONNECT, "active")
+                    start_ts = self.now()
+                    target = connect_target(loc)
+                    client_log_off = diag.client_log_offset()
+                    self.run_cli(["connect", "-n", target, route], timeout=opts["timeout"] + 15)
+                    self.stop_event.wait(1)
+
+                    _, status_out = self.run_cli(["status"])
+                    if "Location does not exist" in status_out or "is disabled" in status_out:
+                        self.phase(self.CONNECT, "fail")
+                        self.log(f"{city} is unavailable, skipping.", "FAILURE")
+                        self.db.record_result(node, city, country, proto, port, "INVALID_LOC", 0, None, None,
+                                              opts["profile_name"])
+                        self.app.post(self.app.add_result_row, city, node, country, proto, port,
+                                      "INVALID_LOC", 0, None, None)
+                        fail += 1
+                        if is_probe and has_next:
+                            switched_invalid = True
+                            self.log(f"Smart Probe: {city} is unavailable on this account; switching server.", "WARN")
+                            break
+                        continue
+
+                    connected, duration = self.wait_for_connection(start_ts, opts["timeout"])
+
+                    # The VPN engine can die (an Error 6 abort leaves the client unable to answer for
+                    # good). Restart it and retry this route once. If it dies again on the retry, record
+                    # the route and move on: Error 6 strikes individual Stealth/WStunnel attempts, so
+                    # aborting the whole queue for one bad route is what threw away the rest of a run.
+                    _, after = self.run_cli(["status"])
+                    if self.engine_is_dead(after):
+                        self.phase(self.CONNECT, "fail")
+                        restarted = False
+                        if stuck_recoveries < MAX_STUCK_RECOVERIES:
+                            stuck_recoveries += 1
+                            restarted = self.recover_engine()
+                        if restarted:
+                            self.phase(self.CONNECT, "active")
+                            # A restart that answers "Disconnected" is not ready: the client still drops
+                            # connect requests for a few seconds. Without this wait the route below burned
+                            # a full timeout and was recorded as a failure while the client was fine.
+                            if not self.wait_until_accepts_connect(target, route):
                                 if self.stop_event.is_set():
+                                    # Stop is not a verdict about the route: record nothing and leave.
+                                    self.log("Stopped during recovery; this test was not recorded.", "WARN")
+                                    aborted = True
                                     break
                                 self.log("Windscribe restarted but would not accept a connection; "
                                          "recording this route and moving on.", "FAILURE")
@@ -1344,171 +1446,133 @@ class WindscribeWorker:
                                               "CLI_STUCK", 0, None, None)
                                 fail += 1
                                 continue
-                    if not recovered:
-                        if self.stop_event.is_set():
-                            break
-                        if self.engine_is_hung():
-                            # The client is gone and cannot be brought back: every remaining route
-                            # would wait out a timeout and record nothing. Stop, like the Error-6 path.
-                            self.log(f"Windscribe stopped answering and could not be restarted "
-                                     f"({stuck_recoveries}/{MAX_STUCK_RECOVERIES} restarts used). "
-                                     f"Close Windscribe, open it again, then restart the run.", "FAILURE")
-                            break
-                        self.log("Could not disconnect, skipping this test.", "FAILURE")
-                        continue
-                self.phase(self.DISCONNECT, "done", time.time() - t0)
-                if self.stop_event.is_set():
-                    break
-
-                self.phase(self.CONNECT, "active")
-                start_ts = self.now()
-                target = connect_target(loc)
-                self.run_cli(["connect", "-n", target, route], timeout=opts["timeout"] + 15)
-                self.stop_event.wait(1)
-
-                _, status_out = self.run_cli(["status"])
-                if "Location does not exist" in status_out or "is disabled" in status_out:
-                    self.phase(self.CONNECT, "fail")
-                    self.log(f"{city} is unavailable, skipping.", "FAILURE")
-                    self.db.record_result(node, city, country, proto, port, "INVALID_LOC", 0, None, None,
-                                          opts["profile_name"])
-                    self.app.post(self.app.add_result_row, city, node, country, proto, port,
-                                  "INVALID_LOC", 0, None, None)
-                    fail += 1
-                    continue
-
-                connected, duration = self.wait_for_connection(start_ts, opts["timeout"])
-
-                # The VPN engine can die (an Error 6 abort leaves the client unable to answer for
-                # good). Restart it and retry this route once. If it dies again on the retry, record
-                # the route and move on: Error 6 strikes individual Stealth/WStunnel attempts, so
-                # aborting the whole queue for one bad route is what threw away the rest of a run.
-                _, after = self.run_cli(["status"])
-                if self.engine_is_dead(after):
-                    self.phase(self.CONNECT, "fail")
-                    restarted = False
-                    if stuck_recoveries < MAX_STUCK_RECOVERIES:
-                        stuck_recoveries += 1
-                        restarted = self.recover_engine()
-                    if restarted:
-                        self.phase(self.CONNECT, "active")
-                        # A restart that answers "Disconnected" is not ready: the client still drops
-                        # connect requests for a few seconds. Without this wait the route below burned
-                        # a full timeout and was recorded as a failure while the client was fine.
-                        if not self.wait_until_accepts_connect(target, route):
+                            self.log("Retrying this route after the restart.", "WARN")
+                            start_ts = self.now()
+                            self.run_cli(["connect", "-n", target, route], timeout=opts["timeout"] + 15)
+                            self.stop_event.wait(1)
+                            connected, duration = self.wait_for_connection(start_ts, opts["timeout"])
+                            _, after = self.run_cli(["status"])
+                            if self.engine_is_dead(after):
+                                # The restart worked, so the client is fine; this ROUTE is what keeps
+                                # killing it. Record the route and carry on with the queue.
+                                self.log("Windscribe broke again; recording this route and moving on.",
+                                         "FAILURE")
+                                self.db.record_result(node, city, country, proto, port, "CLI_STUCK", 0,
+                                                      None, None, opts["profile_name"])
+                                self.app.post(self.app.add_result_row, city, node, country, proto, port,
+                                              "CLI_STUCK", 0, None, None)
+                                fail += 1
+                                continue
+                        else:
+                            # No restart left. This is the opposite case from above: the CLIENT is what
+                            # is broken, so every remaining route would fail the same way. Stop.
                             if self.stop_event.is_set():
-                                # Stop is not a verdict about the route: record nothing and leave.
+                                # The user pressed Stop while recovery was waiting. That is not a verdict
+                                # about the route, so record nothing and leave cleanly.
                                 self.log("Stopped during recovery; this test was not recorded.", "WARN")
+                                aborted = True
                                 break
-                            self.log("Windscribe restarted but would not accept a connection; "
-                                     "recording this route and moving on.", "FAILURE")
-                            self.db.record_result(node, city, country, proto, port, "CLI_STUCK", 0,
-                                                  None, None, opts["profile_name"])
-                            self.app.post(self.app.add_result_row, city, node, country, proto, port,
-                                          "CLI_STUCK", 0, None, None)
-                            fail += 1
-                            continue
-                        self.log("Retrying this route after the restart.", "WARN")
-                        start_ts = self.now()
-                        self.run_cli(["connect", "-n", target, route], timeout=opts["timeout"] + 15)
-                        self.stop_event.wait(1)
-                        connected, duration = self.wait_for_connection(start_ts, opts["timeout"])
-                        _, after = self.run_cli(["status"])
-                        if self.engine_is_dead(after):
-                            # The restart worked, so the client is fine; this ROUTE is what keeps
-                            # killing it. Record the route and carry on with the queue.
-                            self.log("Windscribe broke again; recording this route and moving on.",
+                            self.log(f"Windscribe's VPN engine stopped responding and could not be "
+                                     f"restarted ({stuck_recoveries}/{MAX_STUCK_RECOVERIES} restarts "
+                                     f"used). Close Windscribe, open it again, then restart the run.",
                                      "FAILURE")
                             self.db.record_result(node, city, country, proto, port, "CLI_STUCK", 0,
                                                   None, None, opts["profile_name"])
                             self.app.post(self.app.add_result_row, city, node, country, proto, port,
                                           "CLI_STUCK", 0, None, None)
                             fail += 1
-                            continue
-                    else:
-                        # No restart left. This is the opposite case from above: the CLIENT is what
-                        # is broken, so every remaining route would fail the same way. Stop.
-                        if self.stop_event.is_set():
-                            # The user pressed Stop while recovery was waiting. That is not a verdict
-                            # about the route, so record nothing and leave cleanly.
-                            self.log("Stopped during recovery; this test was not recorded.", "WARN")
+                            aborted = True
                             break
-                        self.log(f"Windscribe's VPN engine stopped responding and could not be "
-                                 f"restarted ({stuck_recoveries}/{MAX_STUCK_RECOVERIES} restarts "
-                                 f"used). Close Windscribe, open it again, then restart the run.",
-                                 "FAILURE")
-                        self.db.record_result(node, city, country, proto, port, "CLI_STUCK", 0,
-                                              None, None, opts["profile_name"])
-                        self.app.post(self.app.add_result_row, city, node, country, proto, port,
-                                      "CLI_STUCK", 0, None, None)
-                        fail += 1
+
+                    # User pressed Stop while we were still connecting: undo and leave, don't record a bogus failure.
+                    if self.stop_event.is_set() and not connected:
+                        self.run_cli(["disconnect"])
+                        self.log("Stopped while connecting; this test was not recorded.", "WARN")
+                        aborted = True
                         break
 
-                # User pressed Stop while we were still connecting: undo and leave, don't record a bogus failure.
-                if self.stop_event.is_set() and not connected:
-                    self.run_cli(["disconnect"])
-                    self.log("Stopped while connecting; this test was not recorded.", "WARN")
-                    break
+                    ping_avg = loss = None
+                    carried = False
+                    status_str = "FAILURE"
+                    err = ""
+                    reason = ""
+                    if connected:
+                        self.phase(self.CONNECT, "done", duration)
+                        # Name the city: without it the log line cannot be tied to a route, and a
+                        # reader (or a parser) sees "Connected in 12.2s" with no idea what connected.
+                        self.log(f"Connected to {loc_name(city, node)} via {route} in {duration:.2f}s",
+                                 "SUCCESS")
 
-                ping_avg = loss = None
-                carried = False
-                status_str = "FAILURE"
-                if connected:
-                    self.phase(self.CONNECT, "done", duration)
-                    # Name the city: without it the log line cannot be tied to a route, and a
-                    # reader (or a parser) sees "Connected in 12.2s" with no idea what connected.
-                    self.log(f"Connected to {loc_name(city, node)} via {route} in {duration:.2f}s",
-                             "SUCCESS")
+                        if opts["settle"] > 0:
+                            self.phase(self.SETTLE, "active")
+                            self.stop_event.wait(opts["settle"])
+                            self.phase(self.SETTLE, "done", opts["settle"])
+                        else:
+                            self.phase(self.SETTLE, "skip")
 
-                    if opts["settle"] > 0:
-                        self.phase(self.SETTLE, "active")
-                        self.stop_event.wait(opts["settle"])
-                        self.phase(self.SETTLE, "done", opts["settle"])
-                    else:
-                        self.phase(self.SETTLE, "skip")
+                        self.phase(self.PING, "active")
+                        t0 = time.time()
+                        carried, result, err = self.tunnel_carries_traffic(opts["ping_host"], opts["ping_count"],
+                                                                           expected=cli_server_name(city, node))
+                        self.phase(self.PING, "done" if carried else "fail", time.time() - t0)
+                        self.app.post(self.app.set_ping, result)
+                        if result:
+                            ping_avg, loss = result["avg"], result["loss"]
+                            self.log(f"Ping avg {ping_avg:.0f} ms (min {result['min']:.0f} / max {result['max']:.0f}), "
+                                     f"loss {loss:.0f}%", "INFO")
+                        else:
+                            self.log(f"Ping failed: {err}", "WARN")
 
-                    self.phase(self.PING, "active")
-                    t0 = time.time()
-                    carried, result, err = self.tunnel_carries_traffic(opts["ping_host"], opts["ping_count"],
-                                                                       expected=cli_server_name(city, node))
-                    self.phase(self.PING, "done" if carried else "fail", time.time() - t0)
-                    self.app.post(self.app.set_ping, result)
-                    if result:
-                        ping_avg, loss = result["avg"], result["loss"]
-                        self.log(f"Ping avg {ping_avg:.0f} ms (min {result['min']:.0f} / max {result['max']:.0f}), "
-                                 f"loss {loss:.0f}%", "INFO")
-                    else:
-                        self.log(f"Ping failed: {err}", "WARN")
-
-                    # "Connected" with no packet coming back is the flapping case: Windscribe shows the
-                    # tunnel up while the handshake keeps dying. Only a real reply counts as a working route.
-                    if carried:
-                        status_str = "SUCCESS"
-                        ok += 1
+                        # "Connected" with no packet coming back is the flapping case: Windscribe shows the
+                        # tunnel up while the handshake keeps dying. Only a real reply counts as a working route.
+                        if carried:
+                            status_str = "SUCCESS"
+                            ok += 1
+                            cand_ok += 1
+                        else:
+                            fail += 1
+                            # The client said Connected and then the tunnel died. Recording this as
+                            # FAILURE put it in the Results table as "Timed out", which is wrong and
+                            # hid the fact that 140 routes did connect on this network.
+                            status_str = "DROPPED"
+                            reason = diag.classify_failure(
+                                diag.read_client_log_since(client_log_off), status_str, err or "")
+                            self.log(f"Connected but the tunnel dropped: {err}"
+                                     f"{failure_suffix(reason)}", "FAILURE")
                     else:
                         fail += 1
-                        # The client said Connected and then the tunnel died. Recording this as
-                        # FAILURE put it in the Results table as "Timed out", which is wrong and
-                        # hid the fact that 140 routes did connect on this network.
-                        status_str = "DROPPED"
-                        self.log(f"Connected but the tunnel dropped: {err}", "FAILURE")
-                else:
-                    fail += 1
-                    self.phase(self.CONNECT, "fail", opts["timeout"])
-                    self.log(f"Timed out on {route}", "FAILURE")
+                        self.phase(self.CONNECT, "fail", opts["timeout"])
+                        reason = diag.classify_failure(
+                            diag.read_client_log_since(client_log_off), status_str, err or "")
+                        self.log(f"Timed out on {route}{failure_suffix(reason)}", "FAILURE")
 
-                self.db.record_result(node, city, country, proto, port, status_str, duration, ping_avg, loss,
-                                      opts["profile_name"])
-                self.app.post(self.app.add_result_row, city, node, country, proto, port, status_str,
-                              duration, ping_avg, loss)
+                    try:
+                        self.db.record_result(node, city, country, proto, port, status_str, duration,
+                                              ping_avg, loss, opts["profile_name"], reason=reason)
+                    except TypeError:
+                        self.db.record_result(node, city, country, proto, port, status_str, duration,
+                                              ping_avg, loss, opts["profile_name"])
+                    self.app.post(self.app.add_result_row, city, node, country, proto, port, status_str,
+                                  duration, ping_avg, loss)
+                    if reason and getattr(self.app, "set_result_reason", None):
+                        self.app.post(self.app.set_result_reason, city, node, country, proto, port, reason)
 
-                if carried and opts["stop_on_success"]:
-                    kept_connection = f"{loc_name(city, node)} · {route}"
-                    self.log(f"Stop on success: staying connected to {kept_connection}.", "SUCCESS")
+                    if carried and opts["stop_on_success"]:
+                        kept_connection = f"{loc_name(city, node)} · {route}"
+                        self.log(f"Stop on success: staying connected to {kept_connection}.", "SUCCESS")
+                        aborted = True
+                        break
+
+                    self.run_cli(["disconnect"])
+                    self.stop_event.wait(2)
+
+                if self.stop_event.is_set() or aborted or kept_connection:
                     break
-
-                self.run_cli(["disconnect"])
-                self.stop_event.wait(2)
+                if not is_probe or cand_ok > 0:
+                    break
+                if has_next and not switched_invalid and batch_tasks:
+                    self.log(f"Smart Probe: 0 working routes on {batch_tasks[0][0]['city']}; "
+                             f"retrying on another server.", "WARN")
 
         except Exception as e:
             self.log(f"Critical Error: {e}", "FAILURE")
@@ -2194,6 +2258,20 @@ class LocationPicker(ctk.CTkToplevel):
 # ---------------------------------------------------------------------------
 # App
 # ---------------------------------------------------------------------------
+def failure_suffix(reason):
+    """' — Handshake blocked' for a log line, or '' when there is nothing useful to say.
+
+    Lives beside the class rather than inside it because the worker writes these log lines, and it
+    must render the reason the same way the old Status column did: one place, one wording.
+    """
+    if not reason:
+        return ""
+    key = f"reason_{reason}"
+    if key not in i18n.STRINGS:
+        return ""
+    return f" — {t(key)}"
+
+
 class App(ctk.CTk):
     # (key, title string, width, numeric)
     RESULT_COLUMNS = [("#0", "col_location", 210, False), ("country", "col_country", 120, False),
@@ -2287,6 +2365,8 @@ class App(ctk.CTk):
         # Sidebar filters narrow the test set itself (unlike the dialog's, which are view-only).
         self.filter_free = bool(self.last_settings.get("filter_free", False))
         self.filter_favourites = bool(self.last_settings.get("filter_favourites", False))
+        self.best_per_country = bool(self.last_settings.get("best_per_country", False))
+        self._probing_routes = None
         self.sidebar_open = bool(self.config_data.get("sidebar_open", True))
 
         size, radius = max(10, int(14 * self.scale)), 4.0 * self.scale
@@ -2549,7 +2629,12 @@ class App(ctk.CTk):
         ph = frame(scroll)
         ph.pack(fill="x", padx=px, pady=(20, 6))
         caps(ph, t("protocols")).pack(side=start())
-        label(ph, t("top_first"), 10, MUTED).pack(side=end())
+        self.btn_smart_probe = ctk.CTkButton(
+            ph, text=t("smart_probe"), width=10, height=22, fg_color="transparent", hover_color=HOVER,
+            text_color=ACCENT, text_color_disabled=MUTED, font=sans(11), command=self.start_smart_probe)
+        self.btn_smart_probe.pack(side=end())
+        Tooltip(self.btn_smart_probe, t("smart_probe_tip"))
+        label(ph, t("top_first"), 10, MUTED).pack(side=end(), padx=pads(0, 8))
         self.protocol_container = ctk.CTkFrame(scroll, fg_color=BORDER, corner_radius=10)
         self.protocol_container.pack(fill="x", padx=px)
         self.refresh_protocol_list()
@@ -2881,6 +2966,19 @@ class App(ctk.CTk):
                      height=28).pack(side=end())
         ghost_button(self.log_tools, t("clear"), self.clear_logs, width=self.text_width(t("clear"), sans(12)) + 28,
                      height=28).pack(side=end(), padx=pads(0, 6))
+        ghost_button(self.log_tools, t("support_report"), self.export_support_report,
+                     width=self.text_width(t("support_report"), sans(12)) + 28,
+                     height=28).pack(side=start())
+
+        self.best_tools = frame(tb, fg_color=CARD)
+        self.sw_best_country = ctk.CTkSwitch(
+            self.best_tools, text=t("best_per_country"), font=sans(12), text_color=TEXT_2,
+            switch_width=34, switch_height=18, width=34, progress_color=ACCENT,
+            button_color=TEXT, button_hover_color="#FFFFFF", fg_color=BORDER_2,
+            command=self.toggle_best_per_country)
+        self.sw_best_country.pack(side=start())
+        if self.best_per_country:
+            self.sw_best_country.select()
 
         # Starred tab toolbar: re-test the saved routes, or move them between machines.
         self.starred_tools = frame(tb, fg_color=CARD)
@@ -3050,10 +3148,13 @@ class App(ctk.CTk):
             else:
                 f.grid_remove()
         self.results_tools.pack_forget()
+        self.best_tools.pack_forget()
         self.log_tools.pack_forget()
         self.starred_tools.pack_forget()
         if name == "Results":
             self.results_tools.pack(side=start(), fill="x", expand=True, padx=pads(10, 0))
+        elif name == "Best routes":
+            self.best_tools.pack(side=start(), fill="x", expand=True, padx=pads(10, 0))
         elif name == "Log":
             self.log_tools.pack(side=start(), fill="x", expand=True, padx=pads(10, 0))
         elif name == "Starred":
@@ -3246,7 +3347,7 @@ class App(ctk.CTk):
         self.after(1000, self._tick)
 
     # ---------------- results ----------------
-    def add_result_row(self, city, node, country, proto, port, status, duration, ping, loss):
+    def add_result_row(self, city, node, country, proto, port, status, duration, ping, loss, reason=""):
         """Records a finished test, replacing the earlier row for the same route.
 
         The database already keys on (location, city, country, protocol, port) and uses INSERT OR
@@ -3255,7 +3356,8 @@ class App(ctk.CTk):
         """
         node = node or ""
         fresh = {"city": city, "node": node, "country": country, "proto": proto, "port": port,
-                 "status": status, "duration": duration or 0, "ping": ping, "loss": loss}
+                 "status": status, "duration": duration or 0, "ping": ping, "loss": loss,
+                 "reason": reason or ""}
         for i, r in enumerate(self.results):
             if (r["city"] == city and r["node"] == node and r["country"] == country
                     and r["proto"] == proto and r["port"] == port):
@@ -3265,6 +3367,16 @@ class App(ctk.CTk):
             self.results.append(dict(fresh, id=len(self.results)))
         self.render_data()
         self.apply_live_starred(city, node, country, proto, port, status, ping)
+
+    def set_result_reason(self, city, node, country, proto, port, reason):
+        """Attaches a failure reason key to a recorded row and refreshes Results."""
+        node = node or ""
+        for r in self.results:
+            if (r["city"] == city and r["node"] == node and r["country"] == country
+                    and r["proto"] == proto and r["port"] == port):
+                r["reason"] = reason or ""
+                self.render_results()
+                return
 
     def apply_live_starred(self, city, node, country, proto, port, status, ping):
         """Updates a starred route the moment its test returns, so the Starred tab shows progress.
@@ -3280,16 +3392,20 @@ class App(ctk.CTk):
                 entry["status"] = status
                 entry["ping"] = int(round(ping)) if (status == "SUCCESS" and ping is not None) else None
                 entry["tested_at"] = now_iso()
+                self._starred_dirty = True
                 if self.view == "Starred":
                     self.render_starred()
                 return
 
     def reload_results_table(self):
         self.results = []
+        reasons = self.worker.db.fetch_reasons() if hasattr(self.worker.db, "fetch_reasons") else {}
         for city, node, country, proto, port, status, duration, ping, loss in self.worker.db.fetch_results():
-            self.results.append({"id": len(self.results), "city": city, "node": node or "", "country": country,
+            node_s = node or ""
+            self.results.append({"id": len(self.results), "city": city, "node": node_s, "country": country,
                                  "proto": proto, "port": port, "status": status, "duration": duration or 0,
-                                 "ping": ping, "loss": loss})
+                                 "ping": ping, "loss": loss,
+                                 "reason": reasons.get((city, node_s, country, proto, port), "")})
         self.render_data()
 
     def render_data(self):
@@ -3302,12 +3418,15 @@ class App(ctk.CTk):
             self.render_hero()
 
     def best_routes(self):
-        rows = [r for r in self.results if r["status"] == "SUCCESS" and r["ping"] is not None]
-        rows.sort(key=lambda r: (r["ping"], r["loss"] or 0, r["duration"]))
-        return rows
+        return diag.rank_best_routes(self.results, per_country=self.__dict__.get("best_per_country", False))
+
+    def toggle_best_per_country(self):
+        self.best_per_country = bool(self.sw_best_country.get())
+        self.save_all_config()
+        self.render_best()
 
     def best_result(self):
-        rows = self.best_routes()
+        rows = diag.rank_best_routes(self.results, per_country=False)
         return rows[0] if rows else None
 
     @staticmethod
@@ -3315,8 +3434,19 @@ class App(ctk.CTk):
         key = f"status_{status}"
         return t(key) if key in i18n.STRINGS else status
 
+    @classmethod
+    def status_text(cls, r):
+        """The Status column: one clean word, nothing else.
+
+        The failure reason used to be appended here ("Timed out · Handshake blocked"), which made
+        the widest column in the table wrap and pushed the ping and loss columns out of view. The
+        reason is still diagnosed and stored - it goes to the log, the database, the CSV and the
+        support report - but the table shows the verdict only.
+        """
+        return cls.status_label(r["status"])
+
     def result_values(self, r):
-        return (r["country"], f"{r['proto']}:{r['port']}", self.status_label(r["status"]),
+        return (r["country"], f"{r['proto']}:{r['port']}", self.status_text(r),
                 t("secs", v=f"{r['duration']:.1f}") if r["status"] == "SUCCESS" else "–",
                 f"{r['ping']:.0f} {t('ms')}" if r["ping"] is not None else "–",
                 f"{r['loss']:.0f}%" if r["loss"] is not None else "–")
@@ -3341,7 +3471,7 @@ class App(ctk.CTk):
                 continue
             if query:
                 hay = f"{loc_name(r['city'], r['node'])} {r['country']} {r['proto']}:{r['port']} " \
-                      f"{self.status_label(r['status'])}".lower()
+                      f"{self.status_text(r)}".lower()
                 if not all(tok in hay for tok in query.split()):
                     continue
             rows.append(r)
@@ -3796,6 +3926,23 @@ class App(ctk.CTk):
         self.clipboard_append(self.log_box.get("1.0", "end-1c"))
         self.toast(t("log_copied"), "success", ms=1800)
 
+    def export_support_report(self):
+        """Writes a single diagnostic bundle (route yield summary + recent log) to disk."""
+        path = filedialog.asksaveasfilename(
+            parent=self, title=t("support_report"), defaultextension=".txt",
+            initialfile="tunnelscout-support.txt",
+            filetypes=[("Text files", "*.txt"), ("All files", "*.*")])
+        if not path:
+            return
+        try:
+            report = diag.build_support_report(APP_NAME, APP_VERSION, LOG_FILE)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(report)
+        except OSError as e:
+            self.toast(t("support_failed", e=str(e)), "error", ms=3600)
+            return
+        self.toast(t("support_saved", f=os.path.basename(path)), "success", ms=3000)
+
     # ---------------- language ----------------
     def change_language(self, shown):
         code = next((c for c, name in i18n.LANGUAGES.items() if name == shown), "en")
@@ -3993,10 +4140,13 @@ class App(ctk.CTk):
         self._testing_starred = self.worker.running
 
     def sync_starred_pings(self):
-        """Persists the pings apply_live_starred recorded during a Test Starred run."""
-        if not getattr(self, "_testing_starred", False):
+        """Persists any Starred updates recorded during a sweep or single route connection."""
+        testing = self.__dict__.get("_testing_starred", False)
+        dirty = self.__dict__.get("_starred_dirty", False)
+        if not (testing or dirty):
             return
         self._testing_starred = False
+        self._starred_dirty = False
         if self.starred:
             self.save_all_config()
             self.render_starred()
@@ -4283,6 +4433,9 @@ class App(ctk.CTk):
                         self.port_vars[proto][port_int].set(enabled)
 
         self.priority_order = self.sanitize_priority(s.get("priority_order"))
+        self.best_per_country = bool(s.get("best_per_country", False))
+        if hasattr(self, "sw_best_country"):
+            self.sw_best_country.select() if self.best_per_country else self.sw_best_country.deselect()
         self.refresh_protocol_list()
 
     def gather_config_data(self):
@@ -4303,6 +4456,7 @@ class App(ctk.CTk):
             "client_favourites": sorted(self.client_favs),
             "filter_free": self.filter_free,
             "filter_favourites": self.filter_favourites,
+            "best_per_country": self.__dict__.get("best_per_country", False),
             "priority_order": list(self.priority_order),
             "protocols": {},
         }
@@ -4433,15 +4587,116 @@ class App(ctk.CTk):
             self.btn_start.grid()
             self.update_scope_preview()
         self.btn_disconnect.configure(state="disabled" if running else "normal")
+        if hasattr(self, "btn_smart_probe"):
+            self.btn_smart_probe.configure(state="disabled" if running else "normal")
 
-    def start_job(self, routes=None):
+    def start_smart_probe(self):
+        """Probes client protocol:port combinations on up to 3 free/fallback servers."""
+        if self.worker.running:
+            return
+        cli = self.refresh_cli_status()
+        if not cli:
+            self.focus_cli_entry()
+            return
+        candidates = diag.pick_probe_locations(self.scope_locations(), self.locations, max_candidates=3)
+        if not candidates:
+            self.toast(t("nothing_to_test"), "warn", ms=3600)
+            return
+        combos = diag.discover_client_combos(cli, DEFAULT_PROTOCOLS)
+        all_routes = [
+            {"city": loc["city"], "node": loc.get("location", ""), "country": loc["country"],
+             "proto": proto, "port": int(port)}
+            for loc in candidates for proto, port in combos
+        ]
+        initial_routes = [
+            {"city": candidates[0]["city"], "node": candidates[0].get("location", ""),
+             "country": candidates[0]["country"], "proto": proto, "port": int(port)}
+            for proto, port in combos
+        ]
+        self._probing_routes = all_routes
+        self.start_job(
+            routes=initial_routes,
+            force_stop_on_success=False,
+            timeout_override=12,
+            ping_count_override=4,
+            settle_override=0,
+            probe_candidates=candidates,
+        )
+        if not self.worker.running:
+            self._probing_routes = None
+
+    def apply_probe_results(self, probe_routes, stopped=False):
+        """Narrows enabled protocols and ports to the combinations that actually carried traffic."""
+        if not probe_routes:
+            return
+        probed_keys = {
+            (r["city"], r.get("node", ""), r["country"], r["proto"], int(r["port"]))
+            for r in probe_routes
+        }
+        winning_rows = [
+            r for r in self.results
+            if r.get("status") == "SUCCESS"
+            and (r["city"], r.get("node", ""), r["country"], r["proto"], int(r["port"])) in probed_keys
+        ]
+        # Order the survivors by measured quality, not by the order the probe happened to reach them.
+        # narrow_plan_from_probe keeps the order it is given, so this decides which protocol the next
+        # run tries first. A winner with no ping reading still counts - it carried traffic, which is
+        # all that was asked - so those follow the ranked ones.
+        ranked_rows = diag.rank_best_routes(winning_rows)
+        winners = []
+        seen_winners = set()
+        for r in ranked_rows + winning_rows:
+            pair = (r["proto"], int(r["port"]))
+            if pair not in seen_winners:
+                seen_winners.add(pair)
+                winners.append(pair)
+        if stopped:
+            # Stop is not a verdict about the network. Narrowing from a half-finished probe would
+            # disable the protocols it never got to test, and silently rewrite the user's settings
+            # on a run they just cancelled. The rows already recorded stay in Results/DB.
+            self.toast(t("probe_stopped"), "info", ms=5000)
+            return
+        if not winners:
+            # Nothing worked, so there is nothing to prefer. Narrowing here would switch off every
+            # protocol on the strength of one server, which is the mistake this whole path exists
+            # to avoid - leaving the settings alone is the only honest outcome.
+            self.toast(t("probe_none"), "warn", ms=5000)
+            return
+        # A protocol with one port cannot survive being switched off because one probe server failed
+        # it; ikev2:500 working elsewhere ten minutes ago is proof the protocol itself is fine.
+        single_port = {p for p, ports in DEFAULT_PROTOCOLS.items() if len(ports) <= 1}
+        narrowed = diag.narrow_plan_from_probe(winners, self.priority_order, DEFAULT_PROTOCOLS,
+                                               preserve_protos=single_port)
+        if not narrowed:
+            self.toast(t("probe_none"), "warn", ms=5000)
+            return
+        new_order, enabled_protos, enabled_ports = narrowed
+        self.priority_order = new_order
+        for proto, on in enabled_protos.items():
+            if proto in self.protocol_vars:
+                self.protocol_vars[proto].set(on)
+            for port, p_on in enabled_ports.get(proto, {}).items():
+                if proto in self.port_vars and port in self.port_vars[proto]:
+                    self.port_vars[proto][port].set(p_on)
+        self.refresh_protocol_list()
+        self.save_all_config()
+        self.toast(t("probe_done", n=num(len(winners))), "success", ms=6000)
+
+    def start_job(self, routes=None, force_stop_on_success=None, timeout_override=None,
+                  probe_candidates=None, ping_count_override=None, settle_override=None):
         """Starts a run over the current scope, or over `routes` when given (the Starred tab).
 
         One code path for both: a starred run is the same pipeline with a pre-built work plan and a
         fixed server set, so timeout/settle/ping/stop-on-success behave identically.
+
+        The three `*_override` arguments cap what the entries say for this run only; they never
+        touch the user's saved settings. Smart Probe uses them because a probe route that already
+        carried traffic does not need twenty pings to prove it again.
         """
         if self.worker.running:
             return
+        if probe_candidates is None:
+            self._probing_routes = None
         starred_run = routes is not None
         if starred_run:
             # Fill in a protocol for entries that came from the client (they have none), using the
@@ -4477,12 +4732,20 @@ class App(ctk.CTk):
         timeout = self.read_number(self.entry_timeout, "name_timeout", 3, 300)
         if timeout is None:
             return
+        if timeout_override is not None:
+            timeout = min(timeout, int(timeout_override))
         settle = self.read_number(self.entry_settle, "name_settle", 0, 60)
         if settle is None:
             return
         ping_count = self.read_number(self.entry_ping_count, "name_pings", 1, 20)
         if ping_count is None:
             return
+        # Per-run caps, never written back to the config: a probe route already proved it carries
+        # traffic, so it does not need the user's full settle and ping budget to prove it again.
+        if ping_count_override is not None:
+            ping_count = max(1, min(ping_count, int(ping_count_override)))
+        if settle_override is not None:
+            settle = min(settle, int(settle_override))
         host = self.entry_ping_host.get().strip()
         if not valid_ping_host(host):
             self.flag_invalid(self.entry_ping_host, t("bad_host"))
@@ -4535,7 +4798,12 @@ class App(ctk.CTk):
             # The switch is honoured for a starred run too. It was forced off with the argument that a
             # health check has to test every route, but that is the caller's decision, not this
             # function's: someone who ticks "stop on first success" wants the first one that works.
-            "stop_on_success": bool(self.sw_stop_success.get()),
+            "stop_on_success": (bool(self.sw_stop_success.get())
+                                if force_stop_on_success is None else bool(force_stop_on_success)),
+            "probe_candidates": ([
+                {"city": loc["city"], "location": loc.get("location", ""), "country": loc["country"]}
+                for loc in probe_candidates
+            ] if probe_candidates else None),
             "profile_name": profile_name,
         }
         self.worker.cli_cmd = cli
@@ -4572,12 +4840,17 @@ class App(ctk.CTk):
         self.set_running_ui(False)
         self.render_header()
         self.render_data()
-        # A "Test Starred" run writes its fresh pings back into the saved routes.
+        # Persist any fresh Starred pings from Test Starred, sweeps, or right-click sweeps.
         self.sync_starred_pings()
+        probed = self.__dict__.get("_probing_routes")
+        self._probing_routes = None
+        if probed:
+            self.apply_probe_results(probed, stopped=stopped)
         if kept_connection:
             self.set_connected(kept_connection)
             self.log_message("Job finished (connection kept).", "HEADER")
             self.toast(t("connected_to", x=kept_connection), "success")
+            self.refresh_locations_quietly()   # a live tunnel is the only reliable moment to fetch
         else:
             self.log_message("Job finished.", "HEADER")
             if not stopped and self.results:
@@ -4615,7 +4888,18 @@ class App(ctk.CTk):
             timeout = 25
         self.worker.cli_cmd = cli
         host = self.entry_ping_host.get().strip() or "1.1.1.1"
-        if not self.worker.connect_to(r, timeout, host):
+        # Same clamped parsing as start_job, and the same defaults the fields are created with, so a
+        # nonsense value falls back instead of silently changing what a single Connect does.
+        try:
+            settle = max(0, min(60, int(self.entry_settle.get().strip())))
+        except ValueError:
+            settle = 1
+        try:
+            ping_count = max(1, min(20, int(self.entry_ping_count.get().strip())))
+        except ValueError:
+            ping_count = 5
+        if not self.worker.connect_to(r, timeout, host, settle, ping_count):
+            return                       # already testing something; keep the current state
             return                       # already testing something; keep the current state
         self.set_connected(None)
         self.set_running_ui(True)
@@ -4625,13 +4909,36 @@ class App(ctk.CTk):
         self.lbl_prog_left.configure(text=t("manual_connection"))
         self.lbl_prog_right.configure(text="")
 
-    def manual_connect_finished(self, r, connected):
+    def manual_connect_finished(self, r, connected, ping_res=None, duration=0.0,
+                                status_str=None, reason="", attempted=True):
         self.set_running_ui(False)
         route = f"{r['proto']}:{r['port']}"
         where = loc_name(r["city"], r["node"])
+        if attempted and "results" in self.__dict__:
+            status_val = status_str or ("SUCCESS" if connected else "FAILURE")
+            ping_avg = ping_res["avg"] if isinstance(ping_res, dict) else (
+                ping_res if isinstance(ping_res, (int, float)) else None)
+            loss = ping_res.get("loss") if isinstance(ping_res, dict) else None
+            db = getattr(self.__dict__.get("worker"), "db", None)
+            if db is not None:
+                profile = self.__dict__.get("current_profile_name") or "Manual"
+                try:
+                    db.record_result(r.get("node", ""), r["city"], r["country"], r["proto"], int(r["port"]),
+                                     status_val, duration, ping_avg, loss, profile, reason=reason)
+                except TypeError:
+                    db.record_result(r.get("node", ""), r["city"], r["country"], r["proto"], int(r["port"]),
+                                     status_val, duration, ping_avg, loss, profile)
+            self.add_result_row(r["city"], r.get("node", ""), r["country"], r["proto"], int(r["port"]),
+                                status_val, duration, ping_avg, loss)
+            if reason and getattr(self, "set_result_reason", None):
+                self.set_result_reason(r["city"], r.get("node", ""), r["country"], r["proto"],
+                                       int(r["port"]), reason)
+            if self.__dict__.get("_starred_dirty"):
+                self.sync_starred_pings()
         if connected:
             self.set_connected(f"{where} · {route}")
             self.toast(t("connected_via", w=where, r=route), "success")
+            self.refresh_locations_quietly()
         else:
             self.toast(t("could_not_connect", w=where, r=route), "error")
         self.render_hero()
@@ -4654,6 +4961,39 @@ class App(ctk.CTk):
         if done:
             self.set_connected(None)
         self.toast(t("disconnected") if done else t("could_not_disconnect"), "info" if done else "error", ms=2200)
+
+    def refresh_locations_quietly(self):
+        """Re-downloads the server list in the background, only when it is missing or a day old.
+
+        The list is normally fetched while the user is online but the VPN is not, which is exactly the
+        state where api.windscribe.com is blocked. A tunnel that is up is the one moment the download
+        reliably works, so the refresh rides on it. Failures are swallowed on purpose: this is
+        housekeeping, and an error toast over a working connection would be noise.
+        """
+        stamp = LocationManager.last_updated()
+        if stamp is not None and (datetime.datetime.now() - stamp) < datetime.timedelta(days=1):
+            return
+
+        def work():
+            try:
+                LocationManager.download()
+            except Exception:
+                return
+            self.post(self.reload_locations)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def reload_locations(self):
+        """Re-reads locations.json after a background download. Runs on the Tk thread."""
+        try:
+            fresh = LocationManager.load_locations()
+        except Exception:
+            return
+        if not fresh:
+            return
+        self.locations = fresh
+        self.render_header()
+        self.log_message(t("locations_refreshed", n=num(len(fresh))), "INFO")
 
     def export_csv(self):
         count, path = self.worker.db.export_to_csv(self.current_profile_name)

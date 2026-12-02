@@ -1,9 +1,9 @@
 {
     "data": {
         "totals": {
-            "connections": 197739,
-            "usage": "152712599320",
-            "users": "109183891"
+            "connections": 246303,
+            "usage": "245227498224",
+            "users": "114681919"
         },
         "locations": {
             "102": {
@@ -17,8 +17,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 283,
+                        "iata_code": "TIA",
                         "name": "Tirana - Besa",
-                        "usage": 4.1351832399999999,
+                        "usage": 8.6432967600000001,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -26,9 +28,11 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 423,
+                        "iata_code": "TIA",
                         "name": "Tirana - Fergese",
-                        "usage": 2.18578304,
-                        "link_speed": "1000",
+                        "usage": 4.9397286399999993,
+                        "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
                         "is_p2p": 0
@@ -46,8 +50,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 278,
+                        "iata_code": "EZE",
                         "name": "Buenos Aires - Tango",
-                        "usage": 1.5698905599999999,
+                        "usage": 2.1808556800000001,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -55,8 +61,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 451,
+                        "iata_code": "EZE",
                         "name": "Buenos Aires - Yerba Mate",
-                        "usage": 0.51922376000000003,
+                        "usage": 2.4536725599999998,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -75,8 +83,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 354,
+                        "iata_code": "ADL",
                         "name": "Adelaide - Lofty",
-                        "usage": 16.4723176,
+                        "usage": 17.601312,
                         "link_speed": "1000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -84,8 +94,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 319,
+                        "iata_code": "ADL",
                         "name": "Adelaide - Oval",
-                        "usage": 3.4425520799999996,
+                        "usage": 1.3432257600000002,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -93,8 +105,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 225,
+                        "iata_code": "BNE",
                         "name": "Brisbane - Bad Koala",
-                        "usage": 5.1286679199999998,
+                        "usage": 1.7008159200000001,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -102,8 +116,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 357,
+                        "iata_code": "BNE",
                         "name": "Brisbane - Good Koala",
-                        "usage": 11.7029192,
+                        "usage": 13.397095999999999,
                         "link_speed": "1000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -111,8 +127,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 356,
+                        "iata_code": "MEL",
                         "name": "Melbourne - Port Phillip",
-                        "usage": 17.554064799999999,
+                        "usage": 11.532643999999999,
                         "link_speed": "1000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -120,8 +138,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 224,
+                        "iata_code": "MEL",
                         "name": "Melbourne - Yarra",
-                        "usage": 5.1556603999999995,
+                        "usage": 3.4127486399999998,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -129,8 +149,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 355,
+                        "iata_code": "PER",
                         "name": "Perth - Herdsman",
-                        "usage": 7.3174199999999994,
+                        "usage": 15.722966399999999,
                         "link_speed": "1000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -138,8 +160,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 223,
+                        "iata_code": "PER",
                         "name": "Perth - Kings Park",
-                        "usage": 4.4394364800000004,
+                        "usage": 2.6126457599999999,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -147,8 +171,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 226,
+                        "iata_code": "SYD",
                         "name": "Sydney - Eshay",
-                        "usage": 4.1990749199999993,
+                        "usage": 4.1997428000000001,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -156,8 +182,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 243,
+                        "iata_code": "SYD",
                         "name": "Sydney - Squidney",
-                        "usage": 32.205397600000005,
+                        "usage": 19.943983200000002,
                         "link_speed": "1000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -176,8 +204,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 308,
+                        "iata_code": "VIE",
                         "name": "Vienna - Couch of Freud",
-                        "usage": 3.47103312,
+                        "usage": 8.12686156,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -185,8 +215,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 87,
+                        "iata_code": "VIE",
                         "name": "Vienna - Hofburg",
-                        "usage": 1.9824628399999999,
+                        "usage": 3.4868390399999996,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -205,8 +237,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 431,
+                        "iata_code": "BRU",
                         "name": "Brussels - Funfrites",
-                        "usage": 11.35328664,
+                        "usage": 28.024327040000003,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -214,8 +248,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 99,
+                        "iata_code": "BRU",
                         "name": "Brussels - Guildhouse",
-                        "usage": 6.8593432800000009,
+                        "usage": 5.2875603600000005,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -234,17 +270,21 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 410,
+                        "iata_code": "SJJ",
                         "name": "Novi Travnik - Pisanica",
-                        "usage": 3.3325832000000002,
+                        "usage": 1.4467568,
                         "link_speed": "1000",
                         "is_physical": 1,
                         "is_premium": 1,
-                        "is_p2p": 1
+                        "is_p2p": 0
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 286,
+                        "iata_code": "SJJ",
                         "name": "Sarajevo - Burek",
-                        "usage": 2.4546928000000001,
+                        "usage": 4.3226496000000001,
                         "link_speed": "1000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -263,8 +303,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 231,
+                        "iata_code": "GRU",
                         "name": "Sao Paulo - Mercadao",
-                        "usage": 2.1528619200000003,
+                        "usage": 2.4601539200000002,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -272,8 +314,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 165,
+                        "iata_code": "GRU",
                         "name": "Sao Paulo - Pinacoteca",
-                        "usage": 0.73067124000000006,
+                        "usage": 2.9605772400000001,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -292,8 +336,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 100,
+                        "iata_code": "SOF",
                         "name": "Sofia - Nevski",
-                        "usage": 2.5430697599999998,
+                        "usage": 4.6976255600000005,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -301,8 +347,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 437,
+                        "iata_code": "SOF",
                         "name": "Sofia - Vitoshka",
-                        "usage": 1.8358883733333335,
+                        "usage": 1.9736614933333334,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -321,17 +369,21 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 386,
+                        "iata_code": "YHZ",
                         "name": "Halifax - Crosby",
-                        "usage": 20.971778999999998,
+                        "usage": 22.781737,
                         "link_speed": "1000",
                         "is_physical": 1,
                         "is_premium": 1,
-                        "is_p2p": 1
+                        "is_p2p": 0
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 316,
+                        "iata_code": "YUL",
                         "name": "Montreal - Bagel Poutine",
-                        "usage": 2.2532083200000002,
+                        "usage": 8.1982738800000003,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -339,8 +391,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 359,
+                        "iata_code": "YUL",
                         "name": "Montreal - Expo 67",
-                        "usage": 4.4148709799999999,
+                        "usage": 9.3650849399999991,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 0,
@@ -348,8 +402,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 197,
+                        "iata_code": "YYZ",
                         "name": "Toronto - Comfort Zone",
-                        "usage": 4.3688383040000005,
+                        "usage": 7.5094714719999995,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 0,
@@ -357,8 +413,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 72,
+                        "iata_code": "YYZ",
                         "name": "Toronto - The 6",
-                        "usage": 6.5559710400000002,
+                        "usage": 10.228524853333333,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 0,
@@ -377,17 +435,21 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 439,
+                        "iata_code": "YYC",
                         "name": "Calgary - Chinook",
-                        "usage": 17.693794800000003,
+                        "usage": 18.222423200000001,
                         "link_speed": "1000",
                         "is_physical": 1,
                         "is_premium": 1,
-                        "is_p2p": 1
+                        "is_p2p": 0
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 470,
+                        "iata_code": "YYC",
                         "name": "Calgary - Saddledome",
-                        "usage": 3.7530927999999997,
+                        "usage": 5.7779378399999999,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -395,8 +457,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 124,
+                        "iata_code": "YVR",
                         "name": "Vancouver - Stanley",
-                        "usage": 3.40712444,
+                        "usage": 5.9932424400000004,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -404,8 +468,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 311,
+                        "iata_code": "YVR",
                         "name": "Vancouver - Vansterdam",
-                        "usage": 2.6993230399999999,
+                        "usage": 3.93749474,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 0,
@@ -413,8 +479,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 465,
+                        "iata_code": "YWG",
                         "name": "Winnipeg - The Forks",
-                        "usage": 18.868914799999999,
+                        "usage": 13.7507456,
                         "link_speed": "1000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -433,8 +501,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 373,
+                        "iata_code": "SCL",
                         "name": "Santiago - Cueca",
-                        "usage": 2.7099398799999999,
+                        "usage": 1.25942496,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -453,8 +523,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 360,
+                        "iata_code": "BOG",
                         "name": "Bogota - Rololandia",
-                        "usage": 0.91554648000000005,
+                        "usage": 2.2340561599999997,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -473,8 +545,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 252,
+                        "iata_code": "ZAG",
                         "name": "Zagreb - Tkalciceva",
-                        "usage": 1.6542060000000001,
+                        "usage": 2.3023802,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -493,8 +567,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 432,
+                        "iata_code": "QLI",
                         "name": "Limassol - Amathusia",
-                        "usage": 10.9527284,
+                        "usage": 12.3526428,
                         "link_speed": "1000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -502,8 +578,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 320,
+                        "iata_code": "LCA",
                         "name": "Nicosia - Blue Lagoon",
-                        "usage": 18.522314399999999,
+                        "usage": 8.1875463999999987,
                         "link_speed": "1000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -522,8 +600,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 88,
+                        "iata_code": "PRG",
                         "name": "Prague - Staromak",
-                        "usage": 5.4275405599999997,
+                        "usage": 4.7234601999999999,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -531,8 +611,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 338,
+                        "iata_code": "PRG",
                         "name": "Prague - Vltava",
-                        "usage": 4.0129856799999999,
+                        "usage": 11.446849720000001,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -551,8 +633,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 429,
+                        "iata_code": "CPH",
                         "name": "Copenhagen - Hyggenhagen",
-                        "usage": 5.7471712000000004,
+                        "usage": 7.7009177600000003,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -560,8 +644,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 153,
+                        "iata_code": "CPH",
                         "name": "Copenhagen - LEGO",
-                        "usage": 5.0041528799999995,
+                        "usage": 5.50026248,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -580,8 +666,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 385,
+                        "iata_code": "UIO",
                         "name": "Quito - Cuy",
-                        "usage": 4.4068815999999993,
+                        "usage": 6.2737188000000002,
                         "link_speed": "1000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -600,8 +688,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 448,
+                        "iata_code": "SAL",
                         "name": "San Salvador - HODL",
-                        "usage": 2.782044,
+                        "usage": 0.8140231272727273,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -620,8 +710,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 299,
+                        "iata_code": "TLL",
                         "name": "Tallinn - Digital Bromad",
-                        "usage": 4.6890798800000004,
+                        "usage": 4.3870134399999996,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -640,8 +732,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 332,
+                        "iata_code": "WFR",
                         "name": "Troll - Station",
-                        "usage": 1.8850985600000001,
+                        "usage": 2.4076150933333333,
                         "link_speed": "10000",
                         "is_physical": 0,
                         "is_premium": 1,
@@ -660,8 +754,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 98,
+                        "iata_code": "HEL",
                         "name": "Helsinki - Sauna",
-                        "usage": 3.1842486400000003,
+                        "usage": 2.3384924800000002,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -669,8 +765,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 186,
+                        "iata_code": "HEL",
                         "name": "Helsinki - Tram",
-                        "usage": 3.0026718400000001,
+                        "usage": 5.8601809600000001,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -689,8 +787,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 462,
+                        "iata_code": "BOD",
                         "name": "Bordeaux - Cite du Vin",
-                        "usage": 5.7450203200000001,
+                        "usage": 6.9867531199999995,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -698,8 +798,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 411,
+                        "iata_code": "MRS",
                         "name": "Marseille - La Marseillaise",
-                        "usage": 3.8306806399999997,
+                        "usage": 13.66697272,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -707,8 +809,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 342,
+                        "iata_code": "CDG",
                         "name": "Paris - Jardin",
-                        "usage": 4.7655220933333329,
+                        "usage": 7.3631751066666666,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 0,
@@ -716,8 +820,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 103,
+                        "iata_code": "CDG",
                         "name": "Paris - Seine",
-                        "usage": 2.9168591657142859,
+                        "usage": 4.3806975885714285,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 0,
@@ -736,12 +842,14 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 387,
+                        "iata_code": "TBS",
                         "name": "Tbilisi - Ghvino",
-                        "usage": 25.579362400000001,
+                        "usage": 19.4624408,
                         "link_speed": "1000",
                         "is_physical": 1,
                         "is_premium": 1,
-                        "is_p2p": 1
+                        "is_p2p": 0
                     }
                 ]
             },
@@ -756,8 +864,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 449,
+                        "iata_code": "BER",
                         "name": "Berlin - Berghain",
-                        "usage": 4.8557132000000003,
+                        "usage": 9.2518725333333336,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -765,8 +875,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 113,
+                        "iata_code": "FRA",
                         "name": "Frankfurt - Sausage Party",
-                        "usage": 7.5087847066666669,
+                        "usage": 8.5207547999999989,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 0,
@@ -774,8 +886,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 228,
+                        "iata_code": "FRA",
                         "name": "Frankfurt - Wurstchen",
-                        "usage": 7.0027442400000002,
+                        "usage": 14.224483851428571,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 0,
@@ -794,8 +908,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 247,
+                        "iata_code": "ATH",
                         "name": "Athens - Odeon",
-                        "usage": 3.2142371199999999,
+                        "usage": 7.40103768,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -814,8 +930,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 446,
+                        "iata_code": "GUA",
                         "name": "Guatemala City - Pepian",
-                        "usage": 2.1056759999999999,
+                        "usage": 0.49310676363636363,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -834,8 +952,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 189,
+                        "iata_code": "HKG",
                         "name": "Hong Kong - Phooey",
-                        "usage": 1.3509693333333332,
+                        "usage": 2.3223554399999999,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -843,8 +963,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 26,
+                        "iata_code": "HKG",
                         "name": "Hong Kong - Victoria",
-                        "usage": 5.9904569400000005,
+                        "usage": 8.8295004600000002,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 0,
@@ -863,8 +985,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 90,
+                        "iata_code": "BUD",
                         "name": "Budapest - Danube",
-                        "usage": 5.1603798400000001,
+                        "usage": 3.8983379200000003,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -872,8 +996,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 438,
+                        "iata_code": "BUD",
                         "name": "Budapest - Goulash",
-                        "usage": 1.7683171200000001,
+                        "usage": 6.9947352800000004,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -892,8 +1018,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 121,
+                        "iata_code": "KEF",
                         "name": "Reykjavik - Fuzzy Pony",
-                        "usage": 27.689141599999999,
+                        "usage": 32.938888800000001,
                         "link_speed": "1000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -901,8 +1029,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 344,
+                        "iata_code": "KEF",
                         "name": "Reykjavik - Reyka",
-                        "usage": 9.0013919999999992,
+                        "usage": 3.1701159999999997,
                         "link_speed": "1000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -921,8 +1051,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 457,
+                        "iata_code": "BOM",
                         "name": "Fake Mumbai - Mayanagri",
-                        "usage": 0.56877292000000002,
+                        "usage": 2.6860015599999998,
                         "link_speed": "10000",
                         "is_physical": 0,
                         "is_premium": 1,
@@ -930,17 +1062,21 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 372,
+                        "iata_code": "BOM",
                         "name": "Mumbai - Old Spice",
-                        "usage": 13.209991333333335,
+                        "usage": 9.1717891999999992,
                         "link_speed": "1000",
                         "is_physical": 1,
                         "is_premium": 1,
-                        "is_p2p": 1
+                        "is_p2p": 0
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 417,
+                        "iata_code": "DEL",
                         "name": "New Delhi - Chole Bhature",
-                        "usage": 60.187734666666671,
+                        "usage": 24.859568615384614,
                         "link_speed": "1000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -955,12 +1091,14 @@
                 "p2p": 0,
                 "tz": "Asia\/Jakarta",
                 "premium_only": 1,
-                "pops_enabled": 4,
+                "pops_enabled": 5,
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 464,
+                        "iata_code": "DPS",
                         "name": "Bali - Pulau Dewata",
-                        "usage": 3.8751807999999999,
+                        "usage": 18.757476,
                         "link_speed": "1000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -968,8 +1106,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 416,
+                        "iata_code": "CGK",
                         "name": "Jakarta - Ancol",
-                        "usage": 0.75233004000000003,
+                        "usage": 2.1829178000000002,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -977,8 +1117,10 @@
                     },
                     {
                         "status": 1,
-                        "name": "Jakarta - Old Town",
-                        "usage": 30.922191999999999,
+                        "datacenter_id": 484,
+                        "iata_code": "CGK",
+                        "name": "Jakarta - Indomie",
+                        "usage": 16.888946000000001,
                         "link_speed": "1000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -986,8 +1128,21 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 391,
+                        "iata_code": "CGK",
+                        "name": "Jakarta - Old Town",
+                        "usage": 15.6672168,
+                        "link_speed": "1000",
+                        "is_physical": 1,
+                        "is_premium": 1,
+                        "is_p2p": 0
+                    },
+                    {
+                        "status": 1,
+                        "datacenter_id": 454,
+                        "iata_code": "SUB",
                         "name": "Surabaya - Nasi Goreng",
-                        "usage": 6.4693367999999998,
+                        "usage": 1.6844439999999998,
                         "link_speed": "1000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1006,8 +1161,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 370,
+                        "iata_code": "DUB",
                         "name": "Dublin - Dullahan",
-                        "usage": 3.8463842400000003,
+                        "usage": 8.7350449599999997,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1015,8 +1172,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 400,
+                        "iata_code": "DUB",
                         "name": "Dublin - Grafton",
-                        "usage": 4.2026664,
+                        "usage": 2.83362464,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1035,8 +1194,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 218,
+                        "iata_code": "TLV",
                         "name": "Ashdod - Yam Park",
-                        "usage": 1.8646134000000001,
+                        "usage": 2.6971292,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1044,8 +1205,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 475,
+                        "iata_code": "TLV",
                         "name": "Tel Aviv - Jaffa",
-                        "usage": 0.56770544000000001,
+                        "usage": 1.5888911200000002,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1064,8 +1227,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 318,
+                        "iata_code": "MXP",
                         "name": "Milan - Duomo",
-                        "usage": 2.3979354399999999,
+                        "usage": 4.6066004400000002,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1073,8 +1238,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 110,
+                        "iata_code": "MXP",
                         "name": "Milan - Galleria",
-                        "usage": 0.88255335999999995,
+                        "usage": 1.7497051199999998,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1082,8 +1249,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 428,
+                        "iata_code": "PMO",
                         "name": "Palermo - Sicilicious",
-                        "usage": 1.0963086399999999,
+                        "usage": 1.2181591999999999,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1102,8 +1271,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 148,
+                        "iata_code": "HND",
                         "name": "Tokyo - Shinkansen",
-                        "usage": 7.1059046400000003,
+                        "usage": 9.3213949066666668,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1111,8 +1282,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 287,
+                        "iata_code": "HND",
                         "name": "Tokyo - Wabi-sabi",
-                        "usage": 6.4582775199999993,
+                        "usage": 5.9543945999999996,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1127,21 +1300,14 @@
                 "p2p": 1,
                 "tz": "Africa\/Nairobi",
                 "premium_only": 1,
-                "pops_enabled": 2,
+                "pops_enabled": 1,
                 "pops": [
                     {
                         "status": 1,
-                        "name": "Nairobi - Hakuna Matata",
-                        "usage": 5.9859599999999995,
-                        "link_speed": "1000",
-                        "is_physical": 1,
-                        "is_premium": 1,
-                        "is_p2p": 1
-                    },
-                    {
-                        "status": 1,
+                        "datacenter_id": 474,
+                        "iata_code": "NBO",
                         "name": "Nairobi - Matatu",
-                        "usage": 0.36362591999999999,
+                        "usage": 1.4993818000000001,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1156,12 +1322,14 @@
                 "p2p": 1,
                 "tz": "Europe\/Riga",
                 "premium_only": 1,
-                "pops_enabled": 2,
+                "pops_enabled": 1,
                 "pops": [
                     {
-                        "status": 1,
+                        "status": 2,
+                        "datacenter_id": 254,
+                        "iata_code": "RIX",
                         "name": "Riga - Daugava",
-                        "usage": 13.627419599999998,
+                        "usage": 4.4211019999999994,
                         "link_speed": "1000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1169,8 +1337,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 398,
+                        "iata_code": "RIX",
                         "name": "Riga - Saeima",
-                        "usage": 2.3061385599999999,
+                        "usage": 1.8195695199999999,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1189,8 +1359,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 378,
+                        "iata_code": "VNO",
                         "name": "Vilnius - Neris",
-                        "usage": 2.0910825200000001,
+                        "usage": 1.32723396,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1209,8 +1381,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 152,
+                        "iata_code": "LUX",
                         "name": "Luxembourg - Tax Shelter",
-                        "usage": 2.1614969200000003,
+                        "usage": 2.8013532800000003,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1229,8 +1403,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 270,
+                        "iata_code": "KUL",
                         "name": "Kuala Lumpur - Perdana",
-                        "usage": 2.1081979999999998,
+                        "usage": 2.2231740000000002,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1249,8 +1425,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 420,
+                        "iata_code": "QRO",
                         "name": "Queretaro - Aqueduct",
-                        "usage": 2.5509372799999999,
+                        "usage": 4.6922774399999998,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1269,8 +1447,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 210,
+                        "iata_code": "KIV",
                         "name": "Chisinau - Dendrarium",
-                        "usage": 27.150020400000002,
+                        "usage": 17.4455752,
                         "link_speed": "1000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1289,8 +1469,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 466,
+                        "iata_code": "AMS",
                         "name": "Amsterdam - Stolen Cheese",
-                        "usage": 6.8349173599999995,
+                        "usage": 11.676387119999999,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1298,8 +1480,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 120,
+                        "iata_code": "AMS",
                         "name": "Amsterdam - Stroopwafel",
-                        "usage": 4.3552343999999996,
+                        "usage": 8.0232051999999996,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 0,
@@ -1307,8 +1491,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 193,
+                        "iata_code": "AMS",
                         "name": "Amsterdam - Tulip",
-                        "usage": 5.4177528666666666,
+                        "usage": 9.4081029866666661,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 0,
@@ -1327,8 +1513,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 352,
+                        "iata_code": "AKL",
                         "name": "Auckland - Hauraki",
-                        "usage": 28.167392800000002,
+                        "usage": 9.9178119999999996,
                         "link_speed": "1000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1336,8 +1524,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 251,
+                        "iata_code": "AKL",
                         "name": "Auckland - Parnell",
-                        "usage": 8.008247840000001,
+                        "usage": 2.9307001600000002,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1356,8 +1546,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 435,
+                        "iata_code": "LOS",
                         "name": "Lagos - Lekki",
-                        "usage": 1.2919238399999999,
+                        "usage": 1.6588082399999999,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1376,8 +1568,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 477,
+                        "iata_code": "SKP",
                         "name": "Skopje - Ajvar",
-                        "usage": 0.42983704,
+                        "usage": 1.4045312399999998,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1385,8 +1579,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 339,
+                        "iata_code": "SKP",
                         "name": "Skopje - Vardar",
-                        "usage": 8.1721576000000002,
+                        "usage": 5.6117607999999999,
                         "link_speed": "1000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1405,8 +1601,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 169,
+                        "iata_code": "OSL",
                         "name": "Oslo - Fjord",
-                        "usage": 2.0853220685714287,
+                        "usage": 4.5540672457142852,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 0,
@@ -1414,8 +1612,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 433,
+                        "iata_code": "OSL",
                         "name": "Oslo - Rakfisk",
-                        "usage": 1.2377359999999999,
+                        "usage": 5.9097815200000001,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1434,8 +1634,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 358,
+                        "iata_code": "PTY",
                         "name": "Panama City - Papers",
-                        "usage": 13.6359048,
+                        "usage": 8.8374051999999992,
                         "link_speed": "1000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1454,8 +1656,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 447,
+                        "iata_code": "ASU",
                         "name": "Asuncion - Chipa",
-                        "usage": 1.9352815999999999,
+                        "usage": 0.37699759999999999,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1474,8 +1678,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 367,
+                        "iata_code": "LIM",
                         "name": "Lima - Amaru",
-                        "usage": 0.68919096000000002,
+                        "usage": 1.7868767999999999,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1494,8 +1700,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 365,
+                        "iata_code": "MNL",
                         "name": "Manila - Hotdog",
-                        "usage": 21.8926324,
+                        "usage": 36.662562799999996,
                         "link_speed": "1000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1514,8 +1722,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 85,
+                        "iata_code": "WAW",
                         "name": "Gdansk - Motlawa",
-                        "usage": 8.1807674400000003,
+                        "usage": 7.7869759999999992,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1523,8 +1733,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 237,
+                        "iata_code": "WAW",
                         "name": "Warsaw - Curie",
-                        "usage": 2.4545423466666669,
+                        "usage": 4.5488433333333331,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1532,8 +1744,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 309,
+                        "iata_code": "WAW",
                         "name": "Warsaw - Vistula",
-                        "usage": 4.7869074400000002,
+                        "usage": 10.161677040000001,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1552,8 +1766,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 249,
+                        "iata_code": "LIS",
                         "name": "Lisbon - Bairro",
-                        "usage": 2.9601851200000002,
+                        "usage": 7.6513396400000007,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1572,8 +1788,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 105,
+                        "iata_code": "OTP",
                         "name": "Bucharest - No Vampires",
-                        "usage": 2.7887807800000002,
+                        "usage": 6.2364760200000005,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 0,
@@ -1581,8 +1799,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 430,
+                        "iata_code": "OTP",
                         "name": "Bucharest - Noctropolis",
-                        "usage": 4.3031118399999997,
+                        "usage": 4.1839533600000003,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1597,25 +1817,18 @@
                 "p2p": 0,
                 "tz": "Europe\/Moscow",
                 "premium_only": 1,
-                "pops_enabled": 2,
+                "pops_enabled": 1,
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 265,
+                        "iata_code": "LED",
                         "name": "Fake St Petersburg - Hermitage",
-                        "usage": 1.37515784,
+                        "usage": 3.5892060799999999,
                         "link_speed": "10000",
                         "is_physical": 0,
                         "is_premium": 1,
                         "is_p2p": 1
-                    },
-                    {
-                        "status": 1,
-                        "name": "Moscow - Goodbye Lenin",
-                        "usage": 1.4606671200000001,
-                        "link_speed": "10000",
-                        "is_physical": 1,
-                        "is_premium": 1,
-                        "is_p2p": 0
                     }
                 ]
             },
@@ -1630,8 +1843,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 288,
+                        "iata_code": "BEG",
                         "name": "Belgrade - Rakia",
-                        "usage": 1.75658632,
+                        "usage": 1.77989036,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1650,8 +1865,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 170,
+                        "iata_code": "SIN",
                         "name": "Singapore - Laksa",
-                        "usage": 1.74229984,
+                        "usage": 4.5045986400000002,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1659,8 +1876,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 235,
+                        "iata_code": "SIN",
                         "name": "Singapore - Marina Bay",
-                        "usage": 3.3483028266666666,
+                        "usage": 3.87419264,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1668,8 +1887,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 241,
+                        "iata_code": "SIN",
                         "name": "Singapore - SMRT",
-                        "usage": 3.7696119200000004,
+                        "usage": 3.11677728,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1688,8 +1909,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 213,
+                        "iata_code": "BTS",
                         "name": "Bratislava - Devin Castle",
-                        "usage": 2.3434764399999999,
+                        "usage": 4.2455299600000007,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1708,8 +1931,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 441,
+                        "iata_code": "LJU",
                         "name": "Ljubljana - Melania",
-                        "usage": 0.53192455999999999,
+                        "usage": 1.6043820800000002,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1728,8 +1953,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 164,
+                        "iata_code": "JNB",
                         "name": "Johannesburg - District 69",
-                        "usage": 9.4150992000000002,
+                        "usage": 8.1064549333333336,
                         "link_speed": "1000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1737,8 +1964,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 232,
+                        "iata_code": "JNB",
                         "name": "Johannesburg - Lindfield",
-                        "usage": 2.3645952000000001,
+                        "usage": 2.2089180000000002,
                         "link_speed": "1000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1746,8 +1975,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 409,
+                        "iata_code": "JNB",
                         "name": "Johannesburg - Springbok",
-                        "usage": 2.06791744,
+                        "usage": 2.1951035599999997,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1762,12 +1993,14 @@
                 "p2p": 0,
                 "tz": "Asia\/Seoul",
                 "premium_only": 1,
-                "pops_enabled": 2,
+                "pops_enabled": 1,
                 "pops": [
                     {
-                        "status": 1,
+                        "status": 2,
+                        "datacenter_id": 362,
+                        "iata_code": "ICN",
                         "name": "Seoul - Hangang",
-                        "usage": 14.174845599999999,
+                        "usage": 60.570756800000005,
                         "link_speed": "1000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1775,8 +2008,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 399,
+                        "iata_code": "ICN",
                         "name": "Seoul - Namsan",
-                        "usage": 5.4337600000000004,
+                        "usage": 26.7742456,
                         "link_speed": "1000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1795,8 +2030,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 239,
+                        "iata_code": "BCN",
                         "name": "Barcelona - Batllo",
-                        "usage": 1.98260496,
+                        "usage": 5.1960632800000006,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1804,8 +2041,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 427,
+                        "iata_code": "MAD",
                         "name": "Madrid - Plaza Mayor",
-                        "usage": 7.9840933599999993,
+                        "usage": 7.9754549600000004,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1813,8 +2052,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 115,
+                        "iata_code": "MAD",
                         "name": "Madrid - Prado",
-                        "usage": 4.0913635199999998,
+                        "usage": 4.7352213599999997,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1833,8 +2074,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 234,
+                        "iata_code": "ARN",
                         "name": "Stockholm - Djurgarden",
-                        "usage": 2.5732953599999999,
+                        "usage": 6.8987053600000001,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1842,8 +2085,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 476,
+                        "iata_code": "ARN",
                         "name": "Stockholm - Fika",
-                        "usage": 5.9755378400000003,
+                        "usage": 11.4943644,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1851,8 +2096,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 159,
+                        "iata_code": "ARN",
                         "name": "Stockholm - Ikea",
-                        "usage": 3.59259884,
+                        "usage": 5.3675289199999998,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1860,8 +2107,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 30,
+                        "iata_code": "ARN",
                         "name": "Stockholm - Syndrome",
-                        "usage": 3.0902682800000001,
+                        "usage": 4.7991786400000001,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1880,8 +2129,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 112,
+                        "iata_code": "ZRH",
                         "name": "Zurich - Alphorn",
-                        "usage": 4.2351467679999999,
+                        "usage": 6.5409730080000008,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 0,
@@ -1889,8 +2140,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 264,
+                        "iata_code": "ZRH",
                         "name": "Zurich - Altstadt",
-                        "usage": 5.9203397866666663,
+                        "usage": 6.3458350399999999,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1898,8 +2151,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 317,
+                        "iata_code": "ZRH",
                         "name": "Zurich - Lindenhof",
-                        "usage": 4.4935696133333334,
+                        "usage": 7.0229283333333337,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 0,
@@ -1914,16 +2169,18 @@
                 "p2p": 1,
                 "tz": "Asia\/Taipei",
                 "premium_only": 1,
-                "pops_enabled": 0,
+                "pops_enabled": 1,
                 "pops": [
                     {
-                        "status": 2,
-                        "name": "Taipei - Tamsui",
-                        "usage": 26.138853600000001,
-                        "link_speed": "1000",
+                        "status": 1,
+                        "datacenter_id": 483,
+                        "iata_code": "TPE",
+                        "name": "Taipei - Tianlong",
+                        "usage": 1.8140799599999999,
+                        "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
-                        "is_p2p": 1
+                        "is_p2p": 0
                     }
                 ]
             },
@@ -1938,8 +2195,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 245,
+                        "iata_code": "BKK",
                         "name": "Bangkok - Happy Ending",
-                        "usage": 9.0210591999999998,
+                        "usage": 16.396720000000002,
                         "link_speed": "1000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1947,8 +2206,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 415,
+                        "iata_code": "BKK",
                         "name": "Bangkok - Lumphini",
-                        "usage": 4.0475251999999999,
+                        "usage": 4.8509384000000004,
                         "link_speed": "1000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1956,8 +2217,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 137,
+                        "iata_code": "BKK",
                         "name": "Bangkok - Wat Pho",
-                        "usage": 0.43617439999999996,
+                        "usage": 3.9966767999999999,
                         "link_speed": "1000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1976,8 +2239,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 405,
+                        "iata_code": "IST",
                         "name": "Istanbul - Lygos",
-                        "usage": 3.0993138399999998,
+                        "usage": 10.626733359999999,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -1996,8 +2261,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 383,
+                        "iata_code": "KBP",
                         "name": "Kyiv - Slava",
-                        "usage": 3.6817964000000001,
+                        "usage": 5.32866324,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -2016,12 +2283,14 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 304,
+                        "iata_code": "DXB",
                         "name": "Dubai - Khalifa",
-                        "usage": 14.103942799999999,
-                        "link_speed": "1000",
+                        "usage": 3.1589006799999999,
+                        "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
-                        "is_p2p": 1
+                        "is_p2p": 0
                     }
                 ]
             },
@@ -2036,8 +2305,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 369,
+                        "iata_code": "EDI",
                         "name": "Edinburgh - Keeper Willie",
-                        "usage": 31.401293200000001,
+                        "usage": 7.5018260000000003,
                         "link_speed": "1000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -2045,8 +2316,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 341,
+                        "iata_code": "LHR",
                         "name": "London - 1984",
-                        "usage": 3.3569326755555551,
+                        "usage": 6.1719256355555556,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 0,
@@ -2054,8 +2327,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 335,
+                        "iata_code": "LHR",
                         "name": "London - Biscuits",
-                        "usage": 8.4679271200000006,
+                        "usage": 10.44222688,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -2063,8 +2338,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 171,
+                        "iata_code": "LHR",
                         "name": "London - Crumpets",
-                        "usage": 4.6676415840000001,
+                        "usage": 6.0094957759999996,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 0,
@@ -2072,8 +2349,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 450,
+                        "iata_code": "MAN",
                         "name": "Manchester - City",
-                        "usage": 5.5384188000000005,
+                        "usage": 8.3854672000000008,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -2081,8 +2360,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 126,
+                        "iata_code": "MAN",
                         "name": "Manchester - United",
-                        "usage": 3.6899945066666668,
+                        "usage": 2.4135076533333333,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -2101,8 +2382,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 469,
+                        "iata_code": "MVD",
                         "name": "Montevideo - Gaucho",
-                        "usage": 3.3323520000000002,
+                        "usage": 2.3835114285714285,
                         "link_speed": "1000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -2121,8 +2404,10 @@
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 109,
+                        "iata_code": "ATL",
                         "name": "Atlanta - Magic City",
-                        "usage": 8.7284113600000008,
+                        "usage": 8.7942957599999989,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -2130,8 +2415,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 156,
+                        "iata_code": "ATL",
                         "name": "Atlanta - Peachtree",
-                        "usage": 4.5837474240000002,
+                        "usage": 9.8830625439999995,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 0,
@@ -2139,8 +2426,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 331,
+                        "iata_code": "ATL",
                         "name": "Atlanta - Piedmont",
-                        "usage": 4.4834015466666672,
+                        "usage": 11.547759653333333,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -2148,8 +2437,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 192,
+                        "iata_code": "DFW",
                         "name": "Dallas - BBQ",
-                        "usage": 3.6674283359999995,
+                        "usage": 7.6177295039999997,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 0,
@@ -2157,8 +2448,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 414,
+                        "iata_code": "DFW",
                         "name": "Dallas - Grassy Knoll",
-                        "usage": 3.5113968266666662,
+                        "usage": 9.6025882666666682,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -2166,8 +2459,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 86,
+                        "iata_code": "DFW",
                         "name": "Dallas - Ranch",
-                        "usage": 4.4910410000000001,
+                        "usage": 5.60603316,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -2175,8 +2470,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 145,
+                        "iata_code": "DEN",
                         "name": "Denver - Mile High",
-                        "usage": 8.5950767999999993,
+                        "usage": 10.800979920000001,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -2184,8 +2481,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 452,
+                        "iata_code": "DEN",
                         "name": "Denver - Nuggets",
-                        "usage": 8.3449548,
+                        "usage": 8.7089575999999997,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -2193,8 +2492,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 424,
+                        "iata_code": "IAH",
                         "name": "Houston - Space City",
-                        "usage": 5.0085323199999996,
+                        "usage": 7.2610318400000002,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -2202,8 +2503,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 444,
+                        "iata_code": "MCI",
                         "name": "Kansas City - Barbecue",
-                        "usage": 7.1211663199999995,
+                        "usage": 3.7693919200000003,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -2211,8 +2514,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 371,
+                        "iata_code": "MCI",
                         "name": "Kansas City - Glinda",
-                        "usage": 2.03363352,
+                        "usage": 3.9098172399999997,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -2227,12 +2532,25 @@
                 "p2p": 1,
                 "tz": "America\/New_York",
                 "premium_only": 0,
-                "pops_enabled": 26,
+                "pops_enabled": 27,
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 481,
+                        "iata_code": "IAD",
+                        "name": "Ashburn - Bles Park",
+                        "usage": 5.5895547800000003,
+                        "link_speed": "10000",
+                        "is_physical": 1,
+                        "is_premium": 1,
+                        "is_p2p": 1
+                    },
+                    {
+                        "status": 1,
+                        "datacenter_id": 459,
+                        "iata_code": "IAD",
                         "name": "Ashburn - Cloud City",
-                        "usage": 9.0982310399999999,
+                        "usage": 5.1840663400000002,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -2240,8 +2558,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 408,
+                        "iata_code": "BOS",
                         "name": "Boston - Harvard",
-                        "usage": 4.4607765866666673,
+                        "usage": 6.9038987999999994,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -2249,8 +2569,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 298,
+                        "iata_code": "BOS",
                         "name": "Boston - MIT",
-                        "usage": 3.8800563466666667,
+                        "usage": 7.1410155200000007,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -2258,8 +2580,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 281,
+                        "iata_code": "BUF",
                         "name": "Buffalo - Bill",
-                        "usage": 2.6006708000000001,
+                        "usage": 2.9963145600000001,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -2267,8 +2591,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 303,
+                        "iata_code": "CLT",
                         "name": "Charlotte - Moonshine Run",
-                        "usage": 1.32714508,
+                        "usage": 3.8833281999999998,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -2276,8 +2602,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 472,
+                        "iata_code": "ORD",
                         "name": "Chicago - Bulls",
-                        "usage": 2.6929057599999999,
+                        "usage": 7.6933557599999993,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -2285,8 +2613,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 63,
+                        "iata_code": "ORD",
                         "name": "Chicago - Cub",
-                        "usage": 6.8801786800000002,
+                        "usage": 10.167498680000001,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -2294,8 +2624,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 479,
+                        "iata_code": "ORD",
                         "name": "Chicago - Green Mill",
-                        "usage": 3.4015200800000001,
+                        "usage": 11.989858720000001,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -2303,8 +2635,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 323,
+                        "iata_code": "ORD",
                         "name": "Chicago - Wrigley",
-                        "usage": 8.6832314400000001,
+                        "usage": 10.59738392,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -2312,8 +2646,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 146,
+                        "iata_code": "CLE",
                         "name": "Cleveland - King James",
-                        "usage": 1.6429639199999999,
+                        "usage": 1.9094774799999998,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -2321,8 +2657,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 368,
+                        "iata_code": "DTW",
                         "name": "Detroit - Coney Dog",
-                        "usage": 2.1258939200000002,
+                        "usage": 5.7766902399999998,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -2330,8 +2668,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 326,
+                        "iata_code": "MIA",
                         "name": "Miami - Florida Man",
-                        "usage": 3.1411296399999995,
+                        "usage": 9.9164320799999999,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -2339,8 +2679,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 206,
+                        "iata_code": "MIA",
                         "name": "Miami - Snow",
-                        "usage": 3.2999096399999996,
+                        "usage": 4.0401529199999997,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 0,
@@ -2348,8 +2690,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 140,
+                        "iata_code": "MIA",
                         "name": "Miami - Vice",
-                        "usage": 1.9580193199999998,
+                        "usage": 4.8250913999999998,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 0,
@@ -2357,8 +2701,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 181,
+                        "iata_code": "EWR",
                         "name": "New Jersey - Situation",
-                        "usage": 2.00068644,
+                        "usage": 6.38722352,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -2366,8 +2712,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 480,
+                        "iata_code": "JFK",
                         "name": "New York - Big Apple",
-                        "usage": 6.7773075200000008,
+                        "usage": 15.534994799999998,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -2375,8 +2723,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 106,
+                        "iata_code": "JFK",
                         "name": "New York - Empire",
-                        "usage": 6.5098396200000002,
+                        "usage": 11.2124299,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 0,
@@ -2384,8 +2734,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 384,
+                        "iata_code": "JFK",
                         "name": "New York - Inside Job",
-                        "usage": 4.3705466800000004,
+                        "usage": 8.2551463599999995,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 0,
@@ -2393,26 +2745,21 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 330,
+                        "iata_code": "JFK",
                         "name": "New York - Insomnia",
-                        "usage": 4.3923974399999999,
+                        "usage": 14.416416120000001,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
                         "is_p2p": 1
                     },
                     {
-                        "status": 2,
-                        "name": "Orlando - House of Mouse",
-                        "usage": 0,
-                        "link_speed": "1000",
-                        "is_physical": 1,
-                        "is_premium": 1,
-                        "is_p2p": 1
-                    },
-                    {
                         "status": 1,
+                        "datacenter_id": 348,
+                        "iata_code": "PHL",
                         "name": "Philadelphia - Fresh Prince",
-                        "usage": 5.4555568000000001,
+                        "usage": 14.901049599999999,
                         "link_speed": "1000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -2420,8 +2767,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 413,
+                        "iata_code": "PHL",
                         "name": "Philadelphia - Sunny",
-                        "usage": 1.6503779999999999,
+                        "usage": 14.8113844,
                         "link_speed": "1000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -2429,8 +2778,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 460,
+                        "iata_code": "RDU",
                         "name": "Raleigh - Belt Buckle",
-                        "usage": 1.1789758399999999,
+                        "usage": 2.4779941600000002,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -2438,8 +2789,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 388,
+                        "iata_code": "SBN",
                         "name": "South Bend - Hawkins",
-                        "usage": 0.45771268000000004,
+                        "usage": 0.60650332000000007,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -2447,17 +2800,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 468,
+                        "iata_code": "TPA",
                         "name": "Tampa - Big Guava",
-                        "usage": 10.544112,
-                        "link_speed": "1000",
-                        "is_physical": 1,
-                        "is_premium": 1,
-                        "is_p2p": 1
-                    },
-                    {
-                        "status": 1,
-                        "name": "Tampa - Cuban Sandwich",
-                        "usage": 72.439830400000005,
+                        "usage": 19.775694399999999,
                         "link_speed": "1000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -2465,8 +2811,21 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 349,
+                        "iata_code": "TPA",
+                        "name": "Tampa - Cuban Sandwich",
+                        "usage": 13.420792,
+                        "link_speed": "1000",
+                        "is_physical": 1,
+                        "is_premium": 1,
+                        "is_p2p": 0
+                    },
+                    {
+                        "status": 1,
+                        "datacenter_id": 324,
+                        "iata_code": "WAS",
                         "name": "Washington DC - Trade War",
-                        "usage": 5.2242163466666662,
+                        "usage": 6.0307253599999999,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -2481,12 +2840,14 @@
                 "p2p": 1,
                 "tz": "America\/Los_Angeles",
                 "premium_only": 0,
-                "pops_enabled": 14,
+                "pops_enabled": 13,
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 302,
+                        "iata_code": "PDX",
                         "name": "Bend - Oregon Trail",
-                        "usage": 4.6394522799999995,
+                        "usage": 5.8434135200000004,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -2494,26 +2855,21 @@
                     },
                     {
                         "status": 1,
-                        "name": "Honolulu - Coconut Wireless",
-                        "usage": 16.489389600000003,
-                        "link_speed": "1000",
-                        "is_physical": 1,
-                        "is_premium": 1,
-                        "is_p2p": 0
-                    },
-                    {
-                        "status": 1,
+                        "datacenter_id": 183,
+                        "iata_code": "LAS",
                         "name": "Las Vegas - Casino",
-                        "usage": 7.6394966666666662,
+                        "usage": 3.8248644000000001,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
-                        "is_p2p": 1
+                        "is_p2p": 0
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 321,
+                        "iata_code": "LAX",
                         "name": "Los Angeles - Cube",
-                        "usage": 6.6803604000000005,
+                        "usage": 13.767887400000001,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -2521,8 +2877,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 107,
+                        "iata_code": "LAX",
                         "name": "Los Angeles - Dogg",
-                        "usage": 6.1894063199999998,
+                        "usage": 7.4022475600000002,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 0,
@@ -2530,8 +2888,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 310,
+                        "iata_code": "LAX",
                         "name": "Los Angeles - Lamar",
-                        "usage": 2.4237040533333332,
+                        "usage": 4.6704174799999993,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -2539,8 +2899,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 325,
+                        "iata_code": "PHX",
                         "name": "Phoenix - Copper Cactus",
-                        "usage": 2.0869342799999999,
+                        "usage": 3.5555149199999998,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -2548,8 +2910,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 442,
+                        "iata_code": "SLC",
                         "name": "Salt Lake City - Missionary",
-                        "usage": 1.4462266399999999,
+                        "usage": 3.28137408,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -2557,8 +2921,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 329,
+                        "iata_code": "SFO",
                         "name": "San Francisco - Sanitation",
-                        "usage": 9.16304768,
+                        "usage": 16.833056320000001,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -2566,8 +2932,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 337,
+                        "iata_code": "SJC",
                         "name": "San Jose - Santana",
-                        "usage": 3.2885723466666668,
+                        "usage": 4.4233740799999994,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -2575,8 +2943,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 333,
+                        "iata_code": "SJC",
                         "name": "Santa Clara - Vaporware",
-                        "usage": 8.8040244000000012,
+                        "usage": 17.969571600000002,
                         "link_speed": "1000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -2584,8 +2954,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 290,
+                        "iata_code": "SEA",
                         "name": "Seattle - Cobain",
-                        "usage": 4.5989922400000003,
+                        "usage": 6.0844893866666663,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 0,
@@ -2593,8 +2965,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 221,
+                        "iata_code": "SEA",
                         "name": "Seattle - Cornell",
-                        "usage": 1.11137496,
+                        "usage": 2.50272564,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -2602,8 +2976,10 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 182,
+                        "iata_code": "SEA",
                         "name": "Seattle - Hendrix",
-                        "usage": 4.6813568800000001,
+                        "usage": 8.7535772000000005,
                         "link_speed": "10000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -2618,12 +2994,25 @@
                 "p2p": 1,
                 "tz": "Asia\/Ho_Chi_Minh",
                 "premium_only": 1,
-                "pops_enabled": 2,
+                "pops_enabled": 3,
                 "pops": [
                     {
                         "status": 1,
+                        "datacenter_id": 485,
+                        "iata_code": "HAN",
+                        "name": "Hanoi - Long Bien",
+                        "usage": 6.7173696000000005,
+                        "link_speed": "1000",
+                        "is_physical": 1,
+                        "is_premium": 1,
+                        "is_p2p": 0
+                    },
+                    {
+                        "status": 1,
+                        "datacenter_id": 122,
+                        "iata_code": "HAN",
                         "name": "Hanoi - Red River",
-                        "usage": 3.162652,
+                        "usage": 12.9378344,
                         "link_speed": "1000",
                         "is_physical": 1,
                         "is_premium": 1,
@@ -2631,12 +3020,14 @@
                     },
                     {
                         "status": 1,
+                        "datacenter_id": 458,
+                        "iata_code": "HAN",
                         "name": "Hanoi - Train Street",
-                        "usage": 3.5419687999999998,
+                        "usage": 9.5971375999999999,
                         "link_speed": "1000",
                         "is_physical": 1,
                         "is_premium": 1,
-                        "is_p2p": 1
+                        "is_p2p": 0
                     }
                 ]
             }

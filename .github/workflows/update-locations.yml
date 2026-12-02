@@ -1,0 +1,109 @@
+name: Update server list
+
+on:
+  schedule:
+    # 03:17 UTC daily - off the hour so it does not queue behind every other cron on GitHub.
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Fetch and compare the server list
+        # Fetches into a temp file and only replaces locations.json when the server list itself
+        # changed. data["totals"] moves on its own, so comparing whole files would commit daily
+        # noise; the comparison is on data["locations"] alone.
+        run: |
+          python - <<'PY'
+          import json, sys, urllib.request
+
+          URL = "https://api.windscribe.com/WebsiteStatus"
+          MAX = 10 * 1024 * 1024
+
+          def load(text):
+              data = json.loads(text)
+              locs = data.get("data", {}).get("locations")
+              if not isinstance(locs, dict) or not locs:
+                  raise ValueError("no data.locations")
+              if not any(isinstance(v, dict) and v.get("pops") for v in locs.values()):
+                  raise ValueError("no pops in the server list")
+              return locs
+
+          try:
+              req = urllib.request.Request(URL, headers={
+                  "User-Agent": "TunnelScout-updater",
+                  "Accept": "application/json",
+                  "Authorization": "Bearer 1234"})
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  raw = resp.read(MAX + 1)
+          except Exception as e:
+              # A blocked or flaky API is not a build failure; the committed list stays as it is.
+              print(f"::warning::could not fetch the server list: {e}")
+              sys.exit(0)
+
+          if len(raw) > MAX:
+              print("::warning::response too large to be a server list; keeping the old one")
+              sys.exit(0)
+
+          text = raw.decode("utf-8", "replace")
+          try:
+              new = load(text)
+          except Exception as e:
+              print(f"::warning::response was not a server list ({e}); keeping the old one")
+              sys.exit(0)
+
+          old = {}
+          try:
+              with open("locations.json", encoding="utf-8") as f:
+                  old = load(f.read())
+          except Exception:
+              pass
+
+          # Compare what actually describes a server, and nothing that moves on its own.
+          #   data["totals"]     - live connection counters, change every minute
+          #   pops[].usage       - live load percentage, ditto
+          # Committing on either would put a diff in the repo every single day with no new servers.
+          def norm(locs):
+              def pop(p):
+                  return (p.get("name", ""), p.get("is_premium", 0), p.get("status", 0),
+                          p.get("datacenter_id"), p.get("iata_code"), p.get("link_speed"),
+                          p.get("is_physical"), p.get("is_p2p"))
+
+              return sorted(
+                  (cid, entry.get("name", ""), entry.get("premium_only", 0),
+                   entry.get("country_code", ""), entry.get("continent", ""),
+                   tuple(sorted(pop(p) for p in entry.get("pops", []))))
+                  for cid, entry in locs.items())
+
+          if norm(new) == norm(old):
+              print("server list unchanged")
+              sys.exit(0)
+
+          with open("locations.json", "w", encoding="utf-8") as f:
+              f.write(text)
+          count = sum(len(e.get("pops", [])) for e in new.values())
+          print(f"server list changed: {count} servers in {len(new)} countries")
+          PY
+
+      - name: Commit if the list changed
+        run: |
+          if git diff --quiet -- locations.json; then
+            echo "nothing to commit"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add locations.json
+          git commit -m "Refresh the server list from windscribe.com"
+          git push

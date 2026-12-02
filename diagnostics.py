@@ -1,0 +1,393 @@
+"""Protocol probing, failure diagnosis, route ranking, and support reporting for TunnelScout."""
+import collections
+import json
+import os
+import platform
+import re
+import subprocess
+import sys
+
+# Ordered by real-world survival in filtered networks (TLS/443/8443/8080/587 and common UDP ports
+# first; uncommon TCP ports such as 21/22/143/3306 last).
+PROBE_ORDER = [
+    ("wstunnel", 443),
+    ("stealth", 443),
+    ("stealth", 8443),
+    ("tcp", 443),
+    ("tcp", 8080),
+    ("tcp", 587),
+    ("ikev2", 500),
+    ("wireguard", 443),
+    ("wireguard", 80),
+    ("wireguard", 53),
+    ("wireguard", 1194),
+    ("wireguard", 123),
+    ("wireguard", 65142),
+    ("udp", 443),
+    ("udp", 80),
+    ("udp", 53),
+    ("udp", 1194),
+    ("udp", 54783),
+    ("udp", 123),
+    ("stealth", 80),
+    ("stealth", 587),
+    ("stealth", 8080),
+    ("stealth", 22),
+    ("tcp", 80),
+    ("tcp", 1194),
+    ("tcp", 54783),
+    ("stealth", 21),
+    ("stealth", 123),
+    ("stealth", 143),
+    ("stealth", 3306),
+    ("stealth", 54783),
+    ("tcp", 21),
+    ("tcp", 22),
+    ("tcp", 123),
+    ("tcp", 143),
+    ("tcp", 3306),
+]
+
+_PROBE_RANK = {combo: i for i, combo in enumerate(PROBE_ORDER)}
+
+DEFAULT_CLIENT_LOG = os.path.expandvars(r"%LOCALAPPDATA%\Windscribe\Windscribe2\client.log") \
+    if platform.system() == "Windows" else ""
+
+# client.log is one JSON object per line. `wsnet` is the client's own API/HTTP/DNS layer: it emits
+# "Timeout while contacting DNS" and "Connection timed out" on ordinary background chatter, with no
+# route being tested. Only these modules speak for the tunnel itself.
+TUNNEL_MODULES = frozenset({"openvpn", "wireguard", "ikev2", "wstunnel", "stunnel", "connection"})
+
+FAILURE_SIGNALS = (
+    (re.compile(r"verifyOpenVpnPeer:\s*could not find owner PID", re.I), "engine_error"),
+    (re.compile(r"wstunnel process error", re.I), "engine_error"),
+    (re.compile(r"Location does not exist|is disabled", re.I), "server_unavailable"),
+    (re.compile(r"auth[_ ]failed|authentication failed", re.I), "auth_failed"),
+    (re.compile(r"Could not contact DNS servers|Timeout while contacting DNS", re.I), "dns_timeout"),
+    (re.compile(r"network interference detected", re.I), "network_interference"),
+    (re.compile(r"Handshake did not complete", re.I), "handshake_blocked"),
+    (re.compile(r"TLS Error: unknown opcode received|Error on handshake: remote error: tls:", re.I),
+     "handshake_blocked"),
+    (re.compile(r"Connection reset, restarting", re.I), "tunnel_reset"),
+    (re.compile(r"Connection timed out", re.I), "connect_timeout"),
+)
+
+_CLIENT_MOD = re.compile(r'"mod"\s*:\s*"([^"]+)"')
+
+
+def _client_log_message(line):
+    """The message a client.log line carries, or None when the line cannot speak for the tunnel.
+
+    Windscribe writes JSON objects; anything that is not JSON (older logs, and the plain strings the
+    tests feed in) is treated as a tunnel message and matched raw. A JSON line is only trusted when
+    its `mod` is a tunnel module: without that filter, wsnet's background DNS/HTTP timeouts labelled
+    every failed route, and on a real log 15 of 22 windows with no route test in them got a reason.
+    """
+    stripped = line.strip()
+    if stripped.startswith("{"):
+        try:
+            obj = json.loads(stripped)
+        except ValueError:
+            obj = None
+        if isinstance(obj, dict):
+            mod = obj.get("mod") or ""
+            if mod and mod not in TUNNEL_MODULES:
+                return None
+            # No `mod` at all: an older/other format. Trust it rather than dropping evidence.
+            for key in ("msg", "message", "text"):
+                msg = obj.get(key)
+                if isinstance(msg, str):
+                    return msg
+            return ""
+        mod = _CLIENT_MOD.search(line)
+        if mod and mod.group(1) not in TUNNEL_MODULES:
+            return None
+    return line
+
+_LOG_LINE = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\s+\[(\w+)\]\s+(.*)")
+_LOG_HEADER = re.compile(r"\[(\d+)/\d+\]\s+(.*?)\s+via\s+(\S+)")
+_LOG_PING = re.compile(r"Ping avg (\d+) ms")
+
+
+def order_protocol_combos(combos):
+    """Sorts (proto, port) pairs so high-yield anti-censorship routes come first."""
+    seen = []
+    seen_set = set()
+    for proto, port in combos:
+        item = (str(proto), int(port))
+        if item not in seen_set:
+            seen_set.add(item)
+            seen.append(item)
+    return sorted(seen, key=lambda c: (_PROBE_RANK.get(c, len(PROBE_ORDER)), c[0], c[1]))
+
+
+def discover_client_combos(cli_cmd, protocols, run_fn=None, use_fallback=True):
+    """Queries `windscribe-cli ports <proto>` when available, with optional fallback ports."""
+    found = []
+    argv_base = [cli_cmd] if isinstance(cli_cmd, str) else list(cli_cmd)
+    if run_fn is None:
+        kwargs = {"creationflags": subprocess.CREATE_NO_WINDOW} if platform.system() == "Windows" else {}
+
+        def _run(args):
+            proc = subprocess.run(argv_base + args, capture_output=True, text=True,
+                                  encoding="utf-8", errors="replace", timeout=10, **kwargs)
+            return proc.returncode, proc.stdout
+        run_fn = _run
+
+    proto_map = protocols if isinstance(protocols, dict) else {p: () for p in protocols}
+    for proto, fallback_ports in proto_map.items():
+        ports = []
+        try:
+            res = run_fn(["ports", proto])
+            if isinstance(res, tuple):
+                code, out = res
+            else:
+                code, out = 0, str(res or "")
+            if code == 0 and out:
+                ports = [int(x) for x in re.split(r"[,\s]+", out.strip()) if x.isdigit()]
+        except Exception:
+            ports = []
+        chosen = ports if (ports or not use_fallback) else fallback_ports
+        for port in chosen:
+            found.append((proto, int(port)))
+    return order_protocol_combos(found)
+
+
+def narrow_plan_from_probe(working_combos, priority_order, all_protocols, preserve_protos=None):
+    """Computes updated protocol priority, enabled flags, and port selections from probe winners.
+
+    `preserve_protos` are protocols a single failed server must not veto - a protocol with one
+    port cannot survive being disabled, and ikev2:500 working on Las Vegas fifteen minutes ago is
+    real evidence that one bad probe server is not. They stay enabled with their ports intact and
+    are only demoted below the protocols that won.
+    """
+    preserve_protos = set(preserve_protos or ())
+    by_proto = collections.defaultdict(set)
+    first_seen_order = []
+    for proto, port in working_combos:
+        if proto not in all_protocols:
+            continue
+        if proto not in by_proto:
+            first_seen_order.append(proto)
+        by_proto[proto].add(int(port))
+
+    if not by_proto and not preserve_protos:
+        return None
+
+    kept = [p for p in priority_order if p in preserve_protos and p not in by_proto]
+    new_order = list(first_seen_order) + kept + [
+        p for p in priority_order if p not in by_proto and p not in kept]
+
+    enabled_protos = {p: (p in by_proto or p in preserve_protos) for p in all_protocols}
+    enabled_ports = {}
+    for proto, ports in all_protocols.items():
+        if proto in preserve_protos:
+            enabled_ports[proto] = {int(port): True for port in ports}   # nothing proven, keep them
+        else:
+            enabled_ports[proto] = {int(port): (int(port) in by_proto.get(proto, set()))
+                                    for port in ports}
+    return new_order, enabled_protos, enabled_ports
+
+
+def pick_probe_locations(scope_locs, all_locs, max_candidates=3):
+    """Picks diverse candidate servers for Smart Probe, preferring free nodes over paid-only ones."""
+    pool = list(scope_locs or all_locs or [])
+    if not pool:
+        return []
+    free_pool = [l for l in pool if l.get("is_free")]
+    paid_pool = [l for l in pool if not l.get("is_free")]
+
+    picked = []
+    seen_countries = set()
+    for tier in (free_pool, paid_pool):
+        # Pass 1 within each tier: distinct countries first.
+        for loc in tier:
+            country = loc.get("country", "")
+            if country not in seen_countries:
+                seen_countries.add(country)
+                picked.append(loc)
+                if len(picked) >= max_candidates:
+                    return picked
+        # Pass 2 within the tier: remaining nodes before spilling to paid nodes.
+        for loc in tier:
+            if loc not in picked:
+                picked.append(loc)
+                if len(picked) >= max_candidates:
+                    return picked
+    return picked
+
+
+def client_log_offset(path=None):
+    """Current (mtime_ns, size) stamp of Windscribe's client.log, or (0, 0) if unavailable."""
+    target = DEFAULT_CLIENT_LOG if path is None else path
+    if not target:
+        return (0, 0)
+    try:
+        st = os.stat(target)
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return (0, 0)
+
+
+def read_client_log_since(offset, path=None, max_bytes=262144):
+    """Reads bytes appended to client.log since `offset` (int or (mtime_ns, size) stamp)."""
+    target = DEFAULT_CLIENT_LOG if path is None else path
+    if not target:
+        return ""
+    try:
+        st = os.stat(target)
+        size = st.st_size
+    except OSError:
+        return ""
+    prev_size = offset[1] if isinstance(offset, tuple) else int(offset or 0)
+    prev_mtime = offset[0] if isinstance(offset, tuple) else None
+    if size == prev_size and (prev_mtime is None or st.st_mtime_ns == prev_mtime):
+        return ""
+    rotated = size < prev_size or (prev_mtime is not None and size == prev_size and st.st_mtime_ns != prev_mtime)
+    start = 0 if rotated else prev_size
+    if size - start > max_bytes:
+        start = size - max_bytes
+    try:
+        with open(target, "rb") as f:
+            f.seek(start)
+            return f.read().decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def classify_failure(client_log_text="", status="", err_msg=""):
+    """Returns the most recent diagnostic reason key for a failed test, or '' when generic.
+
+    Bottom-up: the last thing the tunnel said is the thing that killed this attempt. A specific
+    tunnel error always wins over the status fallback, so DROPPED only becomes `tunnel_dropped`
+    when the log had nothing more useful to say.
+    """
+    if err_msg and "instead of" in err_msg.lower():
+        return "wrong_server"
+    if client_log_text:
+        for line in reversed(client_log_text.splitlines()):
+            msg = _client_log_message(line)
+            if msg is None:
+                continue
+            for pattern, reason in FAILURE_SIGNALS:
+                if pattern.search(msg):
+                    return reason
+    if status == "DROPPED":
+        return "tunnel_dropped"
+    if status == "CLI_STUCK":
+        return "engine_error"
+    if status == "INVALID_LOC":
+        return "server_unavailable"
+    return ""
+
+
+def route_health(loss):
+    """0 for a route you would actually use, 1 for degraded, 2 for one that barely carries traffic."""
+    loss = loss or 0
+    return 0 if loss <= 15 else (1 if loss <= 35 else 2)
+
+
+def route_score(ping, loss):
+    """One comparable number: latency plus ten milliseconds for every percent of loss.
+
+    Neither raw ping nor raw loss orders routes correctly on its own. Sorting by loss puts a
+    1000 ms route with 5% ahead of a 10 ms route with 10%; sorting by ping puts a drop-prone
+    route first. Ten ms per percent makes a little loss cheap and a lot of loss decisive.
+    """
+    return (ping or 0) + (loss or 0) * 10
+
+
+def rank_best_routes(results, per_country=False):
+    """Returns successful routes best-first: healthy tier, then score, then loss/ping as tie-breaks.
+
+    The tier is what keeps a barely-working route out of the top spot no matter how fast it
+    answers: 80 ms with 75% loss lands in tier 2, below every route under 35% loss.
+    """
+    rows = [r for r in results if r.get("status") == "SUCCESS" and r.get("ping") is not None]
+    rows.sort(key=lambda r: (route_health(r.get("loss")),
+                             route_score(r["ping"], r.get("loss")),
+                             r.get("loss") or 0, r["ping"], r.get("duration") or 0))
+    if not per_country:
+        return rows
+    out = []
+    seen_countries = set()
+    for r in rows:
+        country = r.get("country", "")
+        if country not in seen_countries:
+            seen_countries.add(country)
+            out.append(r)
+    return out
+
+
+def summarise_log_text(log_text):
+    """Parses TunnelScout log text and returns per-route yield counts sorted by working routes."""
+    blocks = []
+    cur = None
+    for line in log_text.splitlines():
+        m = _LOG_LINE.match(line)
+        if not m:
+            continue
+        kind, msg = m.group(1), m.group(2)
+        h = _LOG_HEADER.search(msg)
+        if h:
+            if cur:
+                blocks.append(cur)
+            cur = {"route": h.group(3), "connected": False, "ping": None, "dropped": False}
+            continue
+        if not cur:
+            continue
+        if "Connected in" in msg or (kind == "SUCCESS" and "Connected to" in msg):
+            cur["connected"] = True
+        p = _LOG_PING.search(msg)
+        if p:
+            cur["ping"] = int(p.group(1))
+        if "Tunnel carried no traffic" in msg or "tunnel dropped" in msg:
+            cur["dropped"] = True
+    if cur:
+        blocks.append(cur)
+
+    agg = collections.defaultdict(lambda: {"tried": 0, "connected": 0, "ok": 0})
+    for b in blocks:
+        ok = bool(b["connected"] and b["ping"] is not None and not b["dropped"])
+        entry = agg[b["route"]]
+        entry["tried"] += 1
+        entry["connected"] += 1 if b["connected"] else 0
+        entry["ok"] += 1 if ok else 0
+    return dict(sorted(agg.items(), key=lambda kv: (-kv[1]["ok"], -kv[1]["tried"], kv[0])))
+
+
+def build_support_report(app_name, app_version, log_path, tail_lines=150):
+    """Builds a self-contained diagnostic bundle from the app log and environment."""
+    lines = [
+        f"{app_name} {app_version} Support Report",
+        f"OS: {platform.platform()}",
+        f"Python: {sys.version.split()[0]}",
+        f"Log file: {log_path}",
+        "",
+    ]
+    log_text = ""
+    if log_path and os.path.exists(log_path):
+        try:
+            with open(log_path, encoding="utf-8", errors="replace") as f:
+                log_text = f.read()
+        except OSError as e:
+            lines.append(f"Could not read log file: {e}")
+
+    agg = summarise_log_text(log_text)
+    if agg:
+        lines.append("=== Route Yield Summary ===")
+        lines.append(f"{'route':18} {'tried':>6} {'conn':>6} {'ok':>5} {'yield':>7}")
+        lines.append("-" * 46)
+        for route, stats in agg.items():
+            pct = (stats["ok"] / stats["tried"] * 100) if stats["tried"] else 0.0
+            lines.append(f"{route:18} {stats['tried']:6} {stats['connected']:6} {stats['ok']:5} {pct:6.1f}%")
+        lines.append("")
+    else:
+        lines.append("=== Route Yield Summary ===")
+        lines.append("No finished test blocks found in log.")
+        lines.append("")
+
+    tail = log_text.splitlines()[-tail_lines:] if log_text else []
+    lines.append(f"=== Recent Log ({len(tail)} lines) ===")
+    lines.extend(tail)
+    return "\n".join(lines) + "\n"
