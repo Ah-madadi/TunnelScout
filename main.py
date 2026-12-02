@@ -3076,14 +3076,11 @@ class App(ctk.CTk):
         self.views["Best routes"] = bf
 
         sf = frame(body, fg_color=CARD)
-        # Must match the column make_tree puts the tree in: in RTL that is 1, and weighting 0
-        # would give the scrollbar column half the width instead (it lands mid-window).
-        sf.grid_columnconfigure(gcol(0, 2), weight=1)
-        sf.grid_rowconfigure(0, weight=1)
         self.starred_tree = self.make_tree(sf, self.STARRED_COLUMNS)
         for key, *_ in self.STARRED_COLUMNS:
             self.starred_tree.heading(self.tree_key(key), command=lambda k=key: self.on_starred_sort(k))
-        self.starred_tree.grid(row=0, column=0, sticky="nsew")
+        # No re-grid here: make_tree already placed this at gcol(0, 2). Gridding column 0
+        # again put the table on top of the scrollbar in Persian and left its own column empty.
         # Same widget the Results tab uses for "nothing here": placed over the table, not above it,
         # so an empty view costs no height and the table always fills the tab.
         self.lbl_starred_empty = ctk.CTkLabel(sf, text="", font=sans(13), text_color=MUTED, fg_color=CARD,
