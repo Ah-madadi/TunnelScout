@@ -1209,7 +1209,7 @@ class WindscribeWorker:
 
             probe_candidates = opts.get("probe_candidates") or []
             if probe_candidates:
-                combos = opts.get("probe_combos") or [(p, int(port)) for _l, p, port in tasks]
+                combos = [(p, int(port)) for _l, p, port in tasks]
                 batches = [[(cand, proto, port) for proto, port in combos] for cand in probe_candidates]
             else:
                 batches = [tasks]
@@ -4511,10 +4511,15 @@ class App(ctk.CTk):
                 if pair not in seen_winners:
                     seen_winners.add(pair)
                     winners.append(pair)
+        if stopped:
+            # Stop is not a verdict about the network. Narrowing from a half-finished probe would
+            # disable the protocols it never got to test, and silently rewrite the user's settings
+            # on a run they just cancelled. The rows already recorded stay in Results/DB.
+            self.toast(t("probe_stopped"), "info", ms=5000)
+            return
         narrowed = diag.narrow_plan_from_probe(winners, self.priority_order, DEFAULT_PROTOCOLS)
         if not narrowed:
-            if not stopped:
-                self.toast(t("probe_none"), "warn", ms=5000)
+            self.toast(t("probe_none"), "warn", ms=5000)
             return
         new_order, enabled_protos, enabled_ports = narrowed
         self.priority_order = new_order

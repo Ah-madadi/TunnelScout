@@ -1,4 +1,5 @@
 """Tests for TunnelScout v1.1: db extraction, failure reasons, Smart Probe, Best per country, Support report."""
+import json
 import os
 import sqlite3
 import sys
@@ -309,6 +310,113 @@ def test_classify_failure_reads_bottom_up_and_unescapes_json():
         '{"message": "wireguard: Handshake did not complete\\n"}\n'
     )
     assert diag.classify_failure(snippet, "FAILURE") == "handshake_blocked"
+
+
+def _line(mod, msg):
+    return json.dumps({"tm": "2026-12-02 19:38:53.370", "lvl": "info", "mod": mod, "msg": msg})
+
+
+def test_wsnet_background_timeouts_are_not_a_route_verdict():
+    # Real Windscribe chatter: the client's own API/DNS layer times out with no route under test.
+    # Before the module filter, 15 of 22 windows of a real log with no test in them got a reason.
+    noise = "\n".join([
+        _line("wsnet", "API request Session failed with error = cares: Timeout while contacting DNS servers"),
+        _line("wsnet", "Connection timed out after 5000 milliseconds\\n"),
+        _line("wsnet", "Tunnel test +13018 ms probe ipv6: failed: cares: Timeout while contacting DNS servers"),
+        _line("basic", "Servers locations changed"),
+    ])
+    assert diag.classify_failure(noise, "FAILURE") == ""
+    assert diag.classify_failure(noise, "") == ""
+
+
+def test_real_tunnel_failures_are_classified():
+    assert diag.classify_failure(_line("openvpn", ">LOG:1,N,Connection reset, restarting [-1]"), "FAILURE") \
+        == "tunnel_reset"
+    assert diag.classify_failure(
+        _line("openvpn", ">LOG:1,N,TLS Error: unknown opcode received from [AF_INET]1.2.3.4:443 op=29"),
+        "FAILURE") == "handshake_blocked"
+    assert diag.classify_failure(_line("wstunnel", "wstunnel process error: exit code 3"), "FAILURE") \
+        == "engine_error"
+
+
+def test_a_tunnel_error_beats_the_dropped_fallback():
+    # DROPPED with a concrete tunnel error in the log must report the error, not the generic drop.
+    log = _line("wireguard", "Connection reset, restarting")
+    assert diag.classify_failure(log, "DROPPED") == "tunnel_reset"
+
+
+def test_dropped_without_a_specific_signal_gets_its_own_reason():
+    assert diag.classify_failure("", "DROPPED") == "tunnel_dropped"
+    assert diag.classify_failure(_line("wsnet", "Connection timed out after 5000 milliseconds"), "DROPPED") \
+        == "tunnel_dropped"
+    assert set(i18n.STRINGS["reason_tunnel_dropped"]) == {"en", "fa", "ru"}
+
+
+def test_new_reason_keys_are_translated_in_all_three_languages():
+    for key in ("reason_tunnel_reset", "reason_tunnel_dropped", "probe_stopped"):
+        assert set(i18n.STRINGS[key]) == {"en", "fa", "ru"}, key
+        assert all(i18n.STRINGS[key].values()), key
+
+
+# --- Smart Probe: Stop must not rewrite the user's settings ---------------------------------------
+
+class _ProbeApp:
+    """A bare App stand-in: only the attributes apply_probe_results touches."""
+
+    def __init__(self):
+        self.priority_order = ["wireguard", "stealth", "ikev2"]
+        self.protocol_vars = {p: _Var(True) for p in main.DEFAULT_PROTOCOLS}
+        self.port_vars = {p: {port: _Var(True) for port in ports}
+                          for p, ports in main.DEFAULT_PROTOCOLS.items()}
+        self.results = []
+        self.toasts = []
+        self.saved = 0
+
+    def toast(self, *a, **kw):
+        self.toasts.append((a, kw))
+
+    def refresh_protocol_list(self):
+        pass
+
+    def save_all_config(self):
+        self.saved += 1
+
+    apply_probe_results = main.App.apply_probe_results
+
+
+class _Var:
+    def __init__(self, value):
+        self.value = value
+
+    def get(self):
+        return self.value
+
+    def set(self, value):
+        self.value = value
+
+
+def _probe_row(city, proto, port, status="SUCCESS"):
+    return {"city": city, "node": "", "country": "X", "proto": proto, "port": port, "status": status}
+
+
+def test_stopping_smart_probe_leaves_protocols_untouched():
+    app = _ProbeApp()
+    before_order = list(app.priority_order)
+    before_protos = {p: v.get() for p, v in app.protocol_vars.items()}
+    before_ports = {p: {port: v.get() for port, v in ports.items()}
+                    for p, ports in app.port_vars.items()}
+
+    # Some routes succeeded before the user hit Stop: a partial result, not a verdict.
+    probe_routes = [_probe_row("A", "wireguard", 443), _probe_row("A", "stealth", 443)]
+    app.results = [_probe_row("A", "wireguard", 443)]
+    app.apply_probe_results(probe_routes, stopped=True)
+
+    assert app.priority_order == before_order, "Stop must not reorder protocols"
+    assert {p: v.get() for p, v in app.protocol_vars.items()} == before_protos
+    assert {p: {port: v.get() for port, v in ports.items()}
+            for p, ports in app.port_vars.items()} == before_ports
+    assert app.saved == 0, "a cancelled probe must not persist anything"
+    assert app.toasts and app.toasts[0][0][0] == main.t("probe_stopped")
 
 
 def test_export_columns_includes_reason():

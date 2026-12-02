@@ -1,5 +1,6 @@
 """Protocol probing, failure diagnosis, route ranking, and support reporting for TunnelScout."""
 import collections
+import json
 import os
 import platform
 import re
@@ -52,15 +53,56 @@ _PROBE_RANK = {combo: i for i, combo in enumerate(PROBE_ORDER)}
 DEFAULT_CLIENT_LOG = os.path.expandvars(r"%LOCALAPPDATA%\Windscribe\Windscribe2\client.log") \
     if platform.system() == "Windows" else ""
 
+# client.log is one JSON object per line. `wsnet` is the client's own API/HTTP/DNS layer: it emits
+# "Timeout while contacting DNS" and "Connection timed out" on ordinary background chatter, with no
+# route being tested. Only these modules speak for the tunnel itself.
+TUNNEL_MODULES = frozenset({"openvpn", "wireguard", "ikev2", "wstunnel", "stunnel", "connection"})
+
 FAILURE_SIGNALS = (
     (re.compile(r"verifyOpenVpnPeer:\s*could not find owner PID", re.I), "engine_error"),
+    (re.compile(r"wstunnel process error", re.I), "engine_error"),
     (re.compile(r"Location does not exist|is disabled", re.I), "server_unavailable"),
     (re.compile(r"auth[_ ]failed|authentication failed", re.I), "auth_failed"),
     (re.compile(r"Could not contact DNS servers|Timeout while contacting DNS", re.I), "dns_timeout"),
     (re.compile(r"network interference detected", re.I), "network_interference"),
     (re.compile(r"Handshake did not complete", re.I), "handshake_blocked"),
+    (re.compile(r"TLS Error: unknown opcode received|Error on handshake: remote error: tls:", re.I),
+     "handshake_blocked"),
+    (re.compile(r"Connection reset, restarting", re.I), "tunnel_reset"),
     (re.compile(r"Connection timed out", re.I), "connect_timeout"),
 )
+
+_CLIENT_MOD = re.compile(r'"mod"\s*:\s*"([^"]+)"')
+
+
+def _client_log_message(line):
+    """The message a client.log line carries, or None when the line cannot speak for the tunnel.
+
+    Windscribe writes JSON objects; anything that is not JSON (older logs, and the plain strings the
+    tests feed in) is treated as a tunnel message and matched raw. A JSON line is only trusted when
+    its `mod` is a tunnel module: without that filter, wsnet's background DNS/HTTP timeouts labelled
+    every failed route, and on a real log 15 of 22 windows with no route test in them got a reason.
+    """
+    stripped = line.strip()
+    if stripped.startswith("{"):
+        try:
+            obj = json.loads(stripped)
+        except ValueError:
+            obj = None
+        if isinstance(obj, dict):
+            mod = obj.get("mod") or ""
+            if mod and mod not in TUNNEL_MODULES:
+                return None
+            # No `mod` at all: an older/other format. Trust it rather than dropping evidence.
+            for key in ("msg", "message", "text"):
+                msg = obj.get(key)
+                if isinstance(msg, str):
+                    return msg
+            return ""
+        mod = _CLIENT_MOD.search(line)
+        if mod and mod.group(1) not in TUNNEL_MODULES:
+            return None
+    return line
 
 _LOG_LINE = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\s+\[(\w+)\]\s+(.*)")
 _LOG_HEADER = re.compile(r"\[(\d+)/\d+\]\s+(.*?)\s+via\s+(\S+)")
@@ -201,14 +243,24 @@ def read_client_log_since(offset, path=None, max_bytes=262144):
 
 
 def classify_failure(client_log_text="", status="", err_msg=""):
-    """Returns the most recent diagnostic reason key for a failed test, or '' when generic."""
+    """Returns the most recent diagnostic reason key for a failed test, or '' when generic.
+
+    Bottom-up: the last thing the tunnel said is the thing that killed this attempt. A specific
+    tunnel error always wins over the status fallback, so DROPPED only becomes `tunnel_dropped`
+    when the log had nothing more useful to say.
+    """
     if err_msg and "instead of" in err_msg.lower():
         return "wrong_server"
     if client_log_text:
         for line in reversed(client_log_text.splitlines()):
+            msg = _client_log_message(line)
+            if msg is None:
+                continue
             for pattern, reason in FAILURE_SIGNALS:
-                if pattern.search(line):
+                if pattern.search(msg):
                     return reason
+    if status == "DROPPED":
+        return "tunnel_dropped"
     if status == "CLI_STUCK":
         return "engine_error"
     if status == "INVALID_LOC":
