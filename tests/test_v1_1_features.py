@@ -326,6 +326,7 @@ def test_apply_probe_results_updates_protocol_vars_and_leaves_untouched_on_empty
 
     class BareApp:
         apply_probe_results = main.App.apply_probe_results
+        _end_quick_find = main.App._end_quick_find
 
         def __init__(self):
             self.priority_order = list(main.DEFAULT_PROTOCOLS.keys())
@@ -784,6 +785,7 @@ class _ProbeApp:
         self.saved += 1
 
     apply_probe_results = main.App.apply_probe_results
+    _end_quick_find = main.App._end_quick_find
 
 
 class _Var:

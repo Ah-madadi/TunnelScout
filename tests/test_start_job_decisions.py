@@ -114,6 +114,8 @@ class Decide:
     run = None
 
     start_job = main.App.start_job
+    read_run_settings = main.App.read_run_settings
+    _end_quick_find = main.App._end_quick_find
 
 
 def ask(monkeypatch, answer):
@@ -257,6 +259,8 @@ def test_a_run_over_a_starred_route_remembers_to_save_the_pings():
     """
     class Runner(Starter):
         start_job = main.App.start_job
+        read_run_settings = main.App.read_run_settings
+        _end_quick_find = main.App._end_quick_find
 
     app = Runner()
     app.worker.running = False
@@ -273,6 +277,8 @@ def test_a_run_over_a_starred_route_remembers_to_save_the_pings():
 def test_a_run_over_unstarred_routes_leaves_the_flag_alone():
     class Runner(Starter):
         start_job = main.App.start_job
+        read_run_settings = main.App.read_run_settings
+        _end_quick_find = main.App._end_quick_find
 
     app = Runner()
     app.worker.running = False

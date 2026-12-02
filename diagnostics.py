@@ -58,6 +58,11 @@ DEFAULT_CLIENT_LOG = os.path.expandvars(r"%LOCALAPPDATA%\Windscribe\Windscribe2\
 # route being tested. Only these modules speak for the tunnel itself.
 TUNNEL_MODULES = frozenset({"openvpn", "wireguard", "ikev2", "wstunnel", "stunnel", "connection"})
 
+
+def _is_tunnel_module(mod):
+    """True when a client.log `mod` speaks for the tunnel, not the API layer."""
+    return mod in TUNNEL_MODULES or mod.startswith("conn_")
+
 FAILURE_SIGNALS = (
     (re.compile(r"verifyOpenVpnPeer:\s*could not find owner PID", re.I), "engine_error"),
     (re.compile(r"wstunnel process error", re.I), "engine_error"),
@@ -91,7 +96,9 @@ def _client_log_message(line):
             obj = None
         if isinstance(obj, dict):
             mod = obj.get("mod") or ""
-            if mod and mod not in TUNNEL_MODULES:
+            # Windscribe also logs per-connection failures under conn_<id> modules, so those
+            # are tunnel evidence too; a filter that only knew protocol names dropped them.
+            if mod and not _is_tunnel_module(mod):
                 return None
             # No `mod` at all: an older/other format. Trust it rather than dropping evidence.
             for key in ("msg", "message", "text"):
@@ -100,7 +107,7 @@ def _client_log_message(line):
                     return msg
             return ""
         mod = _CLIENT_MOD.search(line)
-        if mod and mod.group(1) not in TUNNEL_MODULES:
+        if mod and not _is_tunnel_module(mod.group(1)):
             return None
     return line
 

@@ -23,6 +23,12 @@ throttled and you would otherwise have to test routes by hand.
 
 ## Features
 
+- **Quick Find (one click)** – learns which protocols survive on your network, then sweeps
+  servers with only those and stays connected on the first that works. It never changes your
+  protocol settings.
+- **Smart Probe** – tests every client protocol and port on up to three servers and keeps only
+  the combinations that actually carried traffic. One bad server no longer disables a protocol
+  that has a single port (IKEv2, WStunnel); it is only moved down the list.
 - **Automatic testing** – city × protocol × port, with WireGuard, IKEv2, UDP, TCP, Stealth and WStunnel.
 - **Ping & real traffic verification** – measures ping and packet loss through the active tunnel, distinguishing genuine working tunnels from routes that connect and immediately drop (`Dropped`).
 - **Smarter connection verdict** – tracks Windscribe's own tunnel-check progress instead of cutting off slow-but-working handshakes at an arbitrary timeout.
