@@ -3,6 +3,7 @@ import collections
 import json
 import os
 import platform
+import random
 import re
 import subprocess
 import sys
@@ -53,19 +54,21 @@ _PROBE_RANK = {combo: i for i, combo in enumerate(PROBE_ORDER)}
 # Quick Find probes this fixed set instead of a slice of PROBE_ORDER. PROBE_ORDER is sorted by
 # yield, and a `[:12]` slice of it never reached udp at all - the fastest protocol on many
 # filtered networks. One entry per protocol keeps the probe short while covering every family.
+# Ordered so the first six attempts test six DIFFERENT families on six different servers.
+# Grouping stealth/udp/wireguard consecutively meant a single blocked family burned the opening.
 QUICK_PROBE_COMBOS = (
     ("wstunnel", 443),
-    ("stealth", 443),
-    ("stealth", 8443),
     ("udp", 53),
-    ("udp", 443),
-    ("udp", 1194),
     ("wireguard", 1194),
-    ("wireguard", 443),
-    ("wireguard", 53),
+    ("stealth", 443),
     ("ikev2", 500),
     ("tcp", 443),
-    ("tcp", 8080),
+    ("udp", 1194),
+    ("wireguard", 443),
+    ("stealth", 8443),
+    ("udp", 443),
+    ("wireguard", 53),
+    ("stealth", 587),
 )
 
 
@@ -73,6 +76,45 @@ def quick_probe_combos(available):
     """QUICK_PROBE_COMBOS filtered to what the client actually offers, in that order."""
     offered = {(str(p), int(port)) for p, port in available}
     return [c for c in QUICK_PROBE_COMBOS if c in offered]
+
+
+def build_diagonal_quick_routes(scope_locs, all_locs, combos, max_routes=48, rng=None):
+    """Interleave servers and protocol:port pairs so consecutive attempts vary BOTH.
+
+    Walking one server through every combo tests the network's reaction to a port, not to a
+    server. Walking one combo through every server does the reverse. Changing both each step
+    finds a working pair in far fewer attempts, which is the whole point of Quick Find.
+
+    Free servers are tried first, and within that tier country-diverse ones, so the opening
+    attempts also spread across countries rather than hammering one.
+    """
+    rng = rng or random
+    pool = list(scope_locs or all_locs or [])
+    if not pool or not combos:
+        return []
+
+    free = [l for l in pool if l.get("is_free")]
+    paid = [l for l in pool if not l.get("is_free")]
+
+    def diverse_first(tier):
+        rng.shuffle(tier)
+        seen, first, rest = set(), [], []
+        for loc in tier:
+            country = loc.get("country", "")
+            (rest if country in seen else first).append(loc)
+            seen.add(country)
+        return first + rest
+
+    ordered = diverse_first(free) + diverse_first(paid)
+
+    routes = []
+    combo_list = list(combos)
+    for step in range(max_routes):
+        loc = ordered[step % len(ordered)]
+        proto, port = combo_list[step % len(combo_list)]
+        routes.append({"city": loc["city"], "node": loc.get("location", ""),
+                       "country": loc["country"], "proto": proto, "port": int(port)})
+    return routes
 
 
 

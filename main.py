@@ -1347,13 +1347,11 @@ class WindscribeWorker:
             else:
                 batches = [tasks]
 
-            probe_protos = set()     # distinct protocols that worked on ANY candidate
             for b_idx, batch_tasks in enumerate(batches):
                 is_probe = bool(probe_candidates)
                 has_next = is_probe and (b_idx + 1 < len(batches))
                 cand_ok = 0
                 cand_protos = set()      # distinct protocols that carried traffic on this server
-                target_protos = opts.get("probe_target_protos") or 0
                 switched_invalid = False
                 aborted = False
                 total = len(batch_tasks)
@@ -1541,7 +1539,6 @@ class WindscribeWorker:
                             ok += 1
                             cand_ok += 1
                             cand_protos.add(proto)
-                            probe_protos.add(proto)
                         else:
                             fail += 1
                             # The client said Connected and then the tunnel died. Recording this as
@@ -1571,25 +1568,29 @@ class WindscribeWorker:
                         self.app.post(self.app.set_result_reason, city, node, country, proto, port, reason)
 
                     if carried and opts["stop_on_success"]:
-                        kept_connection = f"{loc_name(city, node)} · {route}"
-                        self.log(f"Stop on success: staying connected to {kept_connection}.", "SUCCESS")
-                        aborted = True
-                        break
+                        # A tunnel that drops 40-80% of its packets is not a working connection, it
+                        # is a connection that answers sometimes. Latching onto it left the user
+                        # "connected" and unusable, which is worse than still searching.
+                        loss_ok = diag.route_health(loss) <= 1
+                        if not loss_ok:
+                            self.log(f"Route {route} had {loss:.0f}% packet loss (>35%); "
+                                     f"keeping search going.", "WARN")
+                        else:
+                            kept_connection = f"{loc_name(city, node)} · {route}"
+                            self.log(f"Stop on success: staying connected to {kept_connection}.",
+                                     "SUCCESS")
+                            aborted = True
+                            break
+
 
                     self.run_cli(["disconnect"])
                     self.stop_event.wait(2)
 
-                    # Quick Find only needs to learn which protocols survive here, not every port of
-                    # each one. Stopping at the target is most of the time saving.
-                    if target_protos and len(probe_protos) >= target_protos:
-                        self.log(f"Quick Find: {len(probe_protos)} working protocols so far; "
-                                 f"stopping this server early.", "HEADER")
-                        break
 
                 if self.stop_event.is_set() or aborted or kept_connection:
                     break
-                if not is_probe or len(probe_protos) >= max(target_protos, 1):
-                    break
+                if not is_probe or cand_ok > 0:
+                    break            # this candidate gave us something; stop walking servers
                 if has_next and not switched_invalid and batch_tasks:
                     self.log(f"Smart Probe: 0 working routes on {batch_tasks[0][0]['city']}; "
                              f"retrying on another server.", "WARN")
@@ -4635,14 +4636,16 @@ class App(ctk.CTk):
 
     # ---------------- Quick Find (v1.2) ----------------
     def _end_quick_find(self):
-        """Drop any Quick Find state. Called from every path that can abandon it."""
+        """Kept for the manual-run cancellation paths; the diagonal search holds no state."""
         self._quick_find = None
 
     def start_quick_find(self):
-        """One click: learn which protocols work here, then hunt a server that keeps one.
+        """One click: try changing server AND protocol together, keep the first good tunnel.
 
-        Two phases chained through job_finished. Neither phase touches the user's protocol
-        settings - the whole point is that a one-click run must not rewrite a hand-built plan.
+        One phase on purpose. The old version probed one server through every port, then swept
+        servers with the survivors - two long passes that both re-learned what the diagonal
+        finds in a few attempts. It also never touched the user's protocol plan, and this one
+        does not either: no _probing_routes, so apply_probe_results never runs.
         """
         if self.worker.running:
             return
@@ -4650,77 +4653,23 @@ class App(ctk.CTk):
         if not cli:
             self.focus_cli_entry()
             return
-        candidates = diag.pick_probe_locations(self.scope_locations(), self.locations, max_candidates=3)
-        if not candidates:
-            self.toast(t("nothing_to_test"), "warn", ms=3600)
-            return
         available = diag.discover_client_combos(cli, DEFAULT_PROTOCOLS)
         combos = diag.quick_probe_combos(available) or available[:12]
         if not combos:
             self.toast(t("nothing_to_test"), "warn", ms=3600)
             return
-        first = candidates[0]
-        routes = [{"city": first["city"], "node": first.get("location", ""),
-                   "country": first["country"], "proto": proto, "port": int(port)}
-                  for proto, port in combos]
-        # Every candidate's routes, not just the first: the probe walks all of them, so a winner
-        # found after switching servers would otherwise never be matched up later.
-        all_routes = [{"city": loc["city"], "node": loc.get("location", ""),
-                       "country": loc["country"], "proto": proto, "port": int(port)}
-                      for loc in candidates for proto, port in combos]
-        self._quick_find = {"phase": "probe", "candidates": candidates, "routes": all_routes}
-        self._probing_routes = all_routes
-        launched = self.start_job(
-            routes=routes,
-            force_stop_on_success=False,
-            probe_candidates=candidates,
-            overrides={"timeout": 10, "ping_count": 3, "settle": 1, "probe_target_protos": 2,
-                       "random_cities": False, "chaos_mode": False, "keep_quick_find": True},
-        )
-        if not launched:
-            # start_job refused (already busy): nothing is chained, so drop the state.
-            self._end_quick_find()
-            self._probing_routes = None
-
-    def _quick_find_winners(self):
-        """Phase 1's working routes, best first, as unique (proto, port) pairs."""
-        probed = self.__dict__.get("_quick_find") or {}
-        keys = {(r["city"], r.get("node", ""), r["country"], r["proto"], int(r["port"]))
-                for r in (probed.get("routes") or [])}
-        rows = [r for r in self.results if r.get("status") == "SUCCESS"
-                and (r["city"], r.get("node", ""), r["country"], r["proto"], int(r["port"])) in keys]
-        # rank_best_routes already returns every match, best first; the second list re-added
-        # rows it had ordered, and dict equality made the `not in` test drop the ranking.
-        ranked = diag.rank_best_routes(rows)
-        seen, out = set(), []
-        for r in ranked:
-            pair = (r["proto"], int(r["port"]))
-            if pair not in seen:
-                seen.add(pair)
-                out.append(pair)
-        return out
-
-    def _start_quick_find_sweep(self, combos):
-        """Phase 2: try those routes across the scope, shuffled, and stay on the first that works."""
-        locations = list(self.scope_locations() or self.locations)
-        if not locations or not combos:
-            self._end_quick_find()
-            self.toast(t("probe_none"), "warn", ms=5000)
+        routes = diag.build_diagonal_quick_routes(self.scope_locations(), self.locations, combos)
+        if not routes:
+            self.toast(t("nothing_to_test"), "warn", ms=3600)
             return
-        random.shuffle(locations)
-        routes = [{"city": loc["city"], "node": loc.get("location", ""),
-                   "country": loc["country"], "proto": proto, "port": int(port)}
-                  for loc in locations for proto, port in combos]
-        self._quick_find = {"phase": "sweep"}
+        self._probing_routes = None
+        self._quick_find = {"routes": routes}
         self.start_job(
             routes=routes,
             force_stop_on_success=True,
-            overrides={"timeout": 25, "settle": 1, "ping_count": 4,
-                       "skip_fresh_prompt": True, "random_cities": True,
+            overrides={"timeout": 15, "settle": 1, "ping_count": 4,
                        "chaos_mode": False, "keep_quick_find": True},
         )
-        if not self.worker.running:
-            self._end_quick_find()
 
     def start_smart_probe(self):
         """Probes client protocol:port combinations on up to 3 free/fallback servers."""
@@ -4943,7 +4892,6 @@ class App(ctk.CTk):
                              else bool(self.sw_random_cities.get())),
             "chaos_mode": (bool(o["chaos_mode"]) if "chaos_mode" in o
                            else bool(self.sw_chaos.get())),
-            "probe_target_protos": o.get("probe_target_protos"),
             # The switch is honoured for a starred run too. It was forced off with the argument that a
             # health check has to test every route, but that is the caller's decision, not this
             # function's: someone who ticks "stop on first success" wants the first one that works.
@@ -4994,27 +4942,16 @@ class App(ctk.CTk):
         self.sync_starred_pings()
         probed = self.__dict__.get("_probing_routes")
         self._probing_routes = None
-        quick = self.__dict__.get("_quick_find")
-        if quick is not None:
-            # Quick Find owns this run: it must never narrow the user's protocol plan.
-            if stopped:
-                self._end_quick_find()
-            elif quick.get("phase") == "probe":
-                combos = self._quick_find_winners()
-                if combos:
-                    self._start_quick_find_sweep(combos)
-                    return
-                self._end_quick_find()
-                self.toast(t("probe_none"), "warn", ms=5000)
-            else:
-                # A sweep that only ever saw INVALID_LOC means the account cannot use these
-                # servers at all, which reads exactly like "the network hates me". Say the real reason.
-                invalid = sum(1 for r in self.results if r.get("status") == "INVALID_LOC")
-                connected = sum(1 for r in self.results if r.get("status") == "SUCCESS")
-                if invalid >= 3 and not connected and not self.filter_free:
-                    self.toast(t("quick_free_hint"), "warn", ms=8000)
-                self._end_quick_find()
-        elif probed:
+        if self.__dict__.get("_quick_find") is not None:
+            # Quick Find finished (it has no chain): report the free-account case, then drop it.
+            invalid = sum(1 for r in self.results if r.get("status") == "INVALID_LOC")
+            connected = sum(1 for r in self.results if r.get("status") == "SUCCESS")
+            if invalid >= 3 and not connected and not self.filter_free:
+                # Reading this as "the network blocks everything" is the wrong conclusion: the
+                # account simply cannot use these servers. Say the real reason.
+                self.toast(t("quick_free_hint"), "warn", ms=8000)
+            self._end_quick_find()
+        if probed:
             self.apply_probe_results(probed, stopped=stopped)
         if kept_connection:
             self.set_connected(kept_connection)
