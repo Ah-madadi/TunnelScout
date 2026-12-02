@@ -1,0 +1,168 @@
+<div align="center">
+
+# TunnelScout
+
+**Find the Windscribe servers and protocols that actually work on your network.**
+
+**English** · [فارسی](README.fa.md) · [Русский](README.ru.md)
+
+
+[![CI](https://github.com/Ah-madadi/TunnelScout/actions/workflows/ci.yml/badge.svg)](https://github.com/Ah-madadi/TunnelScout/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Ah-madadi/TunnelScout)](https://github.com/Ah-madadi/TunnelScout/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT%20%2B%20removal--on--request-blue)](LICENSE)
+</div>
+
+---
+
+TunnelScout is a desktop app that drives the official **Windscribe CLI** for you. It works through every
+server, protocol and port you pick, connects to each one, measures ping and packet loss through the
+tunnel, and ranks the combinations that work best. It is built for networks where VPNs are filtered or
+throttled and you would otherwise have to test routes by hand.
+
+> **Attribution:** TunnelScout v1 builds upon [AutoScribe](https://github.com/rasool-mrr/AutoScribe) by Russell, expanded with Starred route management, Windscribe favourites sync, free-server filtering, multi-select actions, layout-independent shortcuts, smarter tunnel-check probing, and automated tests.
+
+## Features
+
+- **Automatic testing** – city × protocol × port, with WireGuard, IKEv2, UDP, TCP, Stealth and WStunnel.
+- **Ping & real traffic verification** – measures ping and packet loss through the active tunnel, distinguishing genuine working tunnels from routes that connect and immediately drop (`Dropped`).
+- **Smarter connection verdict** – tracks Windscribe's own tunnel-check progress instead of cutting off slow-but-working handshakes at an arbitrary timeout.
+- **Best routes & ★ Starred tab** – live leaderboard of fastest working routes plus a dedicated **★ Starred** tab to save routes (`server + proto:port`), re-check them with **Test Starred**, sort by status/ping/recency, or **Export / Import** JSON backups.
+- **Free-server & Windscribe favourites filters** – filter by free nodes (`is_free`) or favourites both in the location picker and in the sidebar, and sync favourites directly from the Windscribe client (**Sync with Windscribe**).
+- **Multi-select & dynamic context menu** – `Shift`/`Ctrl`-click or `Ctrl+A` (layout-independent, works on Persian/Russian keyboards too) to test, star/unstar, or copy multiple routes at once.
+- **Up-to-date server list** – one click on **Update list** downloads the current server list from windscribe.com.
+- **Protocol priority, Resume & Stop on first success** – reorder protocols, choose ports, skip already tested routes, or stay connected on the first working route.
+- **Profiles & live insights** – save/load settings, see per-protocol success rates, and export CSV reports to `reports/`.
+- **Three languages** – English, Farsi (fully right-to-left) and Russian. Switch at the bottom of the sidebar; the first launch follows your Windows display language.
+
+## Requirements
+
+- **Windows 10/11** (Linux and macOS should work too if `windscribe-cli` is on your `PATH`)
+- **Python 3.9+** with Tkinter (included in the standard Windows installer)
+- **Windscribe desktop app**, signed in. It ships the CLI at `C:\Program Files\Windscribe\windscribe-cli.exe`.
+
+## Installation
+
+```bash
+git clone https://github.com/Ah-madadi/TunnelScout.git
+cd TunnelScout
+python -m venv .venv
+.venv\Scripts\activate          # Linux/macOS: source .venv/bin/activate
+pip install -r requirements.txt
+python main.py
+```
+
+## Usage
+
+1. Check that the badge at the bottom-left reads **Windscribe CLI ready**. If it doesn't, click it and set the path to `windscribe-cli`.
+2. Under **Locations**, click **Change** (or press `Ctrl+L`). Filter by region, **Free servers only**, or **Favourites only**, click **Sync with Windscribe** to import your client favourites, or search and tick servers. Nothing ticked means every server (after sidebar filters). Click **Update list** to get the newest servers from windscribe.com.
+3. Under **Protocols**, turn protocols on or off, use **▲ / ▼** to set the order, and click the ports button to choose ports.
+4. Press **Start** (or `Ctrl+Enter`). Results appear as they come in.
+5. Star useful routes via the top hero button or right-click menu to keep them in the **★ Starred** tab. Use **Test Starred** to quickly re-verify your saved routes, or right-click selected rows to **Test selected** / **Connect**.
+6. Press **Export CSV** (`Ctrl+E`) to save a CSV report, or use **Export / Import** in **★ Starred** to back up your starred routes as JSON.
+
+### Keyboard shortcuts
+
+| Shortcut | Action |
+|---|---|
+| `Ctrl+Enter` / `F5` | Start |
+| `Esc` | Stop after the current step |
+| `Ctrl+A` | Select all rows in the active table or location picker |
+| `Delete` | Unstar selected rows in the **★ Starred** tab |
+| `Space` | Toggle checked state for selected rows in the location picker |
+| `Ctrl+F` | Search results |
+| `Ctrl+L` | Choose locations |
+| `Ctrl+B` | Show or hide the setup panel |
+| `Ctrl+S` | Save profile |
+| `Ctrl+E` | Export CSV |
+
+### Settings
+
+| Setting | Meaning |
+|---|---|
+| Ping host | Host to ping through the tunnel (default `1.1.1.1`) |
+| Pings per test | Number of pings per successful connection (1–20) |
+| Connect timeout | How long to wait for a connection, in seconds (3–300) |
+| Settle delay | Pause after connecting, before pinging (0–60 s) |
+
+### Automatic recovery & logging
+
+Windscribe's client can stop responding after an aborted connection — its status line then reads
+`Connection:  Error: A required VPN process is not responding`, and no `connect`, `disconnect` or
+`firewall` call changes that. When TunnelScout sees this state, **it closes and restarts your
+Windscribe window** (the background service is left alone, and you stay signed in), then retries the
+route it was on. It does this at most three times per run; past that it stops and tells you to restart
+the client yourself.
+
+Every attempt is written to `tunnelscout.log` next to `main.py` (rotated past 2 MB). To summarise which
+`protocol:port` combinations actually carried traffic in a log, run:
+
+```bash
+python contrib/route_yield.py
+```
+
+## Files
+
+| File | Purpose |
+|---|---|
+| `main.py` | The application |
+| `i18n.py` | Translations and right-to-left text handling |
+| `contrib/route_yield.py` | Log analyser showing per-route traffic yield |
+| `locations.json` | Windscribe server list used by the location picker. Click **Update list** in the app to download the latest one |
+| `config.json` | Your settings, profiles and starred routes (created automatically) |
+| `windscribe_results.db` | SQLite database of results (created automatically) |
+| `reports/` | Exported CSV files |
+| `tests/` | Automated tests, run with `python -m pytest` |
+
+## Building a standalone .exe
+
+```bash
+pip install pyinstaller
+pyinstaller --noconsole --onefile --name TunnelScout --collect-data customtkinter main.py
+```
+
+Put `locations.json` in the same folder as `dist\TunnelScout.exe`.
+
+### Antivirus false positives on the `.exe`
+
+The Windows build is an unsigned `--onefile` PyInstaller binary. Unsigned single-file executables are
+a common false-positive shape for Windows Defender and other engines, so a download may be quarantined
+or flagged. Nothing in TunnelScout writes outside its own folder, the only network calls go through the
+Windscribe CLI, and it opens no listening ports - the source is here to check.
+
+If you would rather not trust a binary, build it yourself (two commands, about a minute) or run
+`python main.py` from a clone.
+
+## When `locations.json` cannot be downloaded
+
+**Update list** fetches the server list from `api.windscribe.com`. On networks where that host is
+blocked the download fails and the picker keeps the list it already had. To update it anyway, get
+`locations.json` on another machine, or through any working connection, and drop it next to `main.py`
+(or `TunnelScout.exe`), replacing the old file. The app reads it on start, so nothing else is needed.
+
+## Contributing
+
+Issues and pull requests are welcome. Fork the repository, make your change, and open a PR.
+
+To work on the code:
+
+```bash
+pip install -r requirements.txt -r requirements-dev.txt
+python -m pytest                                  # needs neither Tk nor a display
+ruff check --select E4,E7,E9,F --ignore E741 .    # the same lint CI runs
+```
+
+Translations live in `i18n.py`. Every string needs an `en`, `fa` and `ru` entry, and the `{placeholders}` must be the
+same in all three (a test checks this).
+
+## License
+
+Released under the **MIT License with a removal-on-request condition**. See [LICENSE](LICENSE).
+You may use, modify and publish this code, but **if the copyright holder asks you to delete or take down your
+copy or a derivative of it, you must do so.**
+
+## Disclaimer
+
+TunnelScout is an independent, unofficial project. It is **not affiliated with, endorsed by, or
+supported by Windscribe Limited**. "Windscribe" is a trademark of its owner. You need your own
+Windscribe account, and you are responsible for following Windscribe's terms of service and the
+laws where you live.
