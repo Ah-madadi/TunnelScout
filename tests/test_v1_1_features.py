@@ -444,9 +444,16 @@ def _payload(servers=200):
 
 
 def test_download_falls_back_to_the_second_mirror(tmp_path, monkeypatch):
+    import datetime as dt
+
     target = tmp_path / "locations.json"
     target.write_text('{"old": true}', encoding="utf-8")
     monkeypatch.setattr(main, "LOCATIONS_FILE", str(target))
+    # The mirror must look newer than the local file, or the timestamp guard (correctly) refuses it.
+    monkeypatch.setattr(main.LocationManager, "_local_stamp",
+                        staticmethod(lambda: dt.datetime(2026, 12, 1, 0, 0, 0)))
+    monkeypatch.setattr(main.LocationManager, "_mirror_source_time",
+                        staticmethod(lambda: dt.datetime(2026, 12, 2, 0, 0, 0)))
     good = _payload()
 
     def fake(url):
@@ -460,9 +467,15 @@ def test_download_falls_back_to_the_second_mirror(tmp_path, monkeypatch):
 
 
 def test_download_leaves_the_old_file_when_every_mirror_fails(tmp_path, monkeypatch):
+    import datetime as dt
+
     target = tmp_path / "locations.json"
     target.write_text('{"old": true}', encoding="utf-8")
     monkeypatch.setattr(main, "LOCATIONS_FILE", str(target))
+    monkeypatch.setattr(main.LocationManager, "_local_stamp",
+                        staticmethod(lambda: dt.datetime(2026, 12, 1, 0, 0, 0)))
+    monkeypatch.setattr(main.LocationManager, "_mirror_source_time",
+                        staticmethod(lambda: dt.datetime(2026, 12, 2, 0, 0, 0)))
 
     def fake(url):
         raise OSError("blocked")
@@ -471,6 +484,85 @@ def test_download_leaves_the_old_file_when_every_mirror_fails(tmp_path, monkeypa
     with pytest.raises(OSError):
         main.LocationManager.download()
     assert target.read_text(encoding="utf-8") == '{"old": true}'
+
+
+def test_download_refuses_to_downgrade_a_newer_local_list(tmp_path, monkeypatch):
+    """API blocked, local file newer than the mirror: keep the local file and say why."""
+    import datetime as dt
+
+    target = tmp_path / "locations.json"
+    target.write_text('{"local": "newer"}', encoding="utf-8")
+    monkeypatch.setattr(main, "LOCATIONS_FILE", str(target))
+    monkeypatch.setattr(main.LocationManager, "_local_stamp",
+                        staticmethod(lambda: dt.datetime(2026, 12, 2, 21, 0, 0)))
+    monkeypatch.setattr(main.LocationManager, "_mirror_source_time",
+                        staticmethod(lambda: dt.datetime(2026, 12, 1, 3, 0, 0)))
+
+    def api_blocked(url):
+        raise OSError("api.windscribe.com is blocked")
+
+    monkeypatch.setattr(main.LocationManager, "_fetch_locations", staticmethod(api_blocked))
+
+    with pytest.raises(RuntimeError) as err:
+        main.LocationManager.download()
+
+    assert "not newer" in str(err.value)
+    assert target.read_text(encoding="utf-8") == '{"local": "newer"}', "the local file must survive"
+
+
+def test_download_installs_a_strictly_newer_mirror(tmp_path, monkeypatch):
+    import datetime as dt
+
+    target = tmp_path / "locations.json"
+    target.write_text('{"local": "older"}', encoding="utf-8")
+    monkeypatch.setattr(main, "LOCATIONS_FILE", str(target))
+    monkeypatch.setattr(main.LocationManager, "_local_stamp",
+                        staticmethod(lambda: dt.datetime(2026, 12, 1, 3, 0, 0)))
+    monkeypatch.setattr(main.LocationManager, "_mirror_source_time",
+                        staticmethod(lambda: dt.datetime(2026, 12, 2, 3, 0, 0)))
+    good = _payload()
+
+    def fake(url):
+        if "api.windscribe.com" in url:
+            raise OSError("api.windscribe.com is blocked")
+        return good
+
+    monkeypatch.setattr(main.LocationManager, "_fetch_locations", staticmethod(fake))
+    main.LocationManager.download()
+    assert json.loads(target.read_text(encoding="utf-8"))["data"]["locations"]
+
+
+def test_download_installs_when_there_is_no_local_file(tmp_path, monkeypatch):
+    import datetime as dt
+
+    target = tmp_path / "locations.json"
+    monkeypatch.setattr(main, "LOCATIONS_FILE", str(target))
+    monkeypatch.setattr(main.LocationManager, "_local_stamp", staticmethod(lambda: None))
+    monkeypatch.setattr(main.LocationManager, "_mirror_source_time",
+                        staticmethod(lambda: dt.datetime(2026, 12, 2, 3, 0, 0)))
+    good = _payload()
+
+    monkeypatch.setattr(main.LocationManager, "_fetch_locations",
+                        staticmethod(lambda url: good if "windscribe.com" not in url
+                                     else (_ for _ in ()).throw(OSError("blocked"))))
+    main.LocationManager.download()
+    assert target.exists()
+
+
+def test_a_successful_api_fetch_does_not_consult_the_mirror(tmp_path, monkeypatch):
+    target = tmp_path / "locations.json"
+    monkeypatch.setattr(main, "LOCATIONS_FILE", str(target))
+    called = {"mirror": False}
+
+    def fake(url):
+        if "windscribe.com" in url:
+            return _payload()
+        called["mirror"] = True
+        return _payload()
+
+    monkeypatch.setattr(main.LocationManager, "_fetch_locations", staticmethod(fake))
+    main.LocationManager.download()
+    assert called["mirror"] is False, "a working API must not fall through to the mirror"
 
 
 def test_fetch_locations_rejects_a_captive_portal_page():

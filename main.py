@@ -150,13 +150,16 @@ LOG_MAX_BYTES = 2 * 1024 * 1024   # one rotated copy is kept; a run's log is a f
 DEFAULT_CLI = r"C:\Program Files\Windscribe\windscribe-cli.exe" if IS_WINDOWS else "windscribe-cli"
 # The public server list that windscribe.com/vpn-servers loads; same format as locations.json.
 LOCATIONS_URL = "https://api.windscribe.com/WebsiteStatus"
-# The same document on CDNs that survive the filtering which eats api.windscribe.com. They are
-# only as fresh as the last release, so the API stays first and these are the fallback.
+# The mirrors serve the copy the daily updater commits, so they are a real alternative source and not
+# just a retry: the API is blocked on exactly the networks this app exists for. They can lag the API by
+# up to a day, which is why download() checks their age before replacing a local file.
 LOCATIONS_MIRRORS = (
-    LOCATIONS_URL,
-    "https://cdn.jsdelivr.net/gh/Ah-madadi/TunnelScout@main/locations.json",
     "https://raw.githubusercontent.com/Ah-madadi/TunnelScout/main/locations.json",
+    "https://cdn.jsdelivr.net/gh/Ah-madadi/TunnelScout@main/locations.json",
 )
+# Last commit that touched locations.json on main: the age of what the mirrors are serving.
+LOCATIONS_GITHUB_API = ("https://api.github.com/repos/Ah-madadi/TunnelScout/commits"
+                        "?path=locations.json&per_page=1")
 LOCATIONS_MAX_BYTES = 10 * 1024 * 1024  # a real list is around 1 MB; anything far larger is not a server list
 
 # Protocols whose transport is TCP. Only these have a meaningful port in the server list; the UDP-based
@@ -561,27 +564,79 @@ class LocationManager:
         return raw
 
     @staticmethod
-    def download():
-        """Fetches the current server list, trying the API and then CDN mirrors, and replaces
-        locations.json. Raises the last error when every source fails, leaving the old file untouched.
+    def _mirror_source_time():
+        """When the mirrored locations.json was last committed, as a naive UTC datetime, or None.
 
-        The API is blocked on exactly the networks this app exists for, so a single-source download
-        failed when a fresh list mattered most. Every mirror goes through the same validation, so a
-        captive portal or a blocked-DNS error page can never overwrite a good file.
+        The GitHub API answers with the commit that touched the file; the raw endpoint's Last-Modified
+        header is the fallback because the API is rate limited to 60 requests an hour per IP.
         """
-        raw, last_error = None, None
-        for url in LOCATIONS_MIRRORS:
-            try:
-                raw = LocationManager._fetch_locations(url)
-                break
-            except Exception as e:
-                last_error = e
-        if raw is None:
-            raise last_error
+        try:
+            req = urllib.request.Request(LOCATIONS_GITHUB_API, headers={
+                "User-Agent": f"{APP_NAME}/{APP_VERSION}", "Accept": "application/vnd.github+json"})
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                payload = json.loads(resp.read(65536).decode("utf-8", "replace"))
+            stamp = payload[0]["commit"]["committer"]["date"]          # "2026-12-02T21:05:36Z"
+            return datetime.datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ")
+        except Exception:
+            pass
+        try:
+            req = urllib.request.Request(LOCATIONS_MIRRORS[0], headers={
+                "User-Agent": f"{APP_NAME}/{APP_VERSION}", "Accept": "application/json"})
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                raw = resp.headers.get("Last-Modified")               # RFC 1123, always GMT
+            if raw:
+                return datetime.datetime.strptime(raw, "%a, %d %b %Y %H:%M:%S %Z")
+        except Exception:
+            pass
+        return None
+
+    @staticmethod
+    def _local_stamp():
+        """mtime of locations.json as a naive UTC datetime, or None when there is no file."""
+        try:
+            return datetime.datetime.fromtimestamp(os.path.getmtime(LOCATIONS_FILE),
+                                                   datetime.timezone.utc).replace(tzinfo=None)
+        except OSError:
+            return None
+
+    @staticmethod
+    def _install(raw):
         tmp = LOCATIONS_FILE + ".tmp"
         with open(tmp, "wb") as f:
             f.write(raw)
         os.replace(tmp, LOCATIONS_FILE)
+
+    @staticmethod
+    def download():
+        """Fetches the current server list and replaces locations.json.
+
+        The API is tried first: it is the only live source. When it fails - which is the normal case
+        on a filtered network, the exact situation this app exists for - the mirror is used, but only
+        if it is genuinely newer than what is already on disk. Without that check a blocked API would
+        silently replace a fresh list with a mirror that lags it by a day, and "Update list" would
+        report success while making the data older. Raises with a message the UI can show.
+        """
+        try:
+            LocationManager._install(LocationManager._fetch_locations(LOCATIONS_URL))
+            return
+        except Exception as api_error:
+            primary_error = api_error
+
+        local = LocationManager._local_stamp()
+        remote = LocationManager._mirror_source_time()
+        if remote is not None and local is not None and local >= remote:
+            raise RuntimeError(
+                f"windscribe.com is unreachable and the GitHub copy is not newer "
+                f"({remote:%Y-%m-%d %H:%M} UTC vs your {local:%Y-%m-%d %H:%M} UTC); keeping your list")
+
+        last_error = primary_error
+        for url in LOCATIONS_MIRRORS:
+            try:
+                LocationManager._install(LocationManager._fetch_locations(url))
+                return
+            except Exception as e:
+                last_error = e
+        raise last_error
 
     @staticmethod
     def last_updated():
