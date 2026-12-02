@@ -97,7 +97,7 @@ def test_read_client_log_since_tracks_offsets_and_truncation(tmp_path):
     log = tmp_path / "client.log"
     log.write_text("old line\n", encoding="utf-8")
     off = diag.client_log_offset(str(log))
-    assert off > 0
+    assert isinstance(off, tuple) and off[1] > 0
 
     with open(log, "a", encoding="utf-8") as f:
         f.write("Handshake did not complete\n")
@@ -105,9 +105,12 @@ def test_read_client_log_since_tracks_offsets_and_truncation(tmp_path):
     assert "Handshake did not complete" in chunk
     assert "old line" not in chunk
 
-    # Rotation/truncation resets offset to 0.
+    # Rotation/truncation resets offset to 0 (both legacy int offsets and stamp tuples).
     log.write_text("fresh line after rotate\n", encoding="utf-8")
-    assert "fresh line" in diag.read_client_log_since(off + 500, str(log))
+    assert "fresh line" in diag.read_client_log_since(off[1] + 500, str(log))
+    actual_size = log.stat().st_size
+    fake_older_same_size = (off[0] - 10_000_000, actual_size)
+    assert "fresh line" in diag.read_client_log_since(fake_older_same_size, str(log))
 
 
 def test_classify_failure_signals():
@@ -270,3 +273,221 @@ def test_best_per_country_toggle_updates_real_best_tree(real_app):
     assert len(real_app.best_tree.get_children()) == 2
     real_app.sw_best_country.deselect()
     real_app.toggle_best_per_country()
+
+
+def test_pick_probe_locations_prefers_free_and_diverse_countries():
+    locs = [
+        {"city": "Tirana", "location": "Besa", "country": "Albania", "is_free": False},
+        {"city": "Montreal", "location": "Expo 67", "country": "Canada", "is_free": True},
+        {"city": "Toronto", "location": "Comfort Zone", "country": "Canada", "is_free": True},
+        {"city": "Frankfurt", "location": "Castle", "country": "Germany", "is_free": True},
+    ]
+    picks = diag.pick_probe_locations([], locs, max_candidates=3)
+    assert len(picks) == 3
+    assert all(p.get("is_free") for p in picks)
+    assert picks[0]["country"] != picks[1]["country"]
+    assert picks[0]["city"] != "Tirana"
+
+    # Paid-only scope still works if no free servers exist inside it.
+    paid_only = [{"city": "Tirana", "location": "Besa", "country": "Albania", "is_free": False}]
+    assert [p["city"] for p in diag.pick_probe_locations(paid_only, locs)] == ["Tirana"]
+
+
+def test_rank_best_routes_prefers_lower_loss_over_raw_ping():
+    results = [
+        {"city": "FastLossy", "country": "DE", "status": "SUCCESS", "ping": 60, "loss": 50, "duration": 2},
+        {"city": "CleanSlow", "country": "NL", "status": "SUCCESS", "ping": 120, "loss": 0, "duration": 4},
+        {"city": "CleanFast", "country": "CH", "status": "SUCCESS", "ping": 95, "loss": 0, "duration": 3},
+    ]
+    ranked = diag.rank_best_routes(results, per_country=False)
+    assert [r["city"] for r in ranked] == ["CleanFast", "CleanSlow", "FastLossy"]
+
+
+def test_classify_failure_reads_bottom_up_and_unescapes_json():
+    snippet = (
+        '{"message": "openvpn: AUTH_FAILED\\n"}\n'
+        '{"message": "wireguard: Handshake did not complete\\n"}\n'
+    )
+    assert diag.classify_failure(snippet, "FAILURE") == "handshake_blocked"
+
+
+def test_export_columns_includes_reason():
+    assert "reason" in _db.DatabaseManager.EXPORT_COLUMNS
+
+
+def test_smart_probe_fallback_on_invalid_loc_and_zero_winners(tmp_path):
+    class FakeDB:
+        def __init__(self):
+            self.rows = []
+
+        def is_tested(self, *a):
+            return False
+
+        def record_result(self, node, city, country, proto, port, status, dur, ping, loss, prof, reason=""):
+            self.rows.append((city, proto, port, status))
+
+    class FakeApp:
+        def __init__(self):
+            self.posted = []
+
+        def post(self, fn, *a, **k):
+            self.posted.append((getattr(fn, "__name__", str(fn)), a))
+
+        def begin_test(self, *a):
+            pass
+
+        def add_result_row(self, *a):
+            pass
+
+        def set_ping(self, *a):
+            pass
+
+        def set_result_reason(self, *a):
+            pass
+
+        def set_phase(self, *a):
+            pass
+
+        def log_message(self, *a):
+            pass
+
+        def job_finished(self, *a):
+            pass
+
+    def make_worker(script_fn):
+        w = main.WindscribeWorker(FakeApp(), "windscribe-cli")
+        w.db = FakeDB()
+        w.ensure_disconnected = lambda: True
+        w.run_cli = script_fn
+        w.stop_event.wait = lambda _s=0: False
+        return w
+
+    candidates = [
+        {"city": "Tirana", "location": "Besa", "country": "Albania"},
+        {"city": "Montreal", "location": "Expo 67", "country": "Canada"},
+        {"city": "Frankfurt", "location": "Castle", "country": "Germany"},
+    ]
+    opts_base = {
+        "routes": [
+            {"city": "Tirana", "node": "Besa", "country": "Albania", "proto": "wireguard", "port": 443},
+            {"city": "Tirana", "node": "Besa", "country": "Albania", "proto": "stealth", "port": 443},
+        ],
+        "keys": set(),
+        "scoped": True,
+        "resume": False,
+        "timeout": 5,
+        "settle": 0,
+        "ping_count": 1,
+        "ping_host": "1.1.1.1",
+        "random_cities": False,
+        "chaos_mode": False,
+        "stop_on_success": False,
+        "probe_candidates": candidates,
+        "profile_name": "Manual",
+    }
+
+    # Case 1: Candidate 1 returns Location does not exist -> switches immediately without trying stealth,
+    # succeeds on Candidate 2, and never touches Candidate 3.
+    seen_targets = []
+
+    def run_cli_invalid(args, timeout=None):
+        if args[0] == "connect":
+            seen_targets.append((args[2], args[3]))
+        if args[0] == "status":
+            if seen_targets and seen_targets[-1][0] == "Besa":
+                return 0, "Location does not exist"
+            return 0, "Connected: Montreal Expo 67"
+        return 0, ""
+
+    w1 = make_worker(run_cli_invalid)
+    w1.wait_for_connection = lambda _ts, _t: (seen_targets[-1][1] == "stealth:443", 2.0)
+    w1.tunnel_carries_traffic = lambda _h, _c, expected="": (
+        True, {"avg": 85.0, "min": 80.0, "max": 90.0, "loss": 0.0}, "")
+    w1._run({"wireguard": [443], "stealth": [443]}, dict(opts_base))
+    assert seen_targets == [
+        ("Besa", "wireguard:443"),
+        ("Expo 67", "wireguard:443"),
+        ("Expo 67", "stealth:443"),
+    ]
+    assert ("Montreal", "stealth", 443, "SUCCESS") in w1.db.rows
+
+    # Case 2: Candidate 1 yields 0 successes -> falls back to Candidate 2.
+    seen2 = []
+
+    def run_cli_dead(args, timeout=None):
+        if args[0] == "connect":
+            seen2.append((args[2], args[3]))
+        if args[0] == "status":
+            return 0, "Disconnected"
+        return 0, ""
+
+    w2 = make_worker(run_cli_dead)
+    w2.wait_for_connection = lambda _ts, _t: (seen2[-1][0] == "Expo 67", 1.5)
+    w2.tunnel_carries_traffic = lambda _h, _c, expected="": (
+        True, {"avg": 92.0, "min": 90.0, "max": 95.0, "loss": 0.0}, "")
+    w2._run({"wireguard": [443], "stealth": [443]}, dict(opts_base))
+    assert any(city == "Montreal" and st == "SUCCESS" for city, _, _, st in w2.db.rows)
+    assert not any(city == "Frankfurt" for city, _, _, _ in w2.db.rows)
+
+
+def test_manual_connect_and_sweep_update_and_persist_starred():
+    class StubApp:
+        add_result_row = main.App.add_result_row
+        apply_live_starred = main.App.apply_live_starred
+        sync_starred_pings = main.App.sync_starred_pings
+        manual_connect_finished = main.App.manual_connect_finished
+
+        def __init__(self):
+            self.results = []
+            self.starred = [{
+                "city": "Frankfurt", "node": "Castle", "country": "Germany",
+                "proto": "stealth", "port": 443, "status": None, "ping": None, "tested_at": None,
+            }]
+            self.view = "Results"
+            self.current_profile_name = "Manual"
+            self.worker = None
+            self.saved = 0
+            self.rendered_starred = 0
+            self.toasts = []
+            self.connected = None
+
+        def set_running_ui(self, *_a):
+            pass
+
+        def render_data(self):
+            pass
+
+        def render_starred(self):
+            self.rendered_starred += 1
+
+        def render_hero(self):
+            pass
+
+        def set_connected(self, val):
+            self.connected = val
+
+        def toast(self, msg, kind="info", ms=0):
+            self.toasts.append((msg, kind))
+
+        def save_all_config(self):
+            self.saved += 1
+
+    app = StubApp()
+    route = {"city": "Frankfurt", "node": "Castle", "country": "Germany", "proto": "stealth", "port": 443}
+    app.manual_connect_finished(
+        route, True,
+        ping_res={"avg": 88.6, "loss": 0.0}, duration=3.4, status_str="SUCCESS", attempted=True,
+    )
+    assert app.starred[0]["status"] == "SUCCESS"
+    assert app.starred[0]["ping"] == 89
+    assert app.starred[0]["tested_at"] is not None
+    assert app.saved == 1
+    assert app.rendered_starred == 1
+
+    # Normal sweep updating a starred route also persists when sync_starred_pings runs.
+    app.add_result_row("Frankfurt", "Castle", "Germany", "stealth", 443, "DROPPED", 4.0, None, None)
+    assert app.starred[0]["status"] == "DROPPED"
+    assert app.starred[0]["ping"] is None
+    app.sync_starred_pings()
+    assert app.saved == 2
+

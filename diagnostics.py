@@ -134,29 +134,62 @@ def narrow_plan_from_probe(working_combos, priority_order, all_protocols):
     return new_order, enabled_protos, enabled_ports
 
 
+def pick_probe_locations(scope_locs, all_locs, max_candidates=3):
+    """Picks diverse candidate servers for Smart Probe, preferring free nodes over paid-only ones."""
+    pool = list(scope_locs or all_locs or [])
+    if not pool:
+        return []
+    free_pool = [l for l in pool if l.get("is_free")]
+    paid_pool = [l for l in pool if not l.get("is_free")]
+
+    picked = []
+    seen_countries = set()
+    for tier in (free_pool, paid_pool):
+        # Pass 1 within each tier: distinct countries first.
+        for loc in tier:
+            country = loc.get("country", "")
+            if country not in seen_countries:
+                seen_countries.add(country)
+                picked.append(loc)
+                if len(picked) >= max_candidates:
+                    return picked
+        # Pass 2 within the tier: remaining nodes before spilling to paid nodes.
+        for loc in tier:
+            if loc not in picked:
+                picked.append(loc)
+                if len(picked) >= max_candidates:
+                    return picked
+    return picked
+
+
 def client_log_offset(path=None):
-    """Current byte size of Windscribe's client.log, or 0 if unavailable."""
+    """Current (mtime_ns, size) stamp of Windscribe's client.log, or (0, 0) if unavailable."""
     target = DEFAULT_CLIENT_LOG if path is None else path
     if not target:
-        return 0
+        return (0, 0)
     try:
-        return os.path.getsize(target)
+        st = os.stat(target)
+        return (st.st_mtime_ns, st.st_size)
     except OSError:
-        return 0
+        return (0, 0)
 
 
 def read_client_log_since(offset, path=None, max_bytes=262144):
-    """Reads bytes appended to client.log since `offset` (handles truncation/rotation)."""
+    """Reads bytes appended to client.log since `offset` (int or (mtime_ns, size) stamp)."""
     target = DEFAULT_CLIENT_LOG if path is None else path
     if not target:
         return ""
     try:
-        size = os.path.getsize(target)
+        st = os.stat(target)
+        size = st.st_size
     except OSError:
         return ""
-    if size == offset:
+    prev_size = offset[1] if isinstance(offset, tuple) else int(offset or 0)
+    prev_mtime = offset[0] if isinstance(offset, tuple) else None
+    if size == prev_size and (prev_mtime is None or st.st_mtime_ns == prev_mtime):
         return ""
-    start = 0 if size < offset else offset
+    rotated = size < prev_size or (prev_mtime is not None and size == prev_size and st.st_mtime_ns != prev_mtime)
+    start = 0 if rotated else prev_size
     if size - start > max_bytes:
         start = size - max_bytes
     try:
@@ -168,12 +201,14 @@ def read_client_log_since(offset, path=None, max_bytes=262144):
 
 
 def classify_failure(client_log_text="", status="", err_msg=""):
-    """Returns a concise diagnostic reason key for a failed test, or '' when generic."""
+    """Returns the most recent diagnostic reason key for a failed test, or '' when generic."""
     if err_msg and "instead of" in err_msg.lower():
         return "wrong_server"
-    for pattern, reason in FAILURE_SIGNALS:
-        if client_log_text and pattern.search(client_log_text):
-            return reason
+    if client_log_text:
+        for line in reversed(client_log_text.splitlines()):
+            for pattern, reason in FAILURE_SIGNALS:
+                if pattern.search(line):
+                    return reason
     if status == "CLI_STUCK":
         return "engine_error"
     if status == "INVALID_LOC":
@@ -182,9 +217,9 @@ def classify_failure(client_log_text="", status="", err_msg=""):
 
 
 def rank_best_routes(results, per_country=False):
-    """Returns successful routes sorted fastest-first, optionally one fastest route per country."""
+    """Returns successful routes sorted by clean packet loss first, then fastest ping."""
     rows = [r for r in results if r.get("status") == "SUCCESS" and r.get("ping") is not None]
-    rows.sort(key=lambda r: (r["ping"], r.get("loss") or 0, r.get("duration") or 0))
+    rows.sort(key=lambda r: (r.get("loss") or 0, r["ping"], r.get("duration") or 0))
     if not per_country:
         return rows
     out = []

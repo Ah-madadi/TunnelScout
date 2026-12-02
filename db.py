@@ -11,7 +11,7 @@ class DatabaseManager:
 
     EXPORT_COLUMNS = [
         "city", "location", "country", "protocol", "port", "status",
-        "duration", "ping", "packet_loss", "profile_name", "timestamp",
+        "duration", "ping", "packet_loss", "profile_name", "timestamp", "reason",
     ]
 
     def __init__(self, app=None, db_file="windscribe_results.db", reports_dir="reports"):
