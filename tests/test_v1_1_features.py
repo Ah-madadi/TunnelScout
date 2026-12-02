@@ -153,19 +153,79 @@ def test_build_support_report_summarises_log(tmp_path):
 
 # --- App integration ----------------------------------------------------------------------------
 
-def test_status_text_includes_translated_reason():
+def test_status_text_stays_a_clean_verdict():
+    """The Status column shows the verdict only; the reason lives in the log, DB, CSV and report."""
     prev = i18n.LANG
     try:
         i18n.set_language("en")
-        txt = main.App.status_text({"status": "FAILURE", "reason": "handshake_blocked"})
-        assert txt == "Timed out · Handshake blocked"
+        assert main.App.status_text({"status": "FAILURE", "reason": "handshake_blocked"}) == "Timed out"
+        assert main.App.status_text({"status": "DROPPED", "reason": "network_interference"}) == "Dropped"
         assert main.App.status_text({"status": "SUCCESS", "reason": "handshake_blocked"}) == "Connected"
+        assert main.App.status_text({"status": "FAILURE", "reason": ""}) == "Timed out"
 
         i18n.set_language("fa")
-        fa_txt = main.App.status_text({"status": "DROPPED", "reason": "network_interference"})
-        assert "افتاد" in fa_txt and "اختلال DPI" in fa_txt
+        assert main.App.status_text({"status": "DROPPED", "reason": "network_interference"}) == "افتاد"
     finally:
         i18n.set_language(prev)
+
+
+def test_the_reason_still_reaches_the_log_line():
+    """Removing it from the table must not remove the diagnosis from the log."""
+    prev = i18n.LANG
+    try:
+        i18n.set_language("en")
+        assert main.failure_suffix("handshake_blocked") == " — Handshake blocked"
+        assert main.failure_suffix("tunnel_dropped") == " — Tunnel dropped"
+        assert main.failure_suffix("") == ""
+        assert main.failure_suffix("something_unknown") == "", "an untranslated key is not shown"
+    finally:
+        i18n.set_language(prev)
+
+
+def test_the_reason_is_still_stored_in_the_database(tmp_path):
+    store = _db.DatabaseManager(db_file=str(tmp_path / "s.db"), reports_dir=str(tmp_path))
+    store.record_result("Castle", "Berlin", "Germany", "stealth", 443, "FAILURE", 0.0,
+                        None, None, "Manual", reason="handshake_blocked")
+    assert store.fetch_reasons()[("Berlin", "Castle", "Germany", "stealth", 443)] == "handshake_blocked"
+    count, csv_path = store.export_to_csv("Manual")
+    assert count == 1
+    assert "handshake_blocked" in open(csv_path, encoding="utf-8").read()
+
+
+def test_single_route_connect_shows_the_ping_phase(monkeypatch):
+    """A Connect that jumped from Connect straight to done looked broken while pings were in flight."""
+    phases = []
+    logs = []
+
+    class FakeApp:
+        def post(self, fn, *a, **kw):
+            pass
+
+        def set_ping(self, *a):
+            pass
+
+        def manual_connect_finished(self, *a, **kw):
+            pass           # _connect_one posts this in its finally; the phase/log check comes first
+
+    worker = main.WindscribeWorker(app_instance=None)
+    worker.app = FakeApp()
+    worker.phase = lambda idx, state, secs=None: phases.append((idx, state))
+    worker.log = lambda msg, tag="INFO": logs.append((msg, tag))
+    worker.ensure_disconnected = lambda: True
+    worker.run_cli = lambda *a, **k: (0, "Disconnected")
+    worker.wait_for_connection = lambda *a, **k: (True, 1.0)
+    worker.tunnel_carries_traffic = lambda *a, **k: (
+        True, {"avg": 151.0, "min": 120.0, "max": 200.0, "loss": 0.0}, None)
+    worker.app.post = lambda fn, *a, **kw: None
+
+    r = {"city": "Berlin", "node": "Castle", "country": "Germany", "proto": "stealth", "port": 443}
+    worker._connect_one(r, 5)
+
+    ping_phases = [s for i, s in phases if i == main.WindscribeWorker.PING]
+    assert "active" in ping_phases and "done" in ping_phases, f"ping phase missing: {phases}"
+    ping_logs = [m for m, tag in logs if m.startswith("Ping avg")]
+    assert ping_logs, f"no ping stats line: {logs}"
+    assert "151 ms" in ping_logs[0] and "loss 0%" in ping_logs[0]
 
 
 def test_apply_probe_results_updates_protocol_vars_and_leaves_untouched_on_empty():

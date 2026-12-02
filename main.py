@@ -1208,7 +1208,17 @@ class WindscribeWorker:
             expected = cli_server_name(r["city"], r.get("node", ""))
             if connected:
                 # Same rule as the batch runner: status text is not proof, a reply through the tunnel is.
+                # The Ping phase is shown here too, not just in a batch: the user watches the same
+                # four pills either way, and a Connect that jumped from Connect to done looked broken
+                # while three pings were in flight.
+                self.phase(self.PING, "active")
+                t_ping = time.time()
                 carried, ping_res, err = self.tunnel_carries_traffic(ping_host, 3, expected=expected)
+                self.phase(self.PING, "done" if carried else "fail", time.time() - t_ping)
+                self.app.post(self.app.set_ping, ping_res)
+                if isinstance(ping_res, dict):
+                    self.log(f"Ping avg {ping_res['avg']:.0f} ms (min {ping_res['min']:.0f} / "
+                             f"max {ping_res['max']:.0f}), loss {ping_res['loss']:.0f}%", "INFO")
                 self.app.post(self.app.set_ping, ping_res)
                 if carried:
                     status_str = "SUCCESS"
@@ -1224,7 +1234,7 @@ class WindscribeWorker:
                 reason = diag.classify_failure(
                     diag.read_client_log_since(client_log_off), status_str, err or "")
                 self.phase(self.CONNECT, "fail")
-                self.log(f"Could not connect to {r['city']} via {route}", "FAILURE")
+                self.log(f"Could not connect to {r['city']} via {route}{failure_suffix(reason)}", "FAILURE")
                 # Leave nothing half-connected behind: the next action should not inherit this route.
                 self.run_cli(["disconnect"])
         except Exception as e:
@@ -1465,6 +1475,7 @@ class WindscribeWorker:
                     carried = False
                     status_str = "FAILURE"
                     err = ""
+                    reason = ""
                     if connected:
                         self.phase(self.CONNECT, "done", duration)
                         # Name the city: without it the log line cannot be tied to a route, and a
@@ -1504,14 +1515,17 @@ class WindscribeWorker:
                             # FAILURE put it in the Results table as "Timed out", which is wrong and
                             # hid the fact that 140 routes did connect on this network.
                             status_str = "DROPPED"
-                            self.log(f"Connected but the tunnel dropped: {err}", "FAILURE")
+                            reason = diag.classify_failure(
+                                diag.read_client_log_since(client_log_off), status_str, err or "")
+                            self.log(f"Connected but the tunnel dropped: {err}"
+                                     f"{failure_suffix(reason)}", "FAILURE")
                     else:
                         fail += 1
                         self.phase(self.CONNECT, "fail", opts["timeout"])
-                        self.log(f"Timed out on {route}", "FAILURE")
+                        reason = diag.classify_failure(
+                            diag.read_client_log_since(client_log_off), status_str, err or "")
+                        self.log(f"Timed out on {route}{failure_suffix(reason)}", "FAILURE")
 
-                    reason = "" if status_str == "SUCCESS" else diag.classify_failure(
-                        diag.read_client_log_since(client_log_off), status_str, err or "")
                     try:
                         self.db.record_result(node, city, country, proto, port, status_str, duration,
                                               ping_avg, loss, opts["profile_name"], reason=reason)
@@ -2224,6 +2238,20 @@ class LocationPicker(ctk.CTkToplevel):
 # ---------------------------------------------------------------------------
 # App
 # ---------------------------------------------------------------------------
+def failure_suffix(reason):
+    """' — Handshake blocked' for a log line, or '' when there is nothing useful to say.
+
+    Lives beside the class rather than inside it because the worker writes these log lines, and it
+    must render the reason the same way the old Status column did: one place, one wording.
+    """
+    if not reason:
+        return ""
+    key = f"reason_{reason}"
+    if key not in i18n.STRINGS:
+        return ""
+    return f" — {t(key)}"
+
+
 class App(ctk.CTk):
     # (key, title string, width, numeric)
     RESULT_COLUMNS = [("#0", "col_location", 210, False), ("country", "col_country", 120, False),
@@ -3388,14 +3416,14 @@ class App(ctk.CTk):
 
     @classmethod
     def status_text(cls, r):
-        base = cls.status_label(r["status"])
-        reason = r.get("reason") or ""
-        rkey = f"reason_{reason}"
-        if reason and rkey in i18n.STRINGS and r["status"] != "SUCCESS":
-            detail = t(rkey)
-            if detail != base:
-                return f"{base} · {detail}"
-        return base
+        """The Status column: one clean word, nothing else.
+
+        The failure reason used to be appended here ("Timed out · Handshake blocked"), which made
+        the widest column in the table wrap and pushed the ping and loss columns out of view. The
+        reason is still diagnosed and stored - it goes to the log, the database, the CSV and the
+        support report - but the table shows the verdict only.
+        """
+        return cls.status_label(r["status"])
 
     def result_values(self, r):
         return (r["country"], f"{r['proto']}:{r['port']}", self.status_text(r),
