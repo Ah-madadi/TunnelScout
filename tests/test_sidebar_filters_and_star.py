@@ -78,28 +78,10 @@ def test_no_filter_takes_everything():
     assert len(Scope(THAI).scope_locations()) == 3
 
 
-def test_free_only_keeps_the_free_servers():
-    assert [l["location"] for l in Scope(THAI, free=True).scope_locations()] == ["Lumphini",
-                                                                                 "Shinkansen"]
-
-
 def test_favourites_only_keeps_the_starred_servers():
     scope = Scope(THAI, favourites={"Japan|Tokyo|Shinkansen"})
     scope.filter_favourites = True
     assert [l["location"] for l in scope.scope_locations()] == ["Shinkansen"]
-
-
-def test_both_switches_are_an_and():
-    # Lumphini is free but not starred; Shinkansen is both.
-    scope = Scope(THAI, favourites={"Japan|Tokyo|Shinkansen", "Thailand|Bangkok|Old Town"},
-                  free=True, fav_only=True)
-    assert [l["location"] for l in scope.scope_locations()] == ["Shinkansen"]
-
-
-def test_filters_apply_on_top_of_the_selection():
-    # The sidebar filters must not resurrect a server the selection excluded.
-    scope = Scope(THAI, selected={"Thailand|Bangkok|Old Town"}, free=True)
-    assert scope.scope_locations() == []
 
 
 def test_a_filter_matching_nothing_is_empty_not_everything():

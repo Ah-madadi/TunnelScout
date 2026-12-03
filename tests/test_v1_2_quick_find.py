@@ -404,7 +404,7 @@ def test_every_route_carries_its_tier():
     assert [r["is_free"] for r in routes] == [True, False]
 
 
-def _drive_quick(tasks_locs, locations_cli_out, invalid_on_paid=False):
+def _drive_quick(tasks_locs, locations_cli_out, invalid_on_paid=False, normal_start=False):
     """Run a quick_find batch through the real _run and report which servers were visited."""
     visited = []
     logs = []
@@ -462,11 +462,19 @@ def _drive_quick(tasks_locs, locations_cli_out, invalid_on_paid=False):
         routes = [{"city": l["city"], "node": l["location"], "country": l["country"],
                    "proto": "tcp", "port": 443, "is_free": l.get("is_free")}
                   for l in tasks_locs]
-        opts = {"routes": routes, "keys": set(), "scoped": True, "resume": False,
-                "timeout": 2, "settle": 0, "ping_count": 1, "ping_host": "1.1.1.1",
-                "random_cities": False, "chaos_mode": False, "stop_on_success": False,
-                "probe_candidates": None, "profile_name": "Manual",
-                "quick_find": True}
+        if normal_start:
+            # A plain Start is a scope sweep: routes is None, the server list comes from
+            # load_locations. That is the path the account check must also cover.
+            opts = {"routes": None, "keys": {main.loc_key(l) for l in tasks_locs}, "scoped": True,
+                    "resume": False, "timeout": 2, "settle": 0, "ping_count": 1,
+                    "ping_host": "1.1.1.1", "random_cities": False, "chaos_mode": False,
+                    "stop_on_success": False, "probe_candidates": None, "profile_name": "Manual"}
+        else:
+            opts = {"routes": routes, "keys": set(), "scoped": True, "resume": False,
+                    "timeout": 2, "settle": 0, "ping_count": 1, "ping_host": "1.1.1.1",
+                    "random_cities": False, "chaos_mode": False, "stop_on_success": False,
+                    "probe_candidates": None, "profile_name": "Manual",
+                    "quick_find": True}
         w._run({"tcp": [443]}, opts)
     finally:
         main.LocationManager.load_locations = prev
@@ -499,3 +507,101 @@ def test_the_reactive_skip_fires_when_the_cli_check_failed():
     visited, logs = _drive_quick(paid, None, invalid_on_paid=True)
     assert any("Skipping paid-only servers" in m for m, _t in logs), \
         f"the reactive path did not fire: {[m for m, _ in logs]}"
+
+
+# --- Stop must not throw away a working tunnel ------------------------------------------------
+
+def _drive_stop(carried, stop_during_test):
+    """Run one route through _run with Stop pressed, and report what happened after it."""
+    calls = []
+    logs = []
+    state = {"stop": False}
+
+    class W(main.WindscribeWorker):
+        def __init__(self):
+            super().__init__(app_instance=None)
+            self.app = type("A", (), {
+                "post": lambda _s, *_a, **_k: None,
+                "set_ping": lambda _s, *_a, **_k: None,
+                "add_result_row": lambda _s, *_a, **_k: None,
+                "set_result_reason": lambda _s, *_a, **_k: None,
+                "begin_test": lambda _s, *_a, **_k: None,
+                "job_finished": lambda _s, *_a, **_k: None,
+            })()
+
+        def ensure_disconnected(self):
+            return True
+
+        def run_cli(self, args, timeout=30):
+            if args:
+                calls.append(args[0])
+            if args and args[0] == "status" and state["stop"]:
+                return 0, "Connected to Berlin - Castle"
+            return 0, "Disconnected"
+
+        def wait_for_connection(self, a, b):
+            return True, 1.0
+
+        def tunnel_carries_traffic(self, host, count, expected=None):
+            if stop_during_test:
+                state["stop"] = True
+                self.stop_event.set()         # the real Event _run actually reads
+            return carried, ({"avg": 90.0, "min": 80.0, "max": 99.0, "loss": 0.0}
+                             if carried else None), None
+
+        def log(self, msg, tag="INFO"):
+            logs.append((msg, tag))
+
+        def phase(self, *a, **k):
+            pass
+
+    prev = main.LocationManager.load_locations
+    main.LocationManager.load_locations = staticmethod(
+        lambda: [{"city": "Berlin", "location": "Castle", "country": "Germany", "is_free": True}])
+    try:
+        w = W()
+        opts = {"routes": None, "keys": {"Germany|Berlin|Castle"}, "scoped": True,
+                "resume": False, "timeout": 5, "settle": 0, "ping_count": 1,
+                "ping_host": "1.1.1.1", "random_cities": False, "chaos_mode": False,
+                "stop_on_success": False, "probe_candidates": None, "profile_name": "Manual"}
+        w._run({"stealth": [443]}, opts)
+    finally:
+        main.LocationManager.load_locations = prev
+    return calls, logs
+
+
+def test_stop_while_connected_keeps_the_tunnel():
+    """The user waited for the tunnel; Stop must not hand them back a disconnected machine."""
+    calls, logs = _drive_stop(carried=True, stop_during_test=True)
+    assert "disconnect" not in calls, f"Stop disconnected a working tunnel: {calls}"
+    assert any("Stopped while connected" in m for m, _t in logs), [m for m, _ in logs]
+
+
+def test_stop_while_not_connected_still_disconnects():
+    calls, _logs = _drive_stop(carried=False, stop_during_test=True)
+    assert "disconnect" in calls, f"a Dead-end Stop must clean up: {calls}"
+
+
+# --- Quick Find widens past a narrow forgotten selection ---------------------------------------
+
+def test_a_narrow_scope_still_reaches_the_rest_of_the_list():
+    all_locs = [{"city": f"C{i}", "location": f"n{i}", "country": f"K{i}", "is_free": i % 2 == 0}
+                for i in range(10)]
+    scope = all_locs[:2]
+    routes = main.diag.build_diagonal_quick_routes(scope, all_locs, [("tcp", 443)],
+                                                   max_routes=10, mix_tiers=True)
+    cities = [r["city"] for r in routes]
+    assert cities[:2] == ["C0", "C1"], f"the scope must lead, got {cities[:2]}"
+    assert len(set(cities)) > 2, f"a narrow scope must widen, stuck on {set(cities)}"
+
+
+# --- a plain Start sweep also respects the account type ---------------------------------------
+
+def test_a_normal_start_sweep_also_skips_paid_servers_on_a_free_account():
+    visited, logs = _drive_quick(
+        [{"city": "FreeCity", "location": "free", "country": "KF", "is_free": True},
+         {"city": "PaidCity", "location": "paid", "country": "KP", "is_free": False}],
+        "US East - Ashburn - Bles (Pro)\nUS West - Seattle - Hendrix (Pro)",
+        normal_start=True)
+    assert any("Free Windscribe account" in m for m, _t in logs), [m for m, _ in logs]
+    assert not any("paid" in v for v in visited), f"paid servers were tested: {visited}"

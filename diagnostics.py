@@ -95,6 +95,17 @@ def build_diagonal_quick_routes(scope_locs, all_locs, combos, max_routes=48, rng
     pool = list(scope_locs or all_locs or [])
     if not pool or not combos:
         return []
+        return []
+
+    # A narrow selection the user forgot about used to be repeated for the whole budget: two
+    # cities, forty-eight attempts, nothing else ever tried. Scoped nodes lead, then everything
+    # else fills in, so the search starts where they pointed it without being trapped there.
+    rest = []
+    if scope_locs and all_locs:
+        def _key(l):
+            return (l.get("country", ""), l.get("city", ""), l.get("location", ""))
+        scoped = {_key(l) for l in scope_locs}
+        rest = [l for l in all_locs if _key(l) not in scoped]
 
     def diverse_first(tier):
         """Shuffled, but one node per country before any country repeats."""
@@ -106,12 +117,16 @@ def build_diagonal_quick_routes(scope_locs, all_locs, combos, max_routes=48, rng
             seen.add(country)
         return first + rest
 
+    # The scoped nodes lead; the rest of the list fills in after them.
+    lead = list(pool)
+    tail = list(rest)
+
     if mix_tiers:
         # Diverse-first alone still puts every distinct country ahead of any repeat, so 25 free
         # nodes in 25 countries all beat the first Pro node. Round-robin the two tiers instead,
         # so the opening attempts alternate between free and paid.
-        free = diverse_first([l for l in pool if l.get("is_free")])
-        paid = diverse_first([l for l in pool if not l.get("is_free")])
+        free = diverse_first([l for l in lead if l.get("is_free")])
+        paid = diverse_first([l for l in lead if not l.get("is_free")])
         ordered = []
         while free or paid:
             if free:
@@ -119,9 +134,13 @@ def build_diagonal_quick_routes(scope_locs, all_locs, combos, max_routes=48, rng
             if paid:
                 ordered.append(paid.pop(0))
     else:
-        free = [l for l in pool if l.get("is_free")]
-        paid = [l for l in pool if not l.get("is_free")]
-        ordered = diverse_first(free) + diverse_first(paid)
+        ordered = (diverse_first([l for l in lead if l.get("is_free")])
+                   + diverse_first([l for l in lead if not l.get("is_free")]))
+
+    if tail:
+        # Widen once the scope is used up, still spread across countries.
+        ordered += (diverse_first([l for l in tail if l.get("is_free")])
+                    + diverse_first([l for l in tail if not l.get("is_free")]))
 
     routes = []
     combo_list = list(combos)

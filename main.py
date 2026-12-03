@@ -1389,7 +1389,10 @@ class WindscribeWorker:
             # 25-free-then-paid walk never happens on a Pro account. Runs here, on the worker thread;
             # run_cli can block, and blocking the UI thread for it would freeze the window.
             skip_paid = False
-            if opts.get("quick_find"):
+            # Scope sweeps and Quick Find both test "whatever this account can reach", so both ask
+            # the client once. An explicit route list (Test Starred, a selected-row run) is left
+            # alone: the user named those routes and means them.
+            if opts.get("quick_find") or opts.get("routes") is None:
                 try:
                     code, out = self.run_cli(["locations"], timeout=5)
                 except Exception:
@@ -1504,7 +1507,8 @@ class WindscribeWorker:
                         # The client refused a paid node, which only a Free account does. The
                         # up-front check may have timed out; this evidence needs no extra call, so
                         # act on it and stop burning a timeout per paid server.
-                        if opts.get("quick_find") and not loc.get("is_free") and not skip_paid:
+                        if (not loc.get("is_free") and not skip_paid
+                                and (opts.get("quick_find") or opts.get("routes") is None)):
                             skip_paid = True
                             self.log("Skipping paid-only servers for this free account.", "WARN")
 
@@ -1644,25 +1648,32 @@ class WindscribeWorker:
                     if reason and getattr(self.app, "set_result_reason", None):
                         self.app.post(self.app.set_result_reason, city, node, country, proto, port, reason)
 
-                    if carried and opts["stop_on_success"]:
-                        # A tunnel that drops 40-80% of its packets is not a working connection, it
-                        # is a connection that answers sometimes. Latching onto it left the user
-                        # "connected" and unusable, which is worse than still searching.
-                        loss_ok = diag.route_health(loss) <= 1
-                        if not loss_ok:
-                            self.log(f"Route {route} had {loss:.0f}% packet loss (>35%); "
-                                     f"keeping search going.", "WARN")
-                        else:
+                    if carried:
+                        # An explicit Stop on a working tunnel means "keep this one", not "throw it
+                        # away and leave me disconnected": the user waited for it to come up.
+                        if self.stop_event.is_set():
                             kept_connection = f"{loc_name(city, node)} · {route}"
-                            self.log(f"Stop on success: staying connected to {kept_connection}.",
+                            self.log(f"Stopped while connected; staying on {kept_connection}.",
                                      "SUCCESS")
                             aborted = True
                             break
-
+                        if opts["stop_on_success"]:
+                            # A tunnel that drops 40-80% of its packets is not a working connection,
+                            # it is a connection that answers sometimes. Automatic latching still
+                            # enforces that, even though a manual Stop does not.
+                            loss_ok = diag.route_health(loss) <= 1
+                            if not loss_ok:
+                                self.log(f"Route {route} had {loss:.0f}% packet loss (>35%); "
+                                         f"keeping search going.", "WARN")
+                            else:
+                                kept_connection = f"{loc_name(city, node)} · {route}"
+                                self.log(f"Stop on success: staying connected to {kept_connection}.",
+                                         "SUCCESS")
+                                aborted = True
+                                break
 
                     self.run_cli(["disconnect"])
                     self.stop_event.wait(2)
-
 
                 if self.stop_event.is_set() or aborted or kept_connection:
                     break
@@ -1973,10 +1984,10 @@ class LocationPicker(ctk.CTkToplevel):
         # selection, so ticking one and then unticking it brings the full list back untouched.
         filters = frame(self)
         filters.pack(fill="x", padx=22, pady=(8, 0))
-        self.var_free = ctk.BooleanVar(value=app.last_settings.get("show_free", False))
+        # Free servers are no longer a user-facing filter: the account type is detected from
+        # the client and paid servers are skipped only where the account cannot use them.
         self.var_fav = ctk.BooleanVar(value=app.last_settings.get("show_favourites", False))
-        for var, text, key in ((self.var_free, t("filter_free"), "show_free"),
-                                (self.var_fav, t("filter_favourites"), "show_favourites")):
+        for var, text, key in ((self.var_fav, t("filter_favourites"), "show_favourites"),):
             cb = ctk.CTkCheckBox(filters, text=text, variable=var, font=sans(12), checkbox_width=18,
                                  checkbox_height=18, corner_radius=4, border_width=2,
                                  fg_color=ACCENT, hover_color=ACCENT_HOVER, text_color=TEXT_2,
@@ -2072,8 +2083,6 @@ class LocationPicker(ctk.CTkToplevel):
         out = []
         for country, locs in self.by_country.items():
             locs = [l for l in locs if matches_region(l, self.region)]
-            if self.var_free.get():
-                locs = [l for l in locs if l.get("is_free")]
             if self.var_fav.get():
                 locs = [l for l in locs if loc_key(l) in self.favourites]
             if not locs:
@@ -2089,8 +2098,7 @@ class LocationPicker(ctk.CTkToplevel):
 
     def _on_filter(self, key):
         """Persist the tick and re-render. The selection is untouched by design."""
-        self.app.config_data.setdefault("last_settings", {})[key] = bool(
-            self.var_free.get() if key == "show_free" else self.var_fav.get())
+        self.app.config_data.setdefault("last_settings", {})[key] = bool(self.var_fav.get())
         self.render()
 
     def refresh_favourites(self):
@@ -2159,7 +2167,7 @@ class LocationPicker(ctk.CTkToplevel):
                 self.tree.item(iid, values=("☑" if n else "☐",), tags=("on",) if n else ())
         n = len(self.selected)
         shown = sum(len(locs) for _, locs in self._matches()[0])
-        if self.var_free.get() or self.var_fav.get() or self.entry.get().strip():
+        if self.var_fav.get() or self.entry.get().strip():
             # With a filter active, "199 selected" alone is confusing: say how many of them the
             # filter is actually showing.
             self.lbl_count.configure(text=t("n_shown_selected", shown=num(shown), n=num(n)))
@@ -2461,7 +2469,8 @@ class App(ctk.CTk):
                 self.starred.append({"city": city, "node": node, "country": country,
                                      "proto": "", "port": 0, "ping": None})
         # Sidebar filters narrow the test set itself (unlike the dialog's, which are view-only).
-        self.filter_free = bool(self.last_settings.get("filter_free", False))
+        # Kept as a constant for callers that still ask; the manual toggle is gone.
+        self.filter_free = False
         self.filter_favourites = bool(self.last_settings.get("filter_favourites", False))
         self.best_per_country = bool(self.last_settings.get("best_per_country", False))
         self._probing_routes = None
@@ -2550,8 +2559,6 @@ class App(ctk.CTk):
             locs = self.locations
         # The sidebar filters live here, the one place the test count and the run both read from, so
         # the header and the queue can never disagree about what is being tested.
-        if self.filter_free:
-            locs = [l for l in locs if l.get("is_free")]
         if self.filter_favourites:
             keys = self.starred_keys()
             locs = [l for l in locs if loc_key(l) in keys]
@@ -2698,19 +2705,12 @@ class App(ctk.CTk):
         # Two compact filters that narrow the test set itself, so the count below follows immediately.
         filters = frame(scroll)
         filters.pack(fill="x", padx=px, pady=(6, 0))
-        self.sw_sidebar_free = ctk.CTkSwitch(filters, text=t("sidebar_free"), font=sans(12), text_color=TEXT_2,
-                                             switch_width=34, switch_height=18, width=34, progress_color=ACCENT,
-                                             button_color=TEXT, button_hover_color="#FFFFFF", fg_color=BORDER_2,
-                                             command=lambda: self.set_sidebar_filters())
-        self.sw_sidebar_free.pack(side=start())
         self.sw_sidebar_fav = ctk.CTkSwitch(filters, text=t("sidebar_favourites"), font=sans(12),
                                             text_color=TEXT_2, switch_width=34, switch_height=18, width=34,
                                             progress_color=ACCENT, button_color=TEXT,
                                             button_hover_color="#FFFFFF", fg_color=BORDER_2,
                                             command=lambda: self.set_sidebar_filters())
         self.sw_sidebar_fav.pack(side=start(), padx=pads(14, 0))
-        if self.filter_free:
-            self.sw_sidebar_free.select()
         if self.filter_favourites:
             self.sw_sidebar_fav.select()
 
@@ -4153,7 +4153,6 @@ class App(ctk.CTk):
 
     def set_sidebar_filters(self):
         """Applies the two sidebar switches to the test scope and saves them."""
-        self.filter_free = bool(self.sw_sidebar_free.get())
         self.filter_favourites = bool(self.sw_sidebar_fav.get())
         if self.filter_favourites and not self.starred:
             # Turning it on with nothing starred hides every server and the count reads zero with no
@@ -4555,11 +4554,9 @@ class App(ctk.CTk):
             "random_cities": bool(self.sw_random_cities.get()),
             "stop_on_success": bool(self.sw_stop_success.get()),
             # These two are owned by the location picker; read from the live filters when it is open.
-            "show_free": self._picker_flag("show_free"),
             "show_favourites": self._picker_flag("show_favourites"),
             "starred_routes": self.starred,
             "client_favourites": sorted(self.client_favs),
-            "filter_free": self.filter_free,
             "filter_favourites": self.filter_favourites,
             "best_per_country": self.__dict__.get("best_per_country", False),
             "priority_order": list(self.priority_order),
@@ -4576,7 +4573,7 @@ class App(ctk.CTk):
         """A filter tick owned by the location picker, or the saved value when it is closed."""
         picker = self._picker
         if picker is not None and picker.winfo_exists():
-            return bool(getattr(picker, f"var_{'free' if key == 'show_free' else 'fav'}").get())
+            return bool(picker.var_fav.get())
         return bool(self.last_settings.get(key, False))
 
     def save_all_config(self):
@@ -4741,7 +4738,7 @@ class App(ctk.CTk):
         # On a Pro account, walking every free node before the first Pro node wastes the
         # opening. "Free only" is the user saying they want free servers; otherwise mix.
         routes = diag.build_diagonal_quick_routes(self.scope_locations(), self.locations, combos,
-                                                 mix_tiers=not bool(self.filter_free))
+                                                 mix_tiers=True)
         if not routes:
             self.toast(t("nothing_to_test"), "warn", ms=3600)
             return
@@ -5030,7 +5027,7 @@ class App(ctk.CTk):
             # Quick Find finished (it has no chain): report the free-account case, then drop it.
             invalid = sum(1 for r in self.results if r.get("status") == "INVALID_LOC")
             connected = sum(1 for r in self.results if r.get("status") == "SUCCESS")
-            if invalid >= 3 and not connected and not self.filter_free:
+            if invalid >= 3 and not connected:
                 # Reading this as "the network blocks everything" is the wrong conclusion: the
                 # account simply cannot use these servers. Say the real reason.
                 self.toast(t("quick_free_hint"), "warn", ms=8000)
