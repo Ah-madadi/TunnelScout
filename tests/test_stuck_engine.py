@@ -46,6 +46,9 @@ class FakeStop:
     def wait(self, _secs):
         return False
 
+    def is_set(self):
+        return False        # ensure_disconnected checks Stop between calls
+
 
 class FakeWorker(main.WindscribeWorker):
     """Only the disconnect handshake is exercised here."""
