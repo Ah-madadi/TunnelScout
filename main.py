@@ -1345,7 +1345,11 @@ class WindscribeWorker:
             locations = []
             tasks = []
             for r in explicit:
-                loc = {"city": r["city"], "location": r.get("node", ""), "country": r["country"]}
+                # Carry the tier through: Quick Find decides which servers an account may use
+                # from this flag, and dropping it here made a Free account look identical to
+                # a Pro one, so the paid servers were walked anyway.
+                loc = {"city": r["city"], "location": r.get("node", ""), "country": r["country"],
+                       "is_free": bool(r.get("is_free"))}
                 if loc_key(loc) not in {loc_key(l) for l in locations}:
                     locations.append(loc)
                 tasks.append((loc, r["proto"], int(r["port"])))
@@ -1380,6 +1384,23 @@ class WindscribeWorker:
             total = len(tasks)
             self.log(f"Queued {len(locations)} locations, {total} tests", "HEADER")
 
+            # Quick Find asks the client which servers this account may use. The marker is
+            # account-relative ("you cannot use this"), so it answers the question directly and the
+            # 25-free-then-paid walk never happens on a Pro account. Runs here, on the worker thread;
+            # run_cli can block, and blocking the UI thread for it would freeze the window.
+            skip_paid = False
+            if opts.get("quick_find"):
+                try:
+                    code, out = self.run_cli(["locations"], timeout=5)
+                except Exception:
+                    code, out = -1, ""
+                free_account = diag.detect_free_account_from_locations_cli(out if code == 0 else "")
+                if free_account is True:
+                    skip_paid = True
+                    self.log("Free Windscribe account detected; testing free servers only.", "WARN")
+                elif free_account is False:
+                    self.log("Windscribe Pro account detected; testing all regions.", "INFO")
+
             probe_candidates = opts.get("probe_candidates") or []
             if probe_candidates:
                 combos = [(p, int(port)) for _l, p, port in tasks]
@@ -1389,6 +1410,15 @@ class WindscribeWorker:
 
             for b_idx, batch_tasks in enumerate(batches):
                 is_probe = bool(probe_candidates)
+                if skip_paid:
+                    # Drop paid nodes for this batch and for the run: a Free account cannot use them,
+                    # so walking them burns a timeout each just to record INVALID_LOC.
+                    kept = [t for t in batch_tasks if t[0].get("is_free")]
+                    if kept:
+                        batch_tasks = kept
+                    else:
+                        self.log("No free servers in this batch; using the mixed queue.", "WARN")
+
                 has_next = is_probe and (b_idx + 1 < len(batches))
                 cand_ok = 0
                 cand_protos = set()      # distinct protocols that carried traffic on this server
@@ -1471,6 +1501,13 @@ class WindscribeWorker:
                         self.app.post(self.app.add_result_row, city, node, country, proto, port,
                                       "INVALID_LOC", 0, None, None)
                         fail += 1
+                        # The client refused a paid node, which only a Free account does. The
+                        # up-front check may have timed out; this evidence needs no extra call, so
+                        # act on it and stop burning a timeout per paid server.
+                        if opts.get("quick_find") and not loc.get("is_free") and not skip_paid:
+                            skip_paid = True
+                            self.log("Skipping paid-only servers for this free account.", "WARN")
+
                         if is_probe and has_next:
                             switched_invalid = True
                             self.log(f"Smart Probe: {city} is unavailable on this account; switching server.", "WARN")
@@ -2869,9 +2906,13 @@ class App(ctk.CTk):
                                       font=sans(13, True))
         self.btn_stop.grid(row=0, column=gcol(4, n), padx=pads(8, 0))
         self.btn_stop.grid_remove()
-        self.btn_quick = ghost_button(h, t("quick_find"), self.start_quick_find,
-                                      width=width_for("quick_find", minimum=124), height=40,
-                                      corner_radius=9)
+        # Green, not ghost: Quick Find is the action a non-technical user should reach for, and a
+        # ghost button at the end of the row reads as the least important thing in the header.
+        self.btn_quick = ctk.CTkButton(h, text=t("quick_find"), command=self.start_quick_find,
+                                       width=width_for("quick_find", minimum=124), height=40,
+                                       corner_radius=9, fg_color=GOOD_SOFT, hover_color="#17372B",
+                                       border_width=1, border_color=GOOD, text_color=GOOD_TEXT,
+                                       font=sans(13, True))
         self.btn_quick.grid(row=0, column=gcol(5, n), padx=pads(8, 0))
         Tooltip(self.btn_quick, t("quick_find_tip"))
 
@@ -4697,7 +4738,10 @@ class App(ctk.CTk):
         if not combos:
             self.toast(t("nothing_to_test"), "warn", ms=3600)
             return
-        routes = diag.build_diagonal_quick_routes(self.scope_locations(), self.locations, combos)
+        # On a Pro account, walking every free node before the first Pro node wastes the
+        # opening. "Free only" is the user saying they want free servers; otherwise mix.
+        routes = diag.build_diagonal_quick_routes(self.scope_locations(), self.locations, combos,
+                                                 mix_tiers=not bool(self.filter_free))
         if not routes:
             self.toast(t("nothing_to_test"), "warn", ms=3600)
             return
@@ -4706,8 +4750,8 @@ class App(ctk.CTk):
         self.start_job(
             routes=routes,
             force_stop_on_success=True,
-            overrides={"timeout": 15, "settle": 1, "ping_count": 4,
-                       "chaos_mode": False, "keep_quick_find": True},
+            overrides={"timeout": 15, "settle": 1, "ping_count": 4, "chaos_mode": False,
+                       "keep_quick_find": True, "quick_find": True},
         )
 
     def start_smart_probe(self):
@@ -4929,6 +4973,7 @@ class App(ctk.CTk):
             "ping_count": ping_count, "ping_host": host,
             "random_cities": (bool(o["random_cities"]) if "random_cities" in o
                              else bool(self.sw_random_cities.get())),
+            "quick_find": bool(o.get("quick_find")),
             "chaos_mode": (bool(o["chaos_mode"]) if "chaos_mode" in o
                            else bool(self.sw_chaos.get())),
             # The switch is honoured for a starred run too. It was forced off with the argument that a

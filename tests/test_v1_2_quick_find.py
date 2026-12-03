@@ -353,3 +353,149 @@ def test_the_gate_is_off_when_stop_on_success_is_off():
     _w, logs = _drive_run(ping_loss=75, stop=False)
     assert not any("Stop on success" in m for m, _t in logs)
     assert not any("packet loss" in m for m, _t in logs)
+
+
+# --- free vs pro account handling ---------------------------------------------------------------
+
+def test_detect_free_account_sees_the_pro_markers():
+    out = "\n".join([
+        "US East - Ashburn - Bles Park (10 Gbps) (Pro)",
+        "US West - Seattle - Hendrix (Pro)",
+    ])
+    assert main.diag.detect_free_account_from_locations_cli(out) is True
+
+
+def test_detect_free_account_treats_a_clean_list_as_pro():
+    out = "\n".join(f"US East - City{i} - Node{i} (10 Gbps)" for i in range(12))
+    assert main.diag.detect_free_account_from_locations_cli(out) is False
+
+
+def test_detect_free_account_gives_up_on_nothing_useful():
+    assert main.diag.detect_free_account_from_locations_cli("") is None
+    assert main.diag.detect_free_account_from_locations_cli("   ") is None
+    assert main.diag.detect_free_account_from_locations_cli("Error: unknown command") is None
+    # a handful of lines is not enough evidence either way
+    assert main.diag.detect_free_account_from_locations_cli("A - B - C\nD - E - F") is None
+
+
+def test_mix_tiers_reaches_pro_nodes_in_the_opening_attempts():
+    locs = ([{"city": f"F{i}", "location": f"f{i}", "country": f"KF{i}", "is_free": True}
+             for i in range(25)]
+            + [{"city": f"P{i}", "location": f"p{i}", "country": f"KP{i}", "is_free": False}
+               for i in range(10)])
+    combos = list(main.diag.QUICK_PROBE_COMBOS)
+    mixed = main.diag.build_diagonal_quick_routes(locs, [], combos, max_routes=20, mix_tiers=True)
+    paid_early = [r for r in mixed[:8] if not r["is_free"]]
+    assert paid_early, f"a Pro account must reach a paid node early, got {[(r['city'], r['is_free']) for r in mixed[:8]]}"
+
+
+def test_without_mix_tiers_free_still_leads():
+    locs = ([{"city": f"F{i}", "location": f"f{i}", "country": f"KF{i}", "is_free": True}
+             for i in range(5)]
+            + [{"city": "P0", "location": "p0", "country": "KP", "is_free": False}])
+    routes = main.diag.build_diagonal_quick_routes(locs, [], [("tcp", 443)], max_routes=5)
+    assert all(r["is_free"] for r in routes), "the default still spends its opening on free nodes"
+
+
+def test_every_route_carries_its_tier():
+    locs = [{"city": "F", "location": "f", "country": "KF", "is_free": True},
+            {"city": "P", "location": "p", "country": "KP", "is_free": False}]
+    routes = main.diag.build_diagonal_quick_routes(locs, [], [("tcp", 443)], max_routes=2)
+    assert [r["is_free"] for r in routes] == [True, False]
+
+
+def _drive_quick(tasks_locs, locations_cli_out, invalid_on_paid=False):
+    """Run a quick_find batch through the real _run and report which servers were visited."""
+    visited = []
+    logs = []
+
+    class W(main.WindscribeWorker):
+        def __init__(self):
+            super().__init__(app_instance=None)
+            self.app = type("A", (), {
+                "post": lambda _s, *_a, **_k: None,
+                "set_ping": lambda _s, *_a, **_k: None,
+                "add_result_row": lambda _s, *_a, **_k: None,
+                "set_result_reason": lambda _s, *_a, **_k: None,
+                "begin_test": lambda _s, *_a, **_k: None,
+                "job_finished": lambda _s, *_a, **_k: None,
+            })()
+
+        def ensure_disconnected(self):
+            return True
+
+        def run_cli(self, args, timeout=30):
+            if args and args[0] == "locations":
+                return (0, locations_cli_out) if locations_cli_out is not None else (-1, "")
+            if args and args[0] == "status":
+                last = visited[-1] if visited else ""
+                if invalid_on_paid and "paid" in last:
+                    return 0, "Location does not exist"
+                return 0, "Disconnected"
+            return 0, "Disconnected"
+
+        def wait_for_connection(self, a, b):
+            return False, 0.0          # never connects: we only care which servers were tried
+
+        def tunnel_carries_traffic(self, *a, **k):
+            return False, None, ""
+
+        def log(self, msg, tag="INFO"):
+            logs.append((msg, tag))
+
+        def phase(self, *a, **k):
+            pass
+
+    prev = main.LocationManager.load_locations
+    main.LocationManager.load_locations = staticmethod(lambda: tasks_locs)
+    try:
+        w = W()
+        w.run_cli_orig = w.run_cli
+
+        def run_cli(args, timeout=30):
+            # record every server a connect was attempted against
+            if args and args[0] == "connect":
+                visited.append(args[2] if len(args) > 2 else "")
+            return w.run_cli_orig(args, timeout)
+
+        w.run_cli = run_cli
+        routes = [{"city": l["city"], "node": l["location"], "country": l["country"],
+                   "proto": "tcp", "port": 443, "is_free": l.get("is_free")}
+                  for l in tasks_locs]
+        opts = {"routes": routes, "keys": set(), "scoped": True, "resume": False,
+                "timeout": 2, "settle": 0, "ping_count": 1, "ping_host": "1.1.1.1",
+                "random_cities": False, "chaos_mode": False, "stop_on_success": False,
+                "probe_candidates": None, "profile_name": "Manual",
+                "quick_find": True}
+        w._run({"tcp": [443]}, opts)
+    finally:
+        main.LocationManager.load_locations = prev
+    return visited, logs
+
+
+def test_a_free_account_never_visits_paid_servers():
+    free = [{"city": "FreeCity", "location": "free", "country": "KF", "is_free": True}]
+    paid = [{"city": "PaidCity", "location": "paid", "country": "KP", "is_free": False}]
+    pro_out = "US East - Ashburn - Bles (Pro)\nUS West - Seattle - Hendrix (Pro)"
+    visited, logs = _drive_quick(free + paid, pro_out)
+    assert any("Free Windscribe account" in m for m, _t in logs), \
+        f"the free account was not reported: {[m for m, _ in logs]}"
+    assert not any("paid" in v or "PaidCity" in v for v in visited), \
+        f"a paid server was attempted on a free account: {visited}"
+
+
+def test_a_pro_account_keeps_the_mixed_queue():
+    free = [{"city": "FreeCity", "location": "free", "country": "KF", "is_free": True}]
+    paid = [{"city": "PaidCity", "location": "paid", "country": "KP", "is_free": False}]
+    pro_out = "\n".join(f"US - City{i} - Node{i} (10 Gbps)" for i in range(12))
+    visited, logs = _drive_quick(free + paid, pro_out)
+    assert any("Pro account detected" in m for m, _t in logs), [m for m, _ in logs]
+    assert any("paid" in v for v in visited), f"a Pro account must still try paid servers: {visited}"
+
+
+def test_the_reactive_skip_fires_when_the_cli_check_failed():
+    paid = [{"city": "PaidCity", "location": "paid", "country": "KP", "is_free": False}]
+    # locations fails -> detection returns None, so only the INVALID_LOC path can notice
+    visited, logs = _drive_quick(paid, None, invalid_on_paid=True)
+    assert any("Skipping paid-only servers" in m for m, _t in logs), \
+        f"the reactive path did not fire: {[m for m, _ in logs]}"

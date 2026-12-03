@@ -78,25 +78,26 @@ def quick_probe_combos(available):
     return [c for c in QUICK_PROBE_COMBOS if c in offered]
 
 
-def build_diagonal_quick_routes(scope_locs, all_locs, combos, max_routes=48, rng=None):
+def build_diagonal_quick_routes(scope_locs, all_locs, combos, max_routes=48, rng=None,
+                                mix_tiers=False):
     """Interleave servers and protocol:port pairs so consecutive attempts vary BOTH.
 
     Walking one server through every combo tests the network's reaction to a port, not to a
     server. Walking one combo through every server does the reverse. Changing both each step
     finds a working pair in far fewer attempts, which is the whole point of Quick Find.
 
-    Free servers are tried first, and within that tier country-diverse ones, so the opening
-    attempts also spread across countries rather than hammering one.
+    `mix_tiers` decides what the first attempts are spent on. False puts free nodes first, which
+    is right when the user asked for free servers. True interleaves Pro and Free: on a Pro
+    account, walking 25 crowded free nodes before the first Pro node wastes the opening, which
+    is exactly the wrong trade for someone who is paying for the fast ones.
     """
     rng = rng or random
     pool = list(scope_locs or all_locs or [])
     if not pool or not combos:
         return []
 
-    free = [l for l in pool if l.get("is_free")]
-    paid = [l for l in pool if not l.get("is_free")]
-
     def diverse_first(tier):
+        """Shuffled, but one node per country before any country repeats."""
         rng.shuffle(tier)
         seen, first, rest = set(), [], []
         for loc in tier:
@@ -105,7 +106,22 @@ def build_diagonal_quick_routes(scope_locs, all_locs, combos, max_routes=48, rng
             seen.add(country)
         return first + rest
 
-    ordered = diverse_first(free) + diverse_first(paid)
+    if mix_tiers:
+        # Diverse-first alone still puts every distinct country ahead of any repeat, so 25 free
+        # nodes in 25 countries all beat the first Pro node. Round-robin the two tiers instead,
+        # so the opening attempts alternate between free and paid.
+        free = diverse_first([l for l in pool if l.get("is_free")])
+        paid = diverse_first([l for l in pool if not l.get("is_free")])
+        ordered = []
+        while free or paid:
+            if free:
+                ordered.append(free.pop(0))
+            if paid:
+                ordered.append(paid.pop(0))
+    else:
+        free = [l for l in pool if l.get("is_free")]
+        paid = [l for l in pool if not l.get("is_free")]
+        ordered = diverse_first(free) + diverse_first(paid)
 
     routes = []
     combo_list = list(combos)
@@ -113,8 +129,32 @@ def build_diagonal_quick_routes(scope_locs, all_locs, combos, max_routes=48, rng
         loc = ordered[step % len(ordered)]
         proto, port = combo_list[step % len(combo_list)]
         routes.append({"city": loc["city"], "node": loc.get("location", ""),
-                       "country": loc["country"], "proto": proto, "port": int(port)})
+                       "country": loc["country"], "proto": proto, "port": int(port),
+                       "is_free": bool(loc.get("is_free"))})
     return routes
+
+
+_PRO_LOCATION = re.compile(r"\(Pro\)\s*$")
+
+
+def detect_free_account_from_locations_cli(output):
+    """True when this account is Free, False when Pro, None when the output says nothing.
+
+    `windscribe-cli locations` appends "(Pro)" to servers the *current account* cannot use, so the
+    marker is already account-relative - it is not "this server is a Pro server", it is "you are
+    not entitled to it". Zero markers over a real list therefore means the account is Pro.
+    """
+    if not output or not output.strip():
+        return None
+    server_lines = [ln for ln in output.splitlines() if ln.strip()]
+    if not server_lines:
+        return None
+    if any(_PRO_LOCATION.search(ln) for ln in server_lines):
+        return True
+    # No marker at all is only meaningful over a list that actually looks like one.
+    if len(server_lines) >= 10:
+        return False
+    return None
 
 
 
