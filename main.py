@@ -4735,9 +4735,10 @@ class App(ctk.CTk):
         if not combos:
             self.toast(t("nothing_to_test"), "warn", ms=3600)
             return
-        # On a Pro account, walking every free node before the first Pro node wastes the
-        # opening. "Free only" is the user saying they want free servers; otherwise mix.
-        routes = diag.build_diagonal_quick_routes(self.scope_locations(), self.locations, combos,
+        # The whole pool, not the sidebar scope: Quick Find is the rescue button, and someone
+        # pressing it wants a working server anywhere. Start is the one that honours the exact
+        # selection and the filters. mix_tiers keeps Pro and Free alternating in the opening.
+        routes = diag.build_diagonal_quick_routes(self.locations, self.locations, combos,
                                                  mix_tiers=True)
         if not routes:
             self.toast(t("nothing_to_test"), "warn", ms=3600)

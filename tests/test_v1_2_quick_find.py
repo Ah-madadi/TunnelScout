@@ -605,3 +605,39 @@ def test_a_normal_start_sweep_also_skips_paid_servers_on_a_free_account():
         normal_start=True)
     assert any("Free Windscribe account" in m for m, _t in logs), [m for m, _ in logs]
     assert not any("paid" in v for v in visited), f"paid servers were tested: {visited}"
+
+
+# --- Quick Find ignores the sidebar scope on purpose ------------------------------------------
+
+def test_quick_find_ignores_a_narrow_scope_and_searches_everything():
+    """Start honours the selection; Quick Find is the rescue button and does not."""
+    narrow = [{"city": "OnlyCity", "location": "only", "country": "K1", "is_free": True}]
+    everything = narrow + [
+        {"city": f"C{i}", "location": f"n{i}", "country": f"K{i}", "is_free": i % 2 == 0}
+        for i in range(6)
+    ]
+    app = QuickApp(locations=everything)
+    app.scope_locations = lambda: narrow          # the user ticked one city and forgot
+    app.start_quick_find()
+
+    assert app.jobs, "Quick Find did not launch"
+    _plan, opts = app.jobs[0]
+    cities = {r["city"] for r in opts["routes"]}
+    assert len(cities) > 1, f"Quick Find was trapped in the scope: {cities}"
+    assert "OnlyCity" not in cities or len(cities) > 1, \
+        f"the narrow scope must not be the whole search: {cities}"
+    assert cities <= {l["city"] for l in everything}
+
+
+def test_start_still_honours_the_narrow_scope():
+    """The contrast that makes the previous test meaningful."""
+    narrow = [{"city": "OnlyCity", "location": "only", "country": "K1", "is_free": True}]
+    everything = narrow + [{"city": f"C{i}", "location": f"n{i}", "country": f"K{i}",
+                            "is_free": True} for i in range(6)]
+    app = QuickApp(locations=everything)
+    app.scope_locations = lambda: narrow
+    app.start_job()
+
+    assert app.jobs, "Start did not launch"
+    _plan, opts = app.jobs[0]
+    assert opts.get("routes") is None, "Start builds its scope itself, not from a route list"

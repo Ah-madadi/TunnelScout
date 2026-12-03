@@ -95,7 +95,6 @@ def build_diagonal_quick_routes(scope_locs, all_locs, combos, max_routes=48, rng
     pool = list(scope_locs or all_locs or [])
     if not pool or not combos:
         return []
-        return []
 
     # A narrow selection the user forgot about used to be repeated for the whole budget: two
     # cities, forty-eight attempts, nothing else ever tried. Scoped nodes lead, then everything
