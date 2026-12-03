@@ -23,11 +23,18 @@ throttled and you would otherwise have to test routes by hand.
 
 ## Features
 
+- **Quick Find (one click)** – learns which protocols survive on your network, then sweeps
+  servers with only those and stays connected on the first that works. It searches **every**
+  server, ignoring your location selection and filters, and never changes your protocol
+  settings. **Start** is the button that tests exactly what you picked.
+- **Smart Probe** – tests every client protocol and port on up to three servers and keeps only
+  the combinations that actually carried traffic. One bad server no longer disables a protocol
+  that has a single port (IKEv2, WStunnel); it is only moved down the list.
 - **Automatic testing** – city × protocol × port, with WireGuard, IKEv2, UDP, TCP, Stealth and WStunnel.
 - **Ping & real traffic verification** – measures ping and packet loss through the active tunnel, distinguishing genuine working tunnels from routes that connect and immediately drop (`Dropped`).
 - **Smarter connection verdict** – tracks Windscribe's own tunnel-check progress instead of cutting off slow-but-working handshakes at an arbitrary timeout.
 - **Best routes & ★ Starred tab** – live leaderboard of fastest working routes plus a dedicated **★ Starred** tab to save routes (`server + proto:port`), re-check them with **Test Starred**, sort by status/ping/recency, or **Export / Import** JSON backups.
-- **Free-server & Windscribe favourites filters** – filter by free nodes (`is_free`) or favourites both in the location picker and in the sidebar, and sync favourites directly from the Windscribe client (**Sync with Windscribe**).
+- **Automatic Free/Pro handling** – the client reports which servers the signed-in account can use, so a Free account skips paid-only nodes instead of recording them as unavailable. Nothing to toggle. Favourites can still be filtered, and synced from the client with **Sync with Windscribe**.
 - **Multi-select & dynamic context menu** – `Shift`/`Ctrl`-click or `Ctrl+A` (layout-independent, works on Persian/Russian keyboards too) to test, star/unstar, or copy multiple routes at once.
 - **Up-to-date server list** – one click on **Update list** downloads the current server list from windscribe.com.
 - **Protocol priority, Resume & Stop on first success** – reorder protocols, choose ports, skip already tested routes, or stay connected on the first working route.
@@ -54,11 +61,16 @@ python main.py
 ## Usage
 
 1. Check that the badge at the bottom-left reads **Windscribe CLI ready**. If it doesn't, click it and set the path to `windscribe-cli`.
-2. Under **Locations**, click **Change** (or press `Ctrl+L`). Filter by region, **Free servers only**, or **Favourites only**, click **Sync with Windscribe** to import your client favourites, or search and tick servers. Nothing ticked means every server (after sidebar filters). Click **Update list** to get the newest servers from windscribe.com.
+2. Under **Locations**, click **Change** (or press `Ctrl+L`). Filter by region or **Favourites only**, click **Sync with Windscribe** to import your client favourites, or search and tick servers. Nothing ticked means every server (after sidebar filters). Click **Update list** to get the newest servers from windscribe.com.
 3. Under **Protocols**, turn protocols on or off, use **▲ / ▼** to set the order, and click the ports button to choose ports.
 4. Press **Start** (or `Ctrl+Enter`). Results appear as they come in.
 5. Star useful routes via the top hero button or right-click menu to keep them in the **★ Starred** tab. Use **Test Starred** to quickly re-verify your saved routes, or right-click selected rows to **Test selected** / **Connect**.
 6. Press **Export CSV** (`Ctrl+E`) to save a CSV report, or use **Export / Import** in **★ Starred** to back up your starred routes as JSON.
+
+**Pressing `Stop` on a working tunnel keeps it.** If a test has already connected and is
+carrying traffic, stopping the run leaves you connected to that server - the same as
+`stop_on_success`, except that an explicit Stop is honoured even when the route is lossy.
+A Stop while a connection is still being attempted disconnects cleanly, as before.
 
 ### Keyboard shortcuts
 

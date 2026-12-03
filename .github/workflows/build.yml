@@ -52,6 +52,7 @@ jobs:
           --noconsole
           --name TunnelScout
           --collect-data customtkinter
+          --add-data "assets/fonts:assets/fonts"
           main.py
 
       - name: Copy runtime data

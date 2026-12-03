@@ -159,39 +159,10 @@ def test_no_filter_shows_everything():
     assert len(picker._all()) == 2
 
 
-def test_free_only_keeps_only_the_free_node():
-    picker = FakePicker(THAI, free=True)
-    assert [l["location"] for l in picker._all()] == ["Lumphini"]
-
-
 def test_favourites_only_keeps_the_favourited_node():
     picker = FakePicker(THAI, favourites_only=True, favourites={"Thailand|Bangkok|Old Town"})
     assert [l["location"] for l in picker._all()] == ["Old Town"]
 
-
-def test_both_filters_together_apply_as_an_and():
-    # Lumphini is free but not a favourite; Old Town is a favourite but paid.
-    picker = FakePicker(THAI, free=True, favourites_only=True,
-                         favourites={"Thailand|Bangkok|Old Town"})
-    assert picker._all() == []
-
-
-def test_search_and_filter_compose():
-    picker = FakePicker(THAI, free=True, tokens="bangkok")
-    assert [l["location"] for l in picker._all()] == ["Lumphini"]
-    picker = FakePicker(THAI, free=True, tokens="old")
-    assert picker._all() == [], "the search cannot resurrect a filtered-out node"
-
-
-def test_filters_do_not_touch_the_selection():
-    # Both are view filters: a selected node stays selected while hidden.
-    picker = FakePicker(THAI, free=True)
-    picker.selected = {"Thailand|Bangkok|Old Town"}
-    picker._all()
-    assert picker.selected == {"Thailand|Bangkok|Old Town"}
-
-
-# --- the worker handoff ----------------------------------------------------------------------------
 
 def test_read_favourites_feeds_favourite_keys_directly():
     # The worker parses and hands the parsed list to favourite_keys. Passing the raw CLI text here

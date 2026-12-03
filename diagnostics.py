@@ -3,6 +3,7 @@ import collections
 import json
 import os
 import platform
+import random
 import re
 import subprocess
 import sys
@@ -50,6 +51,131 @@ PROBE_ORDER = [
 
 _PROBE_RANK = {combo: i for i, combo in enumerate(PROBE_ORDER)}
 
+# Quick Find probes this fixed set instead of a slice of PROBE_ORDER. PROBE_ORDER is sorted by
+# yield, and a `[:12]` slice of it never reached udp at all - the fastest protocol on many
+# filtered networks. One entry per protocol keeps the probe short while covering every family.
+# Ordered so the first six attempts test six DIFFERENT families on six different servers.
+# Grouping stealth/udp/wireguard consecutively meant a single blocked family burned the opening.
+QUICK_PROBE_COMBOS = (
+    ("wstunnel", 443),
+    ("udp", 53),
+    ("wireguard", 1194),
+    ("stealth", 443),
+    ("ikev2", 500),
+    ("tcp", 443),
+    ("udp", 1194),
+    ("wireguard", 443),
+    ("stealth", 8443),
+    ("udp", 443),
+    ("wireguard", 53),
+    ("stealth", 587),
+)
+
+
+def quick_probe_combos(available):
+    """QUICK_PROBE_COMBOS filtered to what the client actually offers, in that order."""
+    offered = {(str(p), int(port)) for p, port in available}
+    return [c for c in QUICK_PROBE_COMBOS if c in offered]
+
+
+def build_diagonal_quick_routes(scope_locs, all_locs, combos, max_routes=48, rng=None,
+                                mix_tiers=False):
+    """Interleave servers and protocol:port pairs so consecutive attempts vary BOTH.
+
+    Walking one server through every combo tests the network's reaction to a port, not to a
+    server. Walking one combo through every server does the reverse. Changing both each step
+    finds a working pair in far fewer attempts, which is the whole point of Quick Find.
+
+    `mix_tiers` decides what the first attempts are spent on. False puts free nodes first, which
+    is right when the user asked for free servers. True interleaves Pro and Free: on a Pro
+    account, walking 25 crowded free nodes before the first Pro node wastes the opening, which
+    is exactly the wrong trade for someone who is paying for the fast ones.
+    """
+    rng = rng or random
+    pool = list(scope_locs or all_locs or [])
+    if not pool or not combos:
+        return []
+
+    # A narrow selection the user forgot about used to be repeated for the whole budget: two
+    # cities, forty-eight attempts, nothing else ever tried. Scoped nodes lead, then everything
+    # else fills in, so the search starts where they pointed it without being trapped there.
+    rest = []
+    if scope_locs and all_locs:
+        def _key(l):
+            return (l.get("country", ""), l.get("city", ""), l.get("location", ""))
+        scoped = {_key(l) for l in scope_locs}
+        rest = [l for l in all_locs if _key(l) not in scoped]
+
+    def diverse_first(tier):
+        """Shuffled, but one node per country before any country repeats."""
+        rng.shuffle(tier)
+        seen, first, rest = set(), [], []
+        for loc in tier:
+            country = loc.get("country", "")
+            (rest if country in seen else first).append(loc)
+            seen.add(country)
+        return first + rest
+
+    # The scoped nodes lead; the rest of the list fills in after them.
+    lead = list(pool)
+    tail = list(rest)
+
+    if mix_tiers:
+        # Diverse-first alone still puts every distinct country ahead of any repeat, so 25 free
+        # nodes in 25 countries all beat the first Pro node. Round-robin the two tiers instead,
+        # so the opening attempts alternate between free and paid.
+        free = diverse_first([l for l in lead if l.get("is_free")])
+        paid = diverse_first([l for l in lead if not l.get("is_free")])
+        ordered = []
+        while free or paid:
+            if free:
+                ordered.append(free.pop(0))
+            if paid:
+                ordered.append(paid.pop(0))
+    else:
+        ordered = (diverse_first([l for l in lead if l.get("is_free")])
+                   + diverse_first([l for l in lead if not l.get("is_free")]))
+
+    if tail:
+        # Widen once the scope is used up, still spread across countries.
+        ordered += (diverse_first([l for l in tail if l.get("is_free")])
+                    + diverse_first([l for l in tail if not l.get("is_free")]))
+
+    routes = []
+    combo_list = list(combos)
+    for step in range(max_routes):
+        loc = ordered[step % len(ordered)]
+        proto, port = combo_list[step % len(combo_list)]
+        routes.append({"city": loc["city"], "node": loc.get("location", ""),
+                       "country": loc["country"], "proto": proto, "port": int(port),
+                       "is_free": bool(loc.get("is_free"))})
+    return routes
+
+
+_PRO_LOCATION = re.compile(r"\(Pro\)\s*$")
+
+
+def detect_free_account_from_locations_cli(output):
+    """True when this account is Free, False when Pro, None when the output says nothing.
+
+    `windscribe-cli locations` appends "(Pro)" to servers the *current account* cannot use, so the
+    marker is already account-relative - it is not "this server is a Pro server", it is "you are
+    not entitled to it". Zero markers over a real list therefore means the account is Pro.
+    """
+    if not output or not output.strip():
+        return None
+    server_lines = [ln for ln in output.splitlines() if ln.strip()]
+    if not server_lines:
+        return None
+    if any(_PRO_LOCATION.search(ln) for ln in server_lines):
+        return True
+    # No marker at all is only meaningful over a list that actually looks like one.
+    if len(server_lines) >= 10:
+        return False
+    return None
+
+
+
 DEFAULT_CLIENT_LOG = os.path.expandvars(r"%LOCALAPPDATA%\Windscribe\Windscribe2\client.log") \
     if platform.system() == "Windows" else ""
 
@@ -57,6 +183,11 @@ DEFAULT_CLIENT_LOG = os.path.expandvars(r"%LOCALAPPDATA%\Windscribe\Windscribe2\
 # "Timeout while contacting DNS" and "Connection timed out" on ordinary background chatter, with no
 # route being tested. Only these modules speak for the tunnel itself.
 TUNNEL_MODULES = frozenset({"openvpn", "wireguard", "ikev2", "wstunnel", "stunnel", "connection"})
+
+
+def _is_tunnel_module(mod):
+    """True when a client.log `mod` speaks for the tunnel, not the API layer."""
+    return mod in TUNNEL_MODULES or mod.startswith("conn_")
 
 FAILURE_SIGNALS = (
     (re.compile(r"verifyOpenVpnPeer:\s*could not find owner PID", re.I), "engine_error"),
@@ -91,7 +222,9 @@ def _client_log_message(line):
             obj = None
         if isinstance(obj, dict):
             mod = obj.get("mod") or ""
-            if mod and mod not in TUNNEL_MODULES:
+            # Windscribe also logs per-connection failures under conn_<id> modules, so those
+            # are tunnel evidence too; a filter that only knew protocol names dropped them.
+            if mod and not _is_tunnel_module(mod):
                 return None
             # No `mod` at all: an older/other format. Trust it rather than dropping evidence.
             for key in ("msg", "message", "text"):
@@ -100,7 +233,7 @@ def _client_log_message(line):
                     return msg
             return ""
         mod = _CLIENT_MOD.search(line)
-        if mod and mod.group(1) not in TUNNEL_MODULES:
+        if mod and not _is_tunnel_module(mod.group(1)):
             return None
     return line
 

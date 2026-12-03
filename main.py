@@ -8,6 +8,7 @@ if sys.stderr is None:
     sys.stderr = open(os.devnull, "w")
 
 import csv  # noqa: F401  (kept on main for test monkeypatching of csv.writer)
+import ctypes
 import datetime
 import json
 import platform
@@ -31,7 +32,7 @@ import i18n
 from i18n import num, t, vis
 
 APP_NAME = "TunnelScout"
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 
 # ---------------------------------------------------------------------------
 # Theme
@@ -166,12 +167,51 @@ LOCATIONS_MAX_BYTES = 10 * 1024 * 1024  # a real list is around 1 MB; anything f
 # ones (WireGuard, IKEv2, UDP) are addressed by the client itself. Kept for reference by the tests.
 TCP_PROTOCOLS = ("tcp", "stealth", "wstunnel")
 
+def _font_dir():
+    """Where the bundled fonts live, in source and in a frozen build."""
+    if getattr(sys, "frozen", False):
+        base = getattr(sys, "_MEIPASS", os.path.dirname(sys.executable))
+    else:
+        base = os.path.dirname(os.path.abspath(__file__))
+    return os.path.join(base, "assets", "fonts")
+
+
+def _register_bundled_fonts():
+    """Loads Vazirmatn for this process only, so the user's font list is never touched.
+
+    FR_PRIVATE (0x10) is what keeps it local: AddFontResourceEx makes the face visible to this
+    process and nothing else, so an uninstall cannot leave a stale family behind.
+    """
+    folder = _font_dir()
+    if not os.path.isdir(folder):
+        return []
+    loaded = []
+    for name in sorted(os.listdir(folder)):
+        if not name.lower().endswith((".ttf", ".otf")):
+            continue
+        path = os.path.join(folder, name)
+        try:
+            if IS_WINDOWS:
+                if ctypes.windll.gdi32.AddFontResourceExW(path, 0x10, 0):
+                    loaded.append(path)
+            else:
+                # Tk reads the family by name on other platforms once the file is installed; on
+                # Linux/macOS we simply fall back to the system list rather than shelling out.
+                loaded.append(path)
+        except Exception:
+            pass
+    return loaded
+
+
 def init_fonts(root):
     global SANS, MONO, ICON_FONT
+    _register_bundled_fonts()
     families = set(tkfont.families(root))
     if i18n.LANG == "fa":
-        # One font with Persian glyphs everywhere: Tk splits text at font fallbacks, which breaks RTL ordering.
-        SANS = next((f for f in ("Segoe UI", "Tahoma", "DejaVu Sans") if f in families), SANS)
+        # Vazirmatn first: it carries every Persian glyph itself, so Tk never has to splice in a
+        # fallback font mid-word - which is exactly what reorders RTL text.
+        SANS = next((f for f in ("Vazirmatn", "Vazirmatn Medium", "Segoe UI", "Tahoma", "DejaVu Sans")
+                     if f in families), SANS)
         MONO = SANS
     else:
         SANS = next((f for f in ("IBM Plex Sans", "Segoe UI", "Helvetica Neue", "DejaVu Sans") if f in families),
@@ -564,11 +604,27 @@ class LocationManager:
         return raw
 
     @staticmethod
+    def _last_modified(url):
+        """The Last-Modified header of `url` via HEAD, or None. HEAD avoids downloading the file."""
+        try:
+            req = urllib.request.Request(url, method="HEAD", headers={
+                "User-Agent": f"{APP_NAME}/{APP_VERSION}", "Accept": "application/json"})
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                raw = resp.headers.get("Last-Modified")               # RFC 1123, always GMT
+            if raw:
+                return datetime.datetime.strptime(raw, "%a, %d %b %Y %H:%M:%S %Z")
+        except Exception:
+            pass
+        return None
+
+    @staticmethod
     def _mirror_source_time():
         """When the mirrored locations.json was last committed, as a naive UTC datetime, or None.
 
-        The GitHub API answers with the commit that touched the file; the raw endpoint's Last-Modified
-        header is the fallback because the API is rate limited to 60 requests an hour per IP.
+        The GitHub API names the commit that touched the file and is the accurate answer, but it is
+        rate limited to 60 requests an hour per IP, so the Last-Modified header is the fallback. That
+        header comes from a HEAD request: the point of this call is to avoid transferring a
+        megabyte just to read one date, and downloading the body to read a header defeats it.
         """
         try:
             req = urllib.request.Request(LOCATIONS_GITHUB_API, headers={
@@ -579,15 +635,11 @@ class LocationManager:
             return datetime.datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ")
         except Exception:
             pass
-        try:
-            req = urllib.request.Request(LOCATIONS_MIRRORS[0], headers={
-                "User-Agent": f"{APP_NAME}/{APP_VERSION}", "Accept": "application/json"})
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                raw = resp.headers.get("Last-Modified")               # RFC 1123, always GMT
-            if raw:
-                return datetime.datetime.strptime(raw, "%a, %d %b %Y %H:%M:%S %Z")
-        except Exception:
-            pass
+        # jsDelivr first: raw.githubusercontent sends no Last-Modified on some CDN paths.
+        for url in (LOCATIONS_MIRRORS[1], LOCATIONS_MIRRORS[0]):
+            stamp = LocationManager._last_modified(url)
+            if stamp is not None:
+                return stamp
         return None
 
     @staticmethod
@@ -1181,6 +1233,32 @@ class WindscribeWorker:
             threading.Thread(target=self._disconnect, daemon=True).start()
             return True
 
+    def settle_and_ping(self, ping_host, ping_count, settle, expected):
+        """Settle, ping, and log the measurement. One implementation for every entry point.
+
+        Both _run and _connect_one do exactly this, and they had already drifted apart once: a
+        single Connect skipped Settle entirely and posted the ping to the UI twice. Returns
+        (carried, ping_result, err).
+        """
+        if settle > 0:
+            self.phase(self.SETTLE, "active")
+            self.stop_event.wait(settle)
+            self.phase(self.SETTLE, "done", settle)
+        else:
+            self.phase(self.SETTLE, "skip")
+
+        self.phase(self.PING, "active")
+        t_ping = time.time()
+        carried, result, err = self.tunnel_carries_traffic(ping_host, ping_count, expected=expected)
+        self.phase(self.PING, "done" if carried else "fail", time.time() - t_ping)
+        self.app.post(self.app.set_ping, result)
+        if isinstance(result, dict):
+            self.log(f"Ping avg {result['avg']:.0f} ms (min {result['min']:.0f} / "
+                     f"max {result['max']:.0f}), loss {result['loss']:.0f}%", "INFO")
+        else:
+            self.log(f"Ping failed: {err}", "WARN")
+        return carried, result, err
+
     def _connect_one(self, r, timeout, ping_host="1.1.1.1", settle=0, ping_count=3):
         """Connects to one route and proves it carries traffic.
 
@@ -1227,23 +1305,7 @@ class WindscribeWorker:
             self.phase(self.CONNECT, "done", duration)
             self.log(f"Connected to {r['city']} via {route} in {duration:.2f}s", "SUCCESS")
 
-            if settle > 0:
-                self.phase(self.SETTLE, "active")
-                self.stop_event.wait(settle)
-                self.phase(self.SETTLE, "done", settle)
-            else:
-                self.phase(self.SETTLE, "skip")
-
-            self.phase(self.PING, "active")
-            t_ping = time.time()
-            carried, ping_res, err = self.tunnel_carries_traffic(ping_host, ping_count, expected=expected)
-            self.phase(self.PING, "done" if carried else "fail", time.time() - t_ping)
-            self.app.post(self.app.set_ping, ping_res)
-            if isinstance(ping_res, dict):
-                self.log(f"Ping avg {ping_res['avg']:.0f} ms (min {ping_res['min']:.0f} / "
-                         f"max {ping_res['max']:.0f}), loss {ping_res['loss']:.0f}%", "INFO")
-            else:
-                self.log(f"Ping failed: {err}", "WARN")
+            carried, ping_res, err = self.settle_and_ping(ping_host, ping_count, settle, expected)
 
             # "Connected" with no reply is the flapping case: the tunnel is up while the handshake
             # keeps dying. Ping already carries the fail phase, so Connect is not touched again.
@@ -1283,7 +1345,11 @@ class WindscribeWorker:
             locations = []
             tasks = []
             for r in explicit:
-                loc = {"city": r["city"], "location": r.get("node", ""), "country": r["country"]}
+                # Carry the tier through: Quick Find decides which servers an account may use
+                # from this flag, and dropping it here made a Free account look identical to
+                # a Pro one, so the paid servers were walked anyway.
+                loc = {"city": r["city"], "location": r.get("node", ""), "country": r["country"],
+                       "is_free": bool(r.get("is_free"))}
                 if loc_key(loc) not in {loc_key(l) for l in locations}:
                     locations.append(loc)
                 tasks.append((loc, r["proto"], int(r["port"])))
@@ -1318,6 +1384,26 @@ class WindscribeWorker:
             total = len(tasks)
             self.log(f"Queued {len(locations)} locations, {total} tests", "HEADER")
 
+            # Quick Find asks the client which servers this account may use. The marker is
+            # account-relative ("you cannot use this"), so it answers the question directly and the
+            # 25-free-then-paid walk never happens on a Pro account. Runs here, on the worker thread;
+            # run_cli can block, and blocking the UI thread for it would freeze the window.
+            skip_paid = False
+            # Scope sweeps and Quick Find both test "whatever this account can reach", so both ask
+            # the client once. An explicit route list (Test Starred, a selected-row run) is left
+            # alone: the user named those routes and means them.
+            if opts.get("quick_find") or opts.get("routes") is None:
+                try:
+                    code, out = self.run_cli(["locations"], timeout=5)
+                except Exception:
+                    code, out = -1, ""
+                free_account = diag.detect_free_account_from_locations_cli(out if code == 0 else "")
+                if free_account is True:
+                    skip_paid = True
+                    self.log("Free Windscribe account detected; testing free servers only.", "WARN")
+                elif free_account is False:
+                    self.log("Windscribe Pro account detected; testing all regions.", "INFO")
+
             probe_candidates = opts.get("probe_candidates") or []
             if probe_candidates:
                 combos = [(p, int(port)) for _l, p, port in tasks]
@@ -1327,8 +1413,18 @@ class WindscribeWorker:
 
             for b_idx, batch_tasks in enumerate(batches):
                 is_probe = bool(probe_candidates)
+                if skip_paid:
+                    # Drop paid nodes for this batch and for the run: a Free account cannot use them,
+                    # so walking them burns a timeout each just to record INVALID_LOC.
+                    kept = [t for t in batch_tasks if t[0].get("is_free")]
+                    if kept:
+                        batch_tasks = kept
+                    else:
+                        self.log("No free servers in this batch; using the mixed queue.", "WARN")
+
                 has_next = is_probe and (b_idx + 1 < len(batches))
                 cand_ok = 0
+                cand_protos = set()      # distinct protocols that carried traffic on this server
                 switched_invalid = False
                 aborted = False
                 total = len(batch_tasks)
@@ -1408,6 +1504,14 @@ class WindscribeWorker:
                         self.app.post(self.app.add_result_row, city, node, country, proto, port,
                                       "INVALID_LOC", 0, None, None)
                         fail += 1
+                        # The client refused a paid node, which only a Free account does. The
+                        # up-front check may have timed out; this evidence needs no extra call, so
+                        # act on it and stop burning a timeout per paid server.
+                        if (not loc.get("is_free") and not skip_paid
+                                and (opts.get("quick_find") or opts.get("routes") is None)):
+                            skip_paid = True
+                            self.log("Skipping paid-only servers for this free account.", "WARN")
+
                         if is_probe and has_next:
                             switched_invalid = True
                             self.log(f"Smart Probe: {city} is unavailable on this account; switching server.", "WARN")
@@ -1503,25 +1607,11 @@ class WindscribeWorker:
                         self.log(f"Connected to {loc_name(city, node)} via {route} in {duration:.2f}s",
                                  "SUCCESS")
 
-                        if opts["settle"] > 0:
-                            self.phase(self.SETTLE, "active")
-                            self.stop_event.wait(opts["settle"])
-                            self.phase(self.SETTLE, "done", opts["settle"])
-                        else:
-                            self.phase(self.SETTLE, "skip")
-
-                        self.phase(self.PING, "active")
-                        t0 = time.time()
-                        carried, result, err = self.tunnel_carries_traffic(opts["ping_host"], opts["ping_count"],
-                                                                           expected=cli_server_name(city, node))
-                        self.phase(self.PING, "done" if carried else "fail", time.time() - t0)
-                        self.app.post(self.app.set_ping, result)
-                        if result:
-                            ping_avg, loss = result["avg"], result["loss"]
-                            self.log(f"Ping avg {ping_avg:.0f} ms (min {result['min']:.0f} / max {result['max']:.0f}), "
-                                     f"loss {loss:.0f}%", "INFO")
-                        else:
-                            self.log(f"Ping failed: {err}", "WARN")
+                        carried, result, err = self.settle_and_ping(
+                            opts["ping_host"], opts["ping_count"], opts["settle"],
+                            cli_server_name(city, node))
+                        ping_avg, loss = ((result["avg"], result["loss"])
+                                          if isinstance(result, dict) else (None, None))
 
                         # "Connected" with no packet coming back is the flapping case: Windscribe shows the
                         # tunnel up while the handshake keeps dying. Only a real reply counts as a working route.
@@ -1529,6 +1619,7 @@ class WindscribeWorker:
                             status_str = "SUCCESS"
                             ok += 1
                             cand_ok += 1
+                            cand_protos.add(proto)
                         else:
                             fail += 1
                             # The client said Connected and then the tunnel died. Recording this as
@@ -1557,11 +1648,29 @@ class WindscribeWorker:
                     if reason and getattr(self.app, "set_result_reason", None):
                         self.app.post(self.app.set_result_reason, city, node, country, proto, port, reason)
 
-                    if carried and opts["stop_on_success"]:
-                        kept_connection = f"{loc_name(city, node)} · {route}"
-                        self.log(f"Stop on success: staying connected to {kept_connection}.", "SUCCESS")
-                        aborted = True
-                        break
+                    if carried:
+                        # An explicit Stop on a working tunnel means "keep this one", not "throw it
+                        # away and leave me disconnected": the user waited for it to come up.
+                        if self.stop_event.is_set():
+                            kept_connection = f"{loc_name(city, node)} · {route}"
+                            self.log(f"Stopped while connected; staying on {kept_connection}.",
+                                     "SUCCESS")
+                            aborted = True
+                            break
+                        if opts["stop_on_success"]:
+                            # A tunnel that drops 40-80% of its packets is not a working connection,
+                            # it is a connection that answers sometimes. Automatic latching still
+                            # enforces that, even though a manual Stop does not.
+                            loss_ok = diag.route_health(loss) <= 1
+                            if not loss_ok:
+                                self.log(f"Route {route} had {loss:.0f}% packet loss (>35%); "
+                                         f"keeping search going.", "WARN")
+                            else:
+                                kept_connection = f"{loc_name(city, node)} · {route}"
+                                self.log(f"Stop on success: staying connected to {kept_connection}.",
+                                         "SUCCESS")
+                                aborted = True
+                                break
 
                     self.run_cli(["disconnect"])
                     self.stop_event.wait(2)
@@ -1569,7 +1678,7 @@ class WindscribeWorker:
                 if self.stop_event.is_set() or aborted or kept_connection:
                     break
                 if not is_probe or cand_ok > 0:
-                    break
+                    break            # this candidate gave us something; stop walking servers
                 if has_next and not switched_invalid and batch_tasks:
                     self.log(f"Smart Probe: 0 working routes on {batch_tasks[0][0]['city']}; "
                              f"retrying on another server.", "WARN")
@@ -1875,10 +1984,10 @@ class LocationPicker(ctk.CTkToplevel):
         # selection, so ticking one and then unticking it brings the full list back untouched.
         filters = frame(self)
         filters.pack(fill="x", padx=22, pady=(8, 0))
-        self.var_free = ctk.BooleanVar(value=app.last_settings.get("show_free", False))
+        # Free servers are no longer a user-facing filter: the account type is detected from
+        # the client and paid servers are skipped only where the account cannot use them.
         self.var_fav = ctk.BooleanVar(value=app.last_settings.get("show_favourites", False))
-        for var, text, key in ((self.var_free, t("filter_free"), "show_free"),
-                                (self.var_fav, t("filter_favourites"), "show_favourites")):
+        for var, text, key in ((self.var_fav, t("filter_favourites"), "show_favourites"),):
             cb = ctk.CTkCheckBox(filters, text=text, variable=var, font=sans(12), checkbox_width=18,
                                  checkbox_height=18, corner_radius=4, border_width=2,
                                  fg_color=ACCENT, hover_color=ACCENT_HOVER, text_color=TEXT_2,
@@ -1974,8 +2083,6 @@ class LocationPicker(ctk.CTkToplevel):
         out = []
         for country, locs in self.by_country.items():
             locs = [l for l in locs if matches_region(l, self.region)]
-            if self.var_free.get():
-                locs = [l for l in locs if l.get("is_free")]
             if self.var_fav.get():
                 locs = [l for l in locs if loc_key(l) in self.favourites]
             if not locs:
@@ -1991,8 +2098,7 @@ class LocationPicker(ctk.CTkToplevel):
 
     def _on_filter(self, key):
         """Persist the tick and re-render. The selection is untouched by design."""
-        self.app.config_data.setdefault("last_settings", {})[key] = bool(
-            self.var_free.get() if key == "show_free" else self.var_fav.get())
+        self.app.config_data.setdefault("last_settings", {})[key] = bool(self.var_fav.get())
         self.render()
 
     def refresh_favourites(self):
@@ -2061,7 +2167,7 @@ class LocationPicker(ctk.CTkToplevel):
                 self.tree.item(iid, values=("☑" if n else "☐",), tags=("on",) if n else ())
         n = len(self.selected)
         shown = sum(len(locs) for _, locs in self._matches()[0])
-        if self.var_free.get() or self.var_fav.get() or self.entry.get().strip():
+        if self.var_fav.get() or self.entry.get().strip():
             # With a filter active, "199 selected" alone is confusing: say how many of them the
             # filter is actually showing.
             self.lbl_count.configure(text=t("n_shown_selected", shown=num(shown), n=num(n)))
@@ -2363,7 +2469,8 @@ class App(ctk.CTk):
                 self.starred.append({"city": city, "node": node, "country": country,
                                      "proto": "", "port": 0, "ping": None})
         # Sidebar filters narrow the test set itself (unlike the dialog's, which are view-only).
-        self.filter_free = bool(self.last_settings.get("filter_free", False))
+        # Kept as a constant for callers that still ask; the manual toggle is gone.
+        self.filter_free = False
         self.filter_favourites = bool(self.last_settings.get("filter_favourites", False))
         self.best_per_country = bool(self.last_settings.get("best_per_country", False))
         self._probing_routes = None
@@ -2452,8 +2559,6 @@ class App(ctk.CTk):
             locs = self.locations
         # The sidebar filters live here, the one place the test count and the run both read from, so
         # the header and the queue can never disagree about what is being tested.
-        if self.filter_free:
-            locs = [l for l in locs if l.get("is_free")]
         if self.filter_favourites:
             keys = self.starred_keys()
             locs = [l for l in locs if loc_key(l) in keys]
@@ -2600,19 +2705,12 @@ class App(ctk.CTk):
         # Two compact filters that narrow the test set itself, so the count below follows immediately.
         filters = frame(scroll)
         filters.pack(fill="x", padx=px, pady=(6, 0))
-        self.sw_sidebar_free = ctk.CTkSwitch(filters, text=t("sidebar_free"), font=sans(12), text_color=TEXT_2,
-                                             switch_width=34, switch_height=18, width=34, progress_color=ACCENT,
-                                             button_color=TEXT, button_hover_color="#FFFFFF", fg_color=BORDER_2,
-                                             command=lambda: self.set_sidebar_filters())
-        self.sw_sidebar_free.pack(side=start())
         self.sw_sidebar_fav = ctk.CTkSwitch(filters, text=t("sidebar_favourites"), font=sans(12),
                                             text_color=TEXT_2, switch_width=34, switch_height=18, width=34,
                                             progress_color=ACCENT, button_color=TEXT,
                                             button_hover_color="#FFFFFF", fg_color=BORDER_2,
                                             command=lambda: self.set_sidebar_filters())
         self.sw_sidebar_fav.pack(side=start(), padx=pads(14, 0))
-        if self.filter_free:
-            self.sw_sidebar_free.select()
         if self.filter_favourites:
             self.sw_sidebar_fav.select()
 
@@ -2770,7 +2868,7 @@ class App(ctk.CTk):
     def build_header(self, parent):
         h = frame(parent)
         h.grid(row=0, column=0, sticky="ew")
-        n = 5
+        n = 6
         h.grid_columnconfigure(gcol(0, n), weight=1)
         left = frame(h)
         left.grid(row=0, column=gcol(0, n), sticky=a_start())
@@ -2808,6 +2906,15 @@ class App(ctk.CTk):
                                       font=sans(13, True))
         self.btn_stop.grid(row=0, column=gcol(4, n), padx=pads(8, 0))
         self.btn_stop.grid_remove()
+        # Green, not ghost: Quick Find is the action a non-technical user should reach for, and a
+        # ghost button at the end of the row reads as the least important thing in the header.
+        self.btn_quick = ctk.CTkButton(h, text=t("quick_find"), command=self.start_quick_find,
+                                       width=width_for("quick_find", minimum=124), height=40,
+                                       corner_radius=9, fg_color=GOOD_SOFT, hover_color="#17372B",
+                                       border_width=1, border_color=GOOD, text_color=GOOD_TEXT,
+                                       font=sans(13, True))
+        self.btn_quick.grid(row=0, column=gcol(5, n), padx=pads(8, 0))
+        Tooltip(self.btn_quick, t("quick_find_tip"))
 
     def build_live_card(self, parent):
         c = card(parent)
@@ -3010,12 +3117,11 @@ class App(ctk.CTk):
         self.views["Best routes"] = bf
 
         sf = frame(body, fg_color=CARD)
-        sf.grid_columnconfigure(0, weight=1)
-        sf.grid_rowconfigure(0, weight=1)
         self.starred_tree = self.make_tree(sf, self.STARRED_COLUMNS)
         for key, *_ in self.STARRED_COLUMNS:
             self.starred_tree.heading(self.tree_key(key), command=lambda k=key: self.on_starred_sort(k))
-        self.starred_tree.grid(row=0, column=0, sticky="nsew")
+        # No re-grid here: make_tree already placed this at gcol(0, 2). Gridding column 0
+        # again put the table on top of the scrollbar in Persian and left its own column empty.
         # Same widget the Results tab uses for "nothing here": placed over the table, not above it,
         # so an empty view costs no height and the table always fills the tab.
         self.lbl_starred_empty = ctk.CTkLabel(sf, text="", font=sans(13), text_color=MUTED, fg_color=CARD,
@@ -4047,7 +4153,6 @@ class App(ctk.CTk):
 
     def set_sidebar_filters(self):
         """Applies the two sidebar switches to the test scope and saves them."""
-        self.filter_free = bool(self.sw_sidebar_free.get())
         self.filter_favourites = bool(self.sw_sidebar_fav.get())
         if self.filter_favourites and not self.starred:
             # Turning it on with nothing starred hides every server and the count reads zero with no
@@ -4447,14 +4552,11 @@ class App(ctk.CTk):
             "resume": bool(self.sw_resume.get()),
             "selected": sorted(self.selected_keys),
             "random_cities": bool(self.sw_random_cities.get()),
-            "chaos_mode": bool(self.sw_chaos.get()),
             "stop_on_success": bool(self.sw_stop_success.get()),
             # These two are owned by the location picker; read from the live filters when it is open.
-            "show_free": self._picker_flag("show_free"),
             "show_favourites": self._picker_flag("show_favourites"),
             "starred_routes": self.starred,
             "client_favourites": sorted(self.client_favs),
-            "filter_free": self.filter_free,
             "filter_favourites": self.filter_favourites,
             "best_per_country": self.__dict__.get("best_per_country", False),
             "priority_order": list(self.priority_order),
@@ -4471,7 +4573,7 @@ class App(ctk.CTk):
         """A filter tick owned by the location picker, or the saved value when it is closed."""
         picker = self._picker
         if picker is not None and picker.winfo_exists():
-            return bool(getattr(picker, f"var_{'free' if key == 'show_free' else 'fav'}").get())
+            return bool(picker.var_fav.get())
         return bool(self.last_settings.get(key, False))
 
     def save_all_config(self):
@@ -4559,6 +4661,23 @@ class App(ctk.CTk):
                     plan[proto] = ports
         return plan
 
+    def read_run_settings(self):
+        """timeout / settle / ping_count from the sidebar, clamped, or None when a field is invalid.
+
+        One reader for every run entry point: start_job and connect_result each carried their own
+        copies of these three reads, with different fallbacks for the same field.
+        """
+        timeout = self.read_number(self.entry_timeout, "name_timeout", 3, 300)
+        if timeout is None:
+            return None
+        settle = self.read_number(self.entry_settle, "name_settle", 0, 60)
+        if settle is None:
+            return None
+        ping_count = self.read_number(self.entry_ping_count, "name_pings", 1, 20)
+        if ping_count is None:
+            return None
+        return timeout, settle, ping_count
+
     def read_number(self, widget, name_key, minimum, maximum):
         try:
             value = int(widget.get().strip())
@@ -4589,11 +4708,55 @@ class App(ctk.CTk):
         self.btn_disconnect.configure(state="disabled" if running else "normal")
         if hasattr(self, "btn_smart_probe"):
             self.btn_smart_probe.configure(state="disabled" if running else "normal")
+        if hasattr(self, "btn_quick"):
+            self.btn_quick.configure(state="disabled" if running else "normal")
+
+    # ---------------- Quick Find (v1.2) ----------------
+    def _end_quick_find(self):
+        """Kept for the manual-run cancellation paths; the diagonal search holds no state."""
+        self._quick_find = None
+
+    def start_quick_find(self):
+        """One click: try changing server AND protocol together, keep the first good tunnel.
+
+        One phase on purpose. The old version probed one server through every port, then swept
+        servers with the survivors - two long passes that both re-learned what the diagonal
+        finds in a few attempts. It also never touched the user's protocol plan, and this one
+        does not either: no _probing_routes, so apply_probe_results never runs.
+        """
+        if self.worker.running:
+            return
+        cli = self.refresh_cli_status()
+        if not cli:
+            self.focus_cli_entry()
+            return
+        available = diag.discover_client_combos(cli, DEFAULT_PROTOCOLS)
+        combos = diag.quick_probe_combos(available) or available[:12]
+        if not combos:
+            self.toast(t("nothing_to_test"), "warn", ms=3600)
+            return
+        # The whole pool, not the sidebar scope: Quick Find is the rescue button, and someone
+        # pressing it wants a working server anywhere. Start is the one that honours the exact
+        # selection and the filters. mix_tiers keeps Pro and Free alternating in the opening.
+        routes = diag.build_diagonal_quick_routes(self.locations, self.locations, combos,
+                                                 mix_tiers=True)
+        if not routes:
+            self.toast(t("nothing_to_test"), "warn", ms=3600)
+            return
+        self._probing_routes = None
+        self._quick_find = {"routes": routes}
+        self.start_job(
+            routes=routes,
+            force_stop_on_success=True,
+            overrides={"timeout": 15, "settle": 1, "ping_count": 4, "chaos_mode": False,
+                       "keep_quick_find": True, "quick_find": True},
+        )
 
     def start_smart_probe(self):
         """Probes client protocol:port combinations on up to 3 free/fallback servers."""
         if self.worker.running:
             return
+        self._end_quick_find()
         cli = self.refresh_cli_status()
         if not cli:
             self.focus_cli_entry()
@@ -4683,7 +4846,8 @@ class App(ctk.CTk):
         self.toast(t("probe_done", n=num(len(winners))), "success", ms=6000)
 
     def start_job(self, routes=None, force_stop_on_success=None, timeout_override=None,
-                  probe_candidates=None, ping_count_override=None, settle_override=None):
+                  probe_candidates=None, ping_count_override=None, settle_override=None,
+                  overrides=None):
         """Starts a run over the current scope, or over `routes` when given (the Starred tab).
 
         One code path for both: a starred run is the same pipeline with a pre-built work plan and a
@@ -4695,6 +4859,11 @@ class App(ctk.CTk):
         """
         if self.worker.running:
             return
+        # A manual run always wins: pressing Start (or picking a route to connect) abandons any
+        # Quick Find in flight. Quick Find passes keep_quick_find so its own start_job call does
+        # not cancel the run it is in the middle of setting up.
+        if not (overrides or {}).get("keep_quick_find"):
+            self._end_quick_find()
         if probe_candidates is None:
             self._probing_routes = None
         starred_run = routes is not None
@@ -4729,23 +4898,27 @@ class App(ctk.CTk):
         if not cli:
             self.focus_cli_entry()
             return
-        timeout = self.read_number(self.entry_timeout, "name_timeout", 3, 300)
-        if timeout is None:
+        settings = self.read_run_settings()
+        if settings is None:
             return
+        timeout, settle, ping_count = settings
         if timeout_override is not None:
             timeout = min(timeout, int(timeout_override))
-        settle = self.read_number(self.entry_settle, "name_settle", 0, 60)
-        if settle is None:
-            return
-        ping_count = self.read_number(self.entry_ping_count, "name_pings", 1, 20)
-        if ping_count is None:
-            return
         # Per-run caps, never written back to the config: a probe route already proved it carries
         # traffic, so it does not need the user's full settle and ping budget to prove it again.
         if ping_count_override is not None:
             ping_count = max(1, min(ping_count, int(ping_count_override)))
         if settle_override is not None:
             settle = min(settle, int(settle_override))
+        # A grouped form of the same idea, for a caller that sets several at once (Quick Find).
+        # Same rule: it caps this run and is never written back to config.json.
+        o = overrides or {}
+        if "timeout" in o:
+            timeout = min(timeout, int(o["timeout"]))
+        if "settle" in o:
+            settle = min(settle, int(o["settle"]))
+        if "ping_count" in o:
+            ping_count = max(1, min(ping_count, int(o["ping_count"])))
         host = self.entry_ping_host.get().strip()
         if not valid_ping_host(host):
             self.flag_invalid(self.entry_ping_host, t("bad_host"))
@@ -4764,12 +4937,14 @@ class App(ctk.CTk):
             # prompt and the clear_db() below is the only safe move, because a failed read and an empty
             # database look the same from here and one of them destroys a sweep.
             self.log_message("Could not read the results count; not clearing the database.", "WARN")
-        if not starred_run and not unreadable and not resume and stored and not ask_yes_no(
-                self, t("start_fresh"), t("start_fresh_q", n=num(stored))):
+        skip_prompt = bool(o.get("skip_fresh_prompt"))
+        if (not skip_prompt and not starred_run and not unreadable and not resume and stored
+                and not ask_yes_no(self, t("start_fresh"),
+                                    t("start_fresh_q", n=num(stored)))):
             return
 
         self.save_all_config()
-        if not starred_run and not resume and not unreadable:
+        if not skip_prompt and not starred_run and not resume and not unreadable:
             self.worker.db.clear_db()
         # A starred run never clears the database: it is a health check, and the rows it writes replace
         # the old ones for the same route. Asking "start fresh?" or wiping results would destroy a
@@ -4794,7 +4969,11 @@ class App(ctk.CTk):
             "scoped": True,
             "resume": resume, "timeout": timeout, "settle": settle,
             "ping_count": ping_count, "ping_host": host,
-            "random_cities": bool(self.sw_random_cities.get()), "chaos_mode": bool(self.sw_chaos.get()),
+            "random_cities": (bool(o["random_cities"]) if "random_cities" in o
+                             else bool(self.sw_random_cities.get())),
+            "quick_find": bool(o.get("quick_find")),
+            "chaos_mode": (bool(o["chaos_mode"]) if "chaos_mode" in o
+                           else bool(self.sw_chaos.get())),
             # The switch is honoured for a starred run too. It was forced off with the argument that a
             # health check has to test every route, but that is the caller's decision, not this
             # function's: someone who ticks "stop on first success" wants the first one that works.
@@ -4808,7 +4987,7 @@ class App(ctk.CTk):
         }
         self.worker.cli_cmd = cli
         if not self.worker.start(plan, opts):
-            return                       # a job is already in flight; do not paint a second one
+            return False                # a job is already in flight; do not paint a second one
         self.set_running_ui(True)
         self.show_hero("live")
         self.lbl_caption.configure(text=t("cap_starting").upper(), text_color=ACCENT)
@@ -4820,6 +4999,7 @@ class App(ctk.CTk):
         # Stay on the Starred tab when the user started the run from there, so the pings update live
         # in front of them instead of jumping to Results.
         self.set_view(self.view_after_start())
+        return True
 
     def view_after_start(self):
         """The tab to show when a run begins: the Starred tab if the user is watching it."""
@@ -4844,6 +5024,15 @@ class App(ctk.CTk):
         self.sync_starred_pings()
         probed = self.__dict__.get("_probing_routes")
         self._probing_routes = None
+        if self.__dict__.get("_quick_find") is not None:
+            # Quick Find finished (it has no chain): report the free-account case, then drop it.
+            invalid = sum(1 for r in self.results if r.get("status") == "INVALID_LOC")
+            connected = sum(1 for r in self.results if r.get("status") == "SUCCESS")
+            if invalid >= 3 and not connected:
+                # Reading this as "the network blocks everything" is the wrong conclusion: the
+                # account simply cannot use these servers. Say the real reason.
+                self.toast(t("quick_free_hint"), "warn", ms=8000)
+            self._end_quick_find()
         if probed:
             self.apply_probe_results(probed, stopped=stopped)
         if kept_connection:
@@ -4878,28 +5067,18 @@ class App(ctk.CTk):
         if self.worker.running:
             self.toast(t("wait_run"), "warn")
             return
+        # A deliberate single-route Connect ends any Quick Find chain: the user has taken over.
+        self._end_quick_find()
         cli = self.refresh_cli_status()
         if not cli:
             self.focus_cli_entry()
             return
-        try:
-            timeout = max(3, min(300, int(self.entry_timeout.get().strip())))
-        except ValueError:
-            timeout = 25
-        self.worker.cli_cmd = cli
+        settings = self.read_run_settings()
+        if settings is None:
+            return                       # the bad field is already flagged in the sidebar
+        timeout, settle, ping_count = settings
         host = self.entry_ping_host.get().strip() or "1.1.1.1"
-        # Same clamped parsing as start_job, and the same defaults the fields are created with, so a
-        # nonsense value falls back instead of silently changing what a single Connect does.
-        try:
-            settle = max(0, min(60, int(self.entry_settle.get().strip())))
-        except ValueError:
-            settle = 1
-        try:
-            ping_count = max(1, min(20, int(self.entry_ping_count.get().strip())))
-        except ValueError:
-            ping_count = 5
         if not self.worker.connect_to(r, timeout, host, settle, ping_count):
-            return                       # already testing something; keep the current state
             return                       # already testing something; keep the current state
         self.set_connected(None)
         self.set_running_ui(True)
@@ -5047,6 +5226,7 @@ class App(ctk.CTk):
                 pass
 
     def on_close(self):
+        self._end_quick_find()
         if self.worker.running:
             if not ask_yes_no(self, t("quit"), t("quit_q")):
                 return
