@@ -4859,9 +4859,9 @@ class App(ctk.CTk):
         """
         if self.worker.running:
             return
-        # A manual run always wins: any Quick Find chain in flight is abandoned here. The
-        # framework's own two calls pass keep_quick_find, or Phase 1 would wipe its own state
-        # before it ran and never chain into Phase 2.
+        # A manual run always wins: pressing Start (or picking a route to connect) abandons any
+        # Quick Find in flight. Quick Find passes keep_quick_find so its own start_job call does
+        # not cancel the run it is in the middle of setting up.
         if not (overrides or {}).get("keep_quick_find"):
             self._end_quick_find()
         if probe_candidates is None:
