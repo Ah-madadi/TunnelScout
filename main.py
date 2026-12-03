@@ -822,43 +822,35 @@ class WindscribeWorker:
     def run_cli(self, args, timeout=30):
         """Runs the client CLI and returns (code, stdout). Never blocks past `timeout`.
 
-        stdout/stderr go to temp FILES, not pipes. With capture_output=True, subprocess.run()
-        waits not just for the CLI to exit but for the pipe to reach EOF, and any child the CLI
-        leaves behind inherits that pipe. Starting Windscribe's GUI is exactly that: the CLI
-        returns, the GUI keeps the handle, and run() then blocks for as long as that process
-        lives - `timeout` does not save you, because the wait is in communicate()'s drain, not
-        in wait(). Measured on this machine: a 5-second timeout had not returned after 180
-        seconds, which is the "stuck in Disconnecting" the app showed on a cold start.
-        Files have no such coupling: whoever holds the handle, reading them is a plain read.
+        stdout/stderr go to a FILE, not a pipe. With capture_output=True, subprocess.run() waits
+        for the pipe to reach EOF as well as for the CLI to exit, and a child the CLI leaves
+        behind inherits that pipe - so the wait lasts as long as that child does. Measured here:
+        a 4-second timeout returned after 30 seconds because a surviving child held the handle,
+        and the app sat in "Disconnecting" the whole time with no way for Stop to get in.
+
+        One file per worker, reopened and truncated per call. A per-call temp file leaked
+        whenever a child still held it, because Windows refuses to delete an open file and the
+        cleanup below swallows the error.
         """
         cmd = [self.cli_cmd] + args
-        out_path = err_path = None
+        if getattr(self, "_cli_out_path", None) is None:
+            fd, self._cli_out_path = tempfile.mkstemp(prefix="ts_cli_", suffix=".log")
+            os.close(fd)
         try:
-            fd, out_path = tempfile.mkstemp(prefix="ts_cli_", suffix=".out")
-            os.close(fd)
-            fd, err_path = tempfile.mkstemp(prefix="ts_cli_", suffix=".err")
-            os.close(fd)
-            with open(out_path, "w", encoding="utf-8", errors="replace") as out_f, \
-                    open(err_path, "w", encoding="utf-8", errors="replace") as err_f:
-                result = subprocess.run(cmd, stdout=out_f, stderr=err_f,
+            with open(self._cli_out_path, "w", encoding="utf-8", errors="replace") as out_f:
+                result = subprocess.run(cmd, stdout=out_f, stderr=subprocess.STDOUT,
                                         timeout=timeout, **hidden_process_kwargs())
             self.consecutive_timeouts = 0
-            with open(out_path, encoding="utf-8", errors="replace") as f:
+            with open(self._cli_out_path, encoding="utf-8", errors="replace") as f:
                 return result.returncode, f.read()
         except subprocess.TimeoutExpired:
             self.consecutive_timeouts += 1
+            self.log(f"CLI did not answer within {timeout}s: {' '.join(args)}", "WARN")
             return -1, ""
         except Exception as e:
             self.consecutive_timeouts = 0
             self.log(f"CLI Error: {e}", "FAILURE")
             return -1, ""
-        finally:
-            for path in (out_path, err_path):
-                if path:
-                    try:
-                        os.remove(path)
-                    except OSError:
-                        pass
 
     def engine_is_hung(self):
         """True when the CLI has stopped answering altogether.
@@ -1208,10 +1200,15 @@ class WindscribeWorker:
         answers in about 0.17 s; 10 s is already generous, and five of those plus the waits is a
         hard ceiling of a minute rather than the seven and a half minutes it used to allow.
         """
-        for _ in range(3):
+        started = time.time()
+        for attempt in range(3):
             if self.stop_event.is_set():
+                self.log("Stop pressed; abandoning the disconnect.", "WARN")
                 return False
             _, out = self.run_cli(["status"], timeout=10)
+            self.log(f"Disconnect check {attempt + 1}/3: "
+                     f"{'disconnected' if self.is_disconnected_output(out) else 'still connected'}"
+                     f" ({time.time() - started:.0f}s)", "INFO")
             # A dead engine also reads as "nothing is tunnelled", so there is nothing to disconnect.
             # Recovery is deliberately NOT done here: this runs at the top of every test, and
             # restarting Windscribe from here would bypass MAX_STUCK_RECOVERIES and turn a stuck
@@ -1219,8 +1216,10 @@ class WindscribeWorker:
             if self.is_disconnected_output(out):
                 return True
             if self.engine_is_hung():
+                self.log("CLI stopped answering; leaving the disconnect to the run loop.", "WARN")
                 return False
             if self.stop_event.is_set():
+                self.log("Stop pressed; abandoning the disconnect.", "WARN")
                 return False
             self.run_cli(["firewall", "off"], timeout=10)
             if self.engine_is_hung():
@@ -1231,9 +1230,13 @@ class WindscribeWorker:
             if self.stop_event.wait(2):
                 return False
         if self.stop_event.is_set():
+            self.log("Stop pressed; abandoning the disconnect.", "WARN")
             return False
         _, out = self.run_cli(["status"], timeout=10)
-        return self.is_disconnected_output(out)
+        done = self.is_disconnected_output(out)
+        self.log(f"Disconnect gave up after {time.time() - started:.0f}s: "
+                 f"{'clean' if done else 'still connected'}", "WARN" if not done else "INFO")
+        return done
 
     # -- job control --
     def start(self, work_plan, opts):
