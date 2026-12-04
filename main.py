@@ -238,6 +238,18 @@ def icon_font(size=13):
     return (ICON_FONT or SANS, size)
 
 
+# Every on/off switch on the Options panel: (widget attribute, settings key).
+# gather_config_data and apply_config_to_ui both walk this one list, so a switch cannot be
+# drawn in the UI and then silently dropped on save - which is what happened to "Shuffle
+# every test" (sw_chaos): it was restored on load but never written, so it always came back off.
+SWITCH_SETTINGS = (
+    ("sw_resume", "resume"),
+    ("sw_random_cities", "random_cities"),
+    ("sw_chaos", "chaos_mode"),
+    ("sw_stop_success", "stop_on_success"),
+)
+
+
 def hidden_process_kwargs():
     """Keeps console windows from flashing up on Windows."""
     if IS_WINDOWS:
@@ -4557,8 +4569,8 @@ class App(ctk.CTk):
         self.set_entry(self.entry_ping_count, s.get("ping_count", "5"))
         self.update_timing_summary()
 
-        for sw, key in ((self.sw_resume, "resume"), (self.sw_random_cities, "random_cities"),
-                        (self.sw_chaos, "chaos_mode"), (self.sw_stop_success, "stop_on_success")):
+        for attr, key in SWITCH_SETTINGS:
+            sw = getattr(self, attr)
             sw.select() if s.get(key, False) else sw.deselect()
 
         keys = set(s.get("selected") or [])
@@ -4595,10 +4607,7 @@ class App(ctk.CTk):
             "settle": self.entry_settle.get().strip(),
             "ping_host": self.entry_ping_host.get().strip(),
             "ping_count": self.entry_ping_count.get().strip(),
-            "resume": bool(self.sw_resume.get()),
             "selected": sorted(self.selected_keys),
-            "random_cities": bool(self.sw_random_cities.get()),
-            "stop_on_success": bool(self.sw_stop_success.get()),
             # These two are owned by the location picker; read from the live filters when it is open.
             "show_favourites": self._picker_flag("show_favourites"),
             "starred_routes": self.starred,
@@ -4613,6 +4622,8 @@ class App(ctk.CTk):
                 "enabled": bool(p_var.get()),
                 "ports": {str(p): bool(v.get()) for p, v in self.port_vars[proto].items()},
             }
+        for attr, key in SWITCH_SETTINGS:
+            data[key] = bool(getattr(self, attr).get())
         return data
 
     def _picker_flag(self, key):
