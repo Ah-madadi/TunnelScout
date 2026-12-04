@@ -95,6 +95,14 @@ A Stop while a connection is still being attempted disconnects cleanly, as befor
 | Pings per test | Number of pings per successful connection (1–20) |
 | Connect timeout | How long to wait for a connection, in seconds (3–300) |
 | Settle delay | Pause after connecting, before pinging (0–60 s) |
+| Skip already tested | Keep stored results and test only what is missing |
+| Shuffle cities | Test cities in random order |
+| Shuffle every test | Randomise the whole server × protocol × port queue, not just the cities |
+| Stop on first success | End the run as soon as one route works, and stay connected |
+
+All of these are remembered between runs, along with your locations, protocols, favourites and
+profiles, in `config.json`. **Stop** is how you end a run: if a tunnel is already up when you press
+it, the tunnel is kept rather than dropped.
 
 ### Automatic recovery & logging
 

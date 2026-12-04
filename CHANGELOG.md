@@ -1,0 +1,91 @@
+# Changelog
+
+All notable changes to TunnelScout, newest first. Versions follow
+[Semantic Versioning](https://semver.org/): a patch release fixes behaviour without changing how the
+app is used, a minor release adds features, a major release changes or removes something existing
+setups rely on.
+
+## 1.2.1
+
+Fixes a cold-start hang, a Stop button that could not respond, and a switch that forgot itself.
+
+### Fixed
+
+- **Connecting could hang for ever on a cold start, stuck in "Disconnecting".** The CLI runner
+  captured output through a pipe, and a process the CLI starts (the Windscribe GUI) inherits that
+  pipe and holds it open. The runner then waits for the pipe to close rather than for the command to
+  finish, so `timeout` had no effect and the worker thread blocked inside a call that could not
+  return. Output now goes to a file, which has no such coupling. On the first cold start after the
+  change the disconnect step completed in 5 seconds.
+- **Stop did nothing while that call was blocked.** Since the thread was stuck inside a call that
+  never returned, pressing Stop could not be noticed. Stop is now checked between CLI calls rather
+  than after a group of them, and `ensure_disconnected` gives up after three short attempts instead
+  of five long ones — about a minute in the worst case, down from over eight.
+- **"Shuffle every test" turned itself off on every restart.** The switch was drawn and restored,
+  but its value was never written when the app saved its settings, so closing the app dropped it
+  while every other switch remembered itself. Saving and restoring now share one list of switches,
+  so a control cannot be half-wired again.
+
+### Added
+
+- The disconnect step now records what it did — each attempt with a timestamp, and which of the
+  three reasons ended it (Stop pressed, the client stopped answering, or still connected). A stuck
+  run can now be read from the log instead of guessed at.
+- `tests/test_cli_timeout.py` and `tests/test_settings_round_trip.py` cover both fixes. The timeout
+  test reproduces the inherited-pipe case specifically; it hangs the previous implementation for its
+  full 20-second join window and passes in 0.3 seconds with the fix.
+
+## 1.2.0
+
+Adds Quick Find, automatic Free/Pro handling, and a bundled Persian font.
+
+### Added
+
+- **Quick Find** — one click tests server and protocol together, walking country-diverse servers
+  across all six protocol families, and stops on the first tunnel that actually works. It searches
+  the whole server pool regardless of the sidebar's picked locations, so it always answers "is there
+  any way out of this network".
+- Automatic Free vs Pro account detection, so a free account is not spent on paid-only servers.
+- Vazirmatn is bundled and registered privately for the process, so Persian text renders in the app's
+  own font without installing anything system-wide.
+- `Stop` keeps a working tunnel: stopping after a successful test leaves the connection up instead of
+  dropping it.
+
+### Fixed
+
+- Quick Find no longer leaves the user's protocol settings rewritten after a run.
+- The Starred tab lays itself out once instead of twice, and its scrollbar sits on the correct edge
+  in Persian.
+- A tunnel that drops most packets is refused rather than kept as a success.
+
+## 1.1.0
+
+Adds Smart Probe and turns the log into a source of diagnosis.
+
+### Added
+
+- **Smart Probe** — a quick pass over protocol families to find which ones survive on the current
+  network, then a narrowed sweep of only those.
+- Failure diagnosis from the Windscribe client log, restricted to the tunnel's own modules so
+  background noise cannot invent a reason.
+- `Best per country` view, and a Support report the user can attach to a bug report.
+- Route ranking by measured health.
+
+### Fixed
+
+- The server list refreshes daily without ever being downgraded by a slower mirror.
+- Single-port protocols are no longer dropped from the plan.
+- The server list can be fetched past a network that blocks the primary source.
+
+## 1.0.0
+
+First release under the TunnelScout name.
+
+### Added
+
+- Battery of tunnel tests across servers, protocols and ports, with ping, packet loss, and
+  connection time recorded per route.
+- Results table with sorting, filtering and starred routes.
+- Persian, English and Russian interfaces, with full right-to-left layout.
+- Single `Connect` that runs through the same phases as a batch test, and reports why it failed.
+- Scoped runs: test only the locations, favourites or starred routes you pick.

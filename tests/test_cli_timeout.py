@@ -2,9 +2,10 @@
 
 This guards a bug that only shows on a cold start: windscribe-cli spawns the GUI, the GUI
 inherits the CLI's output handles, and with pipes that means subprocess.run() waits for a
-handle that stays open for the life of the GUI. `timeout` does not help - measured at over
-180 seconds against a 5-second timeout - and the app sat in "Disconnecting" forever while
-Stop also could not get through.
+handle that stays open for the life of the GUI. `timeout` is not bypassed - it fires only
+once the last holder of the handle dies. Measured here with a 4-second timeout and a 30-second
+child: returned after 30.1 seconds. The app sat in "Disconnecting" that whole time, and Stop
+could not get through either, because the worker thread was blocked inside the call.
 """
 import os
 import sys

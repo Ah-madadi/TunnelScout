@@ -33,7 +33,7 @@ import i18n
 from i18n import num, t, vis
 
 APP_NAME = "TunnelScout"
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.2.1"
 
 # ---------------------------------------------------------------------------
 # Theme
