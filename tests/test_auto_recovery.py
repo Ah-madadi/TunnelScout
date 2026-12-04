@@ -11,6 +11,9 @@ class FakeStop:
     def wait(self, _secs):
         return False
 
+    def is_set(self):
+        return False        # ensure_disconnected checks Stop between calls
+
 
 class StuckWorker(main.WindscribeWorker):
     """Reports the stuck state and records whether it was asked to recover."""

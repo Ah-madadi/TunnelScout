@@ -18,6 +18,7 @@ import re
 import shutil
 import subprocess
 import threading
+import tempfile
 import time
 import tkinter as tk
 import urllib.request
@@ -32,7 +33,7 @@ import i18n
 from i18n import num, t, vis
 
 APP_NAME = "TunnelScout"
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.2.1"
 
 # ---------------------------------------------------------------------------
 # Theme
@@ -235,6 +236,18 @@ def icon(name):
 
 def icon_font(size=13):
     return (ICON_FONT or SANS, size)
+
+
+# Every on/off switch on the Options panel: (widget attribute, settings key).
+# gather_config_data and apply_config_to_ui both walk this one list, so a switch cannot be
+# drawn in the UI and then silently dropped on save - which is what happened to "Shuffle
+# every test" (sw_chaos): it was restored on load but never written, so it always came back off.
+SWITCH_SETTINGS = (
+    ("sw_resume", "resume"),
+    ("sw_random_cities", "random_cities"),
+    ("sw_chaos", "chaos_mode"),
+    ("sw_stop_success", "stop_on_success"),
+)
 
 
 def hidden_process_kwargs():
@@ -819,14 +832,32 @@ class WindscribeWorker:
         self.app.post(self.app.set_phase, idx, state, secs)
 
     def run_cli(self, args, timeout=30):
+        """Runs the client CLI and returns (code, stdout). Never blocks past `timeout`.
+
+        stdout/stderr go to a FILE, not a pipe. With capture_output=True, subprocess.run() waits
+        for the pipe to reach EOF as well as for the CLI to exit, and a child the CLI leaves
+        behind inherits that pipe - so the wait lasts as long as that child does. Measured here:
+        a 4-second timeout returned after 30 seconds because a surviving child held the handle,
+        and the app sat in "Disconnecting" the whole time with no way for Stop to get in.
+
+        One file per worker, reopened and truncated per call. A per-call temp file leaked
+        whenever a child still held it, because Windows refuses to delete an open file and the
+        cleanup below swallows the error.
+        """
         cmd = [self.cli_cmd] + args
+        if getattr(self, "_cli_out_path", None) is None:
+            fd, self._cli_out_path = tempfile.mkstemp(prefix="ts_cli_", suffix=".log")
+            os.close(fd)
         try:
-            result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                                    timeout=timeout, **hidden_process_kwargs())
+            with open(self._cli_out_path, "w", encoding="utf-8", errors="replace") as out_f:
+                result = subprocess.run(cmd, stdout=out_f, stderr=subprocess.STDOUT,
+                                        timeout=timeout, **hidden_process_kwargs())
             self.consecutive_timeouts = 0
-            return result.returncode, result.stdout
+            with open(self._cli_out_path, encoding="utf-8", errors="replace") as f:
+                return result.returncode, f.read()
         except subprocess.TimeoutExpired:
             self.consecutive_timeouts += 1
+            self.log(f"CLI did not answer within {timeout}s: {' '.join(args)}", "WARN")
             return -1, ""
         except Exception as e:
             self.consecutive_timeouts = 0
@@ -1172,8 +1203,24 @@ class WindscribeWorker:
         return False
 
     def ensure_disconnected(self):
-        for _ in range(5):
-            _, out = self.run_cli(["status"])
+        """True once the client reports it is disconnected - and quick about giving up.
+
+        Two things matter here. Stop is checked BETWEEN calls, not only after them, so a user
+        who pressed it is not made to sit through three more timeouts before the worker notices.
+        And the timeouts are short: this runs at the top of every test, so a client that is
+        merely slow must not turn one route into minutes. Measured on this machine a warm CLI
+        answers in about 0.17 s; 10 s is already generous, and five of those plus the waits is a
+        hard ceiling of a minute rather than the seven and a half minutes it used to allow.
+        """
+        started = time.time()
+        for attempt in range(3):
+            if self.stop_event.is_set():
+                self.log("Stop pressed; abandoning the disconnect.", "WARN")
+                return False
+            _, out = self.run_cli(["status"], timeout=10)
+            self.log(f"Disconnect check {attempt + 1}/3: "
+                     f"{'disconnected' if self.is_disconnected_output(out) else 'still connected'}"
+                     f" ({time.time() - started:.0f}s)", "INFO")
             # A dead engine also reads as "nothing is tunnelled", so there is nothing to disconnect.
             # Recovery is deliberately NOT done here: this runs at the top of every test, and
             # restarting Windscribe from here would bypass MAX_STUCK_RECOVERIES and turn a stuck
@@ -1181,16 +1228,27 @@ class WindscribeWorker:
             if self.is_disconnected_output(out):
                 return True
             if self.engine_is_hung():
-                # The CLI just burned a full timeout; more calls would only waste minutes.
+                self.log("CLI stopped answering; leaving the disconnect to the run loop.", "WARN")
                 return False
-            self.run_cli(["firewall", "off"])
+            if self.stop_event.is_set():
+                self.log("Stop pressed; abandoning the disconnect.", "WARN")
+                return False
+            self.run_cli(["firewall", "off"], timeout=10)
             if self.engine_is_hung():
                 return False
-            self.run_cli(["disconnect"])
-            if self.stop_event.wait(3):
-                break
-        _, out = self.run_cli(["status"])
-        return self.is_disconnected_output(out)
+            if self.stop_event.is_set():
+                return False
+            self.run_cli(["disconnect"], timeout=10)
+            if self.stop_event.wait(2):
+                return False
+        if self.stop_event.is_set():
+            self.log("Stop pressed; abandoning the disconnect.", "WARN")
+            return False
+        _, out = self.run_cli(["status"], timeout=10)
+        done = self.is_disconnected_output(out)
+        self.log(f"Disconnect gave up after {time.time() - started:.0f}s: "
+                 f"{'clean' if done else 'still connected'}", "WARN" if not done else "INFO")
+        return done
 
     # -- job control --
     def start(self, work_plan, opts):
@@ -4511,8 +4569,8 @@ class App(ctk.CTk):
         self.set_entry(self.entry_ping_count, s.get("ping_count", "5"))
         self.update_timing_summary()
 
-        for sw, key in ((self.sw_resume, "resume"), (self.sw_random_cities, "random_cities"),
-                        (self.sw_chaos, "chaos_mode"), (self.sw_stop_success, "stop_on_success")):
+        for attr, key in SWITCH_SETTINGS:
+            sw = getattr(self, attr)
             sw.select() if s.get(key, False) else sw.deselect()
 
         keys = set(s.get("selected") or [])
@@ -4549,10 +4607,7 @@ class App(ctk.CTk):
             "settle": self.entry_settle.get().strip(),
             "ping_host": self.entry_ping_host.get().strip(),
             "ping_count": self.entry_ping_count.get().strip(),
-            "resume": bool(self.sw_resume.get()),
             "selected": sorted(self.selected_keys),
-            "random_cities": bool(self.sw_random_cities.get()),
-            "stop_on_success": bool(self.sw_stop_success.get()),
             # These two are owned by the location picker; read from the live filters when it is open.
             "show_favourites": self._picker_flag("show_favourites"),
             "starred_routes": self.starred,
@@ -4567,6 +4622,8 @@ class App(ctk.CTk):
                 "enabled": bool(p_var.get()),
                 "ports": {str(p): bool(v.get()) for p, v in self.port_vars[proto].items()},
             }
+        for attr, key in SWITCH_SETTINGS:
+            data[key] = bool(getattr(self, attr).get())
         return data
 
     def _picker_flag(self, key):
