@@ -1253,6 +1253,10 @@ class WindscribeWorker:
                         continue
 
                 total = len(batch_tasks)
+                # Whether this batch can be filtered at all. If the up-front account check failed and
+                # the first INVALID_LOC flips skip_paid mid-batch, the remaining paid nodes in THIS
+                # batch must still be skipped - but only when there is something left to run.
+                has_free_in_batch = any(t[0].get("is_free") for t in batch_tasks)
                 if b_idx > 0 and batch_tasks:
                     cand = batch_tasks[0][0]
                     self.log(f"Smart Probe: trying fallback server {cand['city']} ({cand['country']})", "HEADER")
@@ -1260,6 +1264,12 @@ class WindscribeWorker:
                 for i, (loc, proto, port) in enumerate(batch_tasks, 1):
                     if self.stop_event.is_set():
                         break
+
+                    # skip_paid can be flipped by the INVALID_LOC branch below, long after this
+                    # batch was built. Without this, the rest of a mixed batch marched on into
+                    # servers a Free account cannot use, one timeout each.
+                    if skip_paid and not loc.get("is_free") and has_free_in_batch:
+                        continue
 
                     city, node, country = loc["city"], loc["location"], loc["country"]
                     route = f"{proto}:{port}"
