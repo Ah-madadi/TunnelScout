@@ -5,6 +5,30 @@ All notable changes to TunnelScout, newest first. Versions follow
 app is used, a minor release adds features, a major release changes or removes something existing
 setups rely on.
 
+## 1.4.0
+
+Splits the file into three modules, makes the Start button tell the truth, and closes two of the
+accessibility gaps the project had written down.
+
+### Added
+
+- **High contrast theme**, next to the language switch: a black background with a bright foreground
+  where body and secondary text clear WCAG AAA. It is saved with your settings and applied by
+  relaunching, so it cannot interrupt a run in progress.
+- **Tooltips appear on keyboard focus**, not only on hover, and Escape or leaving the control
+  dismisses them. A hint nobody can reach with a keyboard is not a hint.
+- `DatabaseManager.tested_route_keys()` returns every route that already has a verdict in one query.
+
+### Changed
+
+- **The Start button now says how many tests it will actually run.** With "Skip already tested" on,
+  it used to promise the whole scope (7,128) and then do 40 - the switch looked broken from the
+  outside. It now uses the same rule the run does, and toggling the switch updates it immediately.
+- `main.py` is split into `worker.py` (the test loop) and `widgets.py` (the phase bar, the hover
+  hint, the location picker), roughly halving the file. Both read main's globals through `host`,
+  so the existing tests - and the high-contrast palette - keep working unchanged.
+- The AutoScribe and WindPath log names are gone from `contrib/route_yield.py`; they belong to
+  versions that no longer exist.
 ## 1.3.0
 
 Adds a history-guided Quick Find, a one-click connect to the best starred route, and splits the

@@ -115,6 +115,7 @@ class Decide:
 
     start_job = main.App.start_job
     read_run_settings = main.App.read_run_settings
+    pending_test_count = main.App.pending_test_count
     _end_quick_find = main.App._end_quick_find
 
 

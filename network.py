@@ -67,6 +67,7 @@ class ConfigManager:
             "random_cities": False,
             "chaos_mode": False,
             "stop_on_success": False,
+            "high_contrast": False,
             "show_free": False,
             "show_favourites": False,
             "starred_routes": [],
@@ -84,7 +85,8 @@ class ConfigManager:
     @staticmethod
     def load_config():
         default_data = {"saved_profiles": {}, "last_settings": paths.ConfigManager.default_settings(),
-                        "cli_path": paths.DEFAULT_CLI, "window": "", "sidebar_open": True, "language": ""}
+                        "cli_path": paths.DEFAULT_CLI, "window": "", "sidebar_open": True,
+                        "language": "", "high_contrast": False}
         if not os.path.exists(paths.CONFIG_FILE):
             return default_data
         try:

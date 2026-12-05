@@ -21,6 +21,8 @@ class QuickApp:
     job_finished = main.App.job_finished
     start_job = main.App.start_job
     read_run_settings = main.App.read_run_settings
+    pending_test_count = main.App.pending_test_count
+    update_scope_preview = main.App.update_scope_preview
 
     def __init__(self, results=(), locations=None, filter_free=False):
         self.results = list(results)

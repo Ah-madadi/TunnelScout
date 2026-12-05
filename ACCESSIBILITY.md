@@ -55,20 +55,26 @@ If a screen reader is part of your workflow, running from source
 ## Colour and contrast
 
 - Status is never colour-only. Every dot is paired with a word.
-- The palette is chosen for the dark theme; contrast on the main text is high, but **there is no
-  high-contrast or light theme yet**. That is a known gap.
+- The default palette is a dark theme. **High contrast** (Options, next to the language switch)
+  replaces it with a black background and a bright foreground; body and secondary text both clear
+  WCAG AAA against it, and the accent and status colours stay readable. The choice is saved and
+  applied by relaunching, the same way changing the language works, so it cannot silently kill a
+  run in progress.
+- There is still no light theme.
 - Ping, loss, and status columns use both a number and a colour, so a colour-vision deficiency does
   not remove the information.
 
 ## Known limitations
 
 1. **CustomTkinter and screen readers** - described above; the largest real barrier.
-2. **No high-contrast theme.** The window respects system scaling (DPI) but not system contrast
-   settings.
+2. **High contrast is a palette, not the system setting.** The window respects system scaling
+   (DPI) and the switch above gives a high-contrast palette, but the OS-level contrast preference is
+   not read automatically.
 3. **No full keyboard navigation of the tree views.** Arrow keys move within a table once it has
    focus, but tab order does not reach every control in a predictable sequence.
-4. **Tooltips are mouse-only.** Everything a tooltip explains is also in this README or in the
-   log, but it is not exposed to a keyboard user in the UI itself.
+4. **Tooltips appear on focus as well as hover.** Tab to a control and its hint appears; leaving it
+   or pressing Escape dismisses it. They are still not announced by a screen reader - see (1) - but
+   they are no longer mouse-only.
 5. **Animations cannot be disabled.** The progress bar and toast timing are fixed.
 
 ## Reporting a barrier

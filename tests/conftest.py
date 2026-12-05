@@ -28,6 +28,13 @@ def _stub_gui():
         def configure(self, *args, **kwargs):
             pass
 
+    # Code that guards a destroyed widget catches this; a stub without it turns a handled
+    # TclError into an AttributeError on the stub module itself.
+    class TclError(Exception):
+        pass
+
+    tk.TclError = TclError
+
     for cls in ("Entry", "Text"):
         setattr(tk, cls, type(cls, (Widget,), {}))
     sys.modules["tkinter.ttk"].Entry = type("Entry", (Widget,), {})

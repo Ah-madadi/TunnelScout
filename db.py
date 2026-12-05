@@ -89,6 +89,23 @@ class DatabaseManager:
                 (location, city, country, proto, port))
             return self.cursor.fetchone() is not None
 
+    def tested_route_keys(self):
+        """Every route that already has a real verdict, as one set: (location, city, country, proto, port).
+
+        One query rather than one per route. The scope preview asks "how many are left" on every
+        settings change and after every run, and N queries per tick over a 200-server x 36-route
+        scope is the kind of thing that makes a checkbox feel slow.
+
+        CLI_STUCK is excluded for the same reason is_tested() excludes it: the client was wedged,
+        which says nothing about the route, so it stays in the queue.
+        """
+        with self.lock:
+            self.cursor.execute(
+                "SELECT location, city, country, protocol, port FROM tests "
+                "WHERE status <> 'CLI_STUCK'")
+            return {(loc, city, country, proto, int(port))
+                    for loc, city, country, proto, port in self.cursor.fetchall()}
+
     def fetch_results(self):
         with self.lock:
             self.cursor.execute(
