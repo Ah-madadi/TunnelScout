@@ -4061,30 +4061,39 @@ class App(ctk.CTk):
     def connect_best_starred(self):
         """Connect to the best starred route instead of testing them all.
 
-        Starred routes that already carried traffic are tried best-first, then the rest of the
-        list, so an untested or stale entry still gets its chance if the proven ones fail today.
-        The run stops on the first healthy tunnel (loss <= 35%) and stays connected.
+        Three tiers, because each one answers a different question. Results first: they are this
+        session's live measurements. Then starred entries that succeeded before, ranked by the ping
+        saved in config.json - the only evidence left after "Start fresh" clears the results table,
+        and without this the order would collapse to however the user happened to star them.
+        Finally the untested and previously failed ones, so a stale entry still gets a chance
+        rather than being excluded outright.
         """
+        if self.worker.running:
+            return
         starred = self.valid_starred()
         if not starred:
             self.toast(t("favourite_no_route"), "warn", ms=4200)
             return
 
-        # Best-first from history. rank_best_routes works on result rows, so give it the starred
-        # entries keyed by server+protocol: the ones that succeeded before come out on top.
-        by_route = {(r.get("city", ""), r.get("node", ""), r.get("proto"), int(r.get("port") or 0)): r
-                    for r in starred}
-        ranked = diag.rank_best_routes(self.results)
+        def rkey(row):
+            return (row.get("city", ""), row.get("node", ""), row.get("proto", ""),
+                    int(row.get("port") or 0))
+
+        by_route = {rkey(r): r for r in starred}
         ordered, used = [], set()
-        for row in ranked:
-            key = (row.get("city", ""), row.get("node", ""), row.get("proto"),
-                   int(row.get("port") or 0))
+
+        def take(row):
+            key = rkey(row)
             if key in by_route and key not in used:
                 used.add(key)
                 ordered.append(by_route[key])
-        ordered += [r for r in starred
-                    if (r.get("city", ""), r.get("node", ""), r.get("proto"),
-                        int(r.get("port") or 0)) not in used]
+
+        for row in diag.rank_best_routes(self.results):
+            take(row)
+        for row in diag.rank_best_routes(starred):
+            take(row)
+        for r in starred:
+            take(r)
 
         routes = [{"city": r.get("city", ""), "node": r.get("node", ""),
                    "country": r.get("country", ""), "proto": r["proto"], "port": int(r["port"]),

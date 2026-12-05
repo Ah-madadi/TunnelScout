@@ -91,11 +91,45 @@ def test_history_prefers_country_diversity_over_a_second_route_in_one_country():
     assert countries == ["United Kingdom", "France"], "both picks landed in one country"
 
 
-def test_untested_starred_routes_still_get_a_chance_after_the_winners():
+def test_an_unproven_starred_route_is_not_a_history_winner():
+    """Starring a route says "retry this", not "this worked" - so it must not lead Quick Find.
+
+    The Starred tab deliberately keeps routes that failed, and an attempt spent on a known failure
+    is the thing history exists to avoid. Such an entry still reaches the list through the diagonal
+    sweep, just not as a proven pick.
+    """
     starred = [{"city": "Paris", "node": "La Defense", "country": "France",
                 "proto": "udp", "port": 53}]
+    assert diag.rank_history_for_quick_find([], starred, LOCS, history_limit=6) == []
+
+
+def test_a_starred_failure_is_rejected_as_history():
+    """FAILURE and DROPPED rows are the user's retry list, not evidence of a working route."""
+    for status in ("FAILURE", "DROPPED", "TIMEOUT", "INVALID_LOC"):
+        starred = [{"city": "Paris", "node": "La Defense", "country": "France",
+                    "proto": "udp", "port": 53, "status": status, "ping": None}]
+        assert diag.rank_history_for_quick_find([], starred, LOCS) == [], status
+
+
+def test_a_saved_starred_success_ranks_best_first_after_start_fresh():
+    """"Start fresh" empties the results table; the ping saved in config.json is all that is left."""
+    starred = [
+        {"city": "Paris", "node": "La Defense", "country": "France", "proto": "udp", "port": 53,
+         "status": "SUCCESS", "ping": 180, "loss": 2.0},
+        {"city": "Berlin", "node": "Mitte", "country": "Germany", "proto": "wstunnel", "port": 443,
+         "status": "SUCCESS", "ping": 25, "loss": 0.0},
+    ]
     history = diag.rank_history_for_quick_find([], starred, LOCS, history_limit=6)
-    assert len(history) == 1 and history[0]["city"] == "Paris"
+    assert [r["city"] for r in history] == ["Berlin", "Paris"], \
+        "the faster saved route must lead, not the first one starred"
+
+
+def test_live_results_win_over_a_stale_starred_ping_for_the_same_route():
+    starred = [{"city": "Berlin", "node": "Mitte", "country": "Germany",
+                "proto": "wstunnel", "port": 443, "status": "SUCCESS", "ping": 300, "loss": 0.0}]
+    results = [_row("Berlin", "Mitte", "wstunnel", 443, ping=18, loss=0.0)]
+    history = diag.rank_history_for_quick_find(results, starred, LOCS, history_limit=6)
+    assert len(history) == 1, "the same route must appear once, not twice"
 
 
 def test_the_cap_is_still_respected_and_a_narrow_pool_still_fills_it():
@@ -151,6 +185,30 @@ def test_connect_best_puts_proven_routes_first_and_asks_for_stop_on_success():
         "the starred route that has worked before must lead"
 
 
+def test_connect_best_ranks_saved_starred_successes_ahead_of_failures():
+    """With an empty results table, the ping saved in config.json is the only ranking evidence."""
+    app = _Starred([
+        {"city": "Paris", "node": "La Defense", "country": "France", "proto": "udp", "port": 53,
+         "status": "FAILURE", "ping": None},
+        {"city": "Berlin", "node": "Mitte", "country": "Germany", "proto": "wstunnel", "port": 443,
+         "status": "SUCCESS", "ping": 30, "loss": 0.0},
+    ])
+    app.results = []          # "Start fresh" cleared the table
+    app.connect_best_starred()
+    assert [r["city"] for r in app.jobs[0]["routes"]] == ["Berlin", "Paris"], \
+        "the proven route must be tried before one that failed"
+
+
+def test_connect_best_does_nothing_while_a_job_is_running():
+    app = _Starred([{"city": "Paris", "node": "La Defense", "country": "France",
+                     "proto": "udp", "port": 53}])
+    app.results = []
+    app.worker = type("W", (), {"running": True})()
+    app.connect_best_starred()
+    assert app.jobs == [], "a second job must not start on top of a running one"
+    assert app.toasts == []
+
+
 def test_connect_best_keeps_untested_starred_routes_as_a_fallback():
     app = _Starred([
         {"city": "Paris", "node": "La Defense", "country": "France", "proto": "udp", "port": 53},
@@ -167,6 +225,86 @@ def test_connect_best_warns_instead_of_starting_with_nothing():
     app.connect_best_starred()
     assert app.jobs == []
     assert app.toasts and app.toasts[0][1] == "warn"
+
+
+# ---------------------------------------------------------------------------
+# the prepended history route is still subject to the account check
+# ---------------------------------------------------------------------------
+
+def test_a_paid_history_route_is_skipped_when_the_cli_says_free_account(monkeypatch):
+    """Quick Find prepends history, and history must not smuggle a paid server past skip_paid.
+
+    The route is already at the front of the plan before _run sees it, so this is the one place
+    where a stale config.json entry could bypass the account check. The client is the authority:
+    `windscribe-cli locations` reporting no (Pro) markers means a Free account, and the paid entry
+    must never be visited.
+    """
+    paid_hist = {"city": "PaidHistory", "location": "paidhist", "country": "KP", "is_free": False}
+    free_locs = [{"city": "FreeCity", "location": "free", "country": "KF", "is_free": True}]
+    # "(Pro)" marks servers THIS account cannot use, so any marker means a Free account.
+    free_cli = "\n".join([f"City{i} - Node{i} (10 Gbps)" for i in range(10)]
+                         + ["Locked - Region (Pro)", "Locked - Other (Pro)"])
+
+    visited, logs = [], []
+
+    class W(main.WindscribeWorker):
+        def __init__(self):
+            super().__init__(app_instance=None)
+            self.app = type("A", (), {
+                "post": lambda _s, *a, **k: None,
+                "set_ping": lambda _s, *a, **k: None,
+                "add_result_row": lambda _s, *a, **k: None,
+                "set_result_reason": lambda _s, *a, **k: None,
+                "begin_test": lambda _s, *a, **k: None,
+                "job_finished": lambda _s, *a, **k: None,
+            })()
+
+        def ensure_disconnected(self):
+            return True
+
+        def run_cli(self, args, timeout=30):
+            if args and args[0] == "locations":
+                return 0, free_cli
+            if args and args[0] == "connect":
+                visited.append(args[2] if len(args) > 2 else "")
+            return 0, "Disconnected"
+
+        def wait_for_connection(self, a, b):
+            return False, 0.0
+
+        def tunnel_carries_traffic(self, *a, **k):
+            return False, None, ""
+
+        def log(self, msg, tag="INFO"):
+            logs.append((msg, tag))
+
+        def phase(self, *a, **k):
+            pass
+
+    prev = main.LocationManager.load_locations
+    main.LocationManager.load_locations = staticmethod(lambda: free_locs + [paid_hist])
+    try:
+        # The paid route leads the plan, exactly as rank_history_for_quick_find would prepend it.
+        routes = [
+            {"city": paid_hist["city"], "node": paid_hist["location"],
+             "country": paid_hist["country"], "proto": "tcp", "port": 443, "is_free": False},
+            {"city": "FreeCity", "node": "free", "country": "KF",
+             "proto": "tcp", "port": 443, "is_free": True},
+        ]
+        opts = {"routes": routes, "keys": set(), "scoped": True, "resume": False, "timeout": 2,
+                "settle": 0, "ping_count": 1, "ping_host": "1.1.1.1", "random_cities": False,
+                "chaos_mode": False, "stop_on_success": False, "probe_candidates": None,
+                "profile_name": "Manual", "quick_find": True}
+        W()._run({"tcp": [443]}, opts)
+    finally:
+        main.LocationManager.load_locations = prev
+
+    assert any("Free Windscribe account" in m for m, _t in logs), \
+        f"the free account was not detected: {[m for m, _ in logs]}"
+    assert not any("paidhist" in v or "PaidHistory" in v for v in visited), \
+        f"a paid history route was attempted on a Free account: {visited}"
+    assert any("free" in v for v in visited), \
+        f"the free route should still have been tried: {visited}"
 
 
 # ---------------------------------------------------------------------------

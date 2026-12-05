@@ -471,13 +471,22 @@ def route_score(ping, loss):
 
 
 def rank_history_for_quick_find(results, starred, locations, history_limit=6):
-    """Successful routes from past runs and starred routes, best-first, ready for Quick Find.
+    """Routes proven to work before, best-first, ready for Quick Find.
+
+    "Proven" means status SUCCESS with a recorded route. A starred entry is NOT automatically a good
+    opening bet: the Starred tab keeps routes the user wants to retry, including ones that failed
+    last time, and spending a Quick Find attempt on a known failure is exactly what history is
+    supposed to prevent. Only SUCCESS rows from either source are ranked.
+
+    `results` wins over `starred` for the same route: it is the live measurement, while a starred
+    ping can be weeks old. But starred SUCCESS rows are ranked too, not appended - after "Start
+    fresh" wipes the results table, the ping saved in config.json is the only ranking evidence
+    left, and falling back to insertion order would put the user's slowest route first.
 
     Only routes whose server still exists in `locations` are kept: the list is refreshed daily and
-    a city that has been retired would otherwise be handed to the client as a route it cannot
-    connect to, spending the opening attempts on guaranteed failures. `is_free` is taken from the
-    current list rather than from the stored row, because that is what decides whether a Free
-    account may use it.
+    a retired city would otherwise be handed to the client as a route it cannot connect to.
+    `is_free` comes from that list, not the stored row, so a Free account still filters paid
+    entries out downstream.
 
     Country-diverse first, then the remaining winners, so six picks do not all land in one country
     and all fail together when that one server is having a bad day.
@@ -486,28 +495,35 @@ def rank_history_for_quick_find(results, starred, locations, history_limit=6):
     for loc in locations or []:
         by_key[(loc.get("city", ""), loc.get("location", ""))] = loc
 
+    def route_key(row):
+        return (row.get("city", ""), row.get("node", ""), row.get("proto", ""),
+                int(row.get("port") or 0))
+
+    def usable(row):
+        return row.get("status") == "SUCCESS" and row.get("proto") and row.get("port")
+
+    # Starred first, then results, so a route present in both keeps the live measurement.
+    proven = {}
+    for row in starred or []:
+        if usable(row):
+            proven[route_key(row)] = row
+    for row in results or []:
+        if usable(row):
+            proven[route_key(row)] = row
+
     def route_from(row, loc):
         return {"city": loc.get("city", ""), "node": loc.get("location", ""),
                 "country": loc.get("country", ""), "proto": row.get("proto", ""),
                 "port": int(row.get("port") or 0), "is_free": bool(loc.get("is_free"))}
 
+    # One ranking pass over the merged set: ping and health are the only evidence available for a
+    # route that has not been tested this session, and rank_best_routes already prefers healthy
+    # ticks over fast-but-lossy ones.
     ranked = []
-    for row in rank_best_routes(list(results or [])):
+    for row in rank_best_routes(list(proven.values())):
         loc = by_key.get((row.get("city", ""), row.get("node", "")))
-        if loc is not None and row.get("proto"):
+        if loc is not None:
             ranked.append(route_from(row, loc))
-
-    # Starred routes with no history are untested, not proven: they come after the winners.
-    seen = {(r["city"], r["node"], r["proto"], r["port"]) for r in ranked}
-    for row in starred or []:
-        loc = by_key.get((row.get("city", ""), row.get("node", "")))
-        if loc is None or not row.get("proto"):
-            continue
-        route = route_from(row, loc)
-        key = (route["city"], route["node"], route["proto"], route["port"])
-        if key not in seen:
-            seen.add(key)
-            ranked.append(route)
 
     diverse, rest, countries = [], [], set()
     for r in ranked:
