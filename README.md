@@ -23,10 +23,14 @@ throttled and you would otherwise have to test routes by hand.
 
 ## Features
 
-- **Quick Find (one click)** – learns which protocols survive on your network, then sweeps
-  servers with only those and stays connected on the first that works. It searches **every**
+- **Quick Find (one click)** – tries the server+protocol pairs that have carried traffic
+  before first, then sweeps the rest with the protocols that survive on your network, and
+  stays connected on the first that works. It searches **every**
   server, ignoring your location selection and filters, and never changes your protocol
   settings. **Start** is the button that tests exactly what you picked.
+- **Connect Best (Starred)** – connect straight to the best starred route that has worked
+  before, instead of testing the whole list. Falls back through the remaining starred
+  routes if today's network disagrees.
 - **Smart Probe** – tests every client protocol and port on up to three servers and keeps only
   the combinations that actually carried traffic. One bad server no longer disables a protocol
   that has a single port (IKEv2, WStunnel); it is only moved down the list.

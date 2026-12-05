@@ -5,6 +5,35 @@ All notable changes to TunnelScout, newest first. Versions follow
 app is used, a minor release adds features, a major release changes or removes something existing
 setups rely on.
 
+## 1.3.0
+
+Adds a history-guided Quick Find, a one-click connect to the best starred route, and splits the
+file-plumbing classes out of `main.py`.
+
+### Added
+
+- **Quick Find starts from what has worked before.** Routes that carried traffic in earlier runs,
+  plus starred routes, are tried first - country-diverse, best-first - and the diagonal sweep of
+  the whole server list fills the rest of the budget. Servers that no longer exist in the current
+  list are skipped, and `is_free` is read from that list, so a Free account still filters out any
+  paid entries that history might contain. History only reorders the attempts; it never changes
+  your protocol settings.
+- **Connect Best** in the ★ Starred tab: connect straight to the best starred route instead of
+  testing the list. Proven routes lead, untested ones follow as fallbacks, and the first healthy
+  tunnel is kept.
+
+### Changed
+
+- `ConfigManager`, `LocationManager` and `PingRunner` now live in `network.py`. `main.py` keeps
+  thin subclasses bound to its own paths, so `main.LOCATIONS_FILE`, `main.CONFIG_FILE` and the
+  ping helpers behave exactly as before - including for the tests that redirect them.
+
+### Fixed
+
+- The word "Shuffle every test" switch, a CLI timeout that could hang on a cold start, and a
+  temp-file leak are all in 1.2.1; this release also removes the worker's CLI output file on close.
+- Two test modules patched `LocationManager.load_locations` directly and never restored it,
+  leaking a fake server list into later tests.
 ## 1.2.1
 
 Fixes a cold-start hang, a Stop button that could not respond, and a switch that forgot itself.

@@ -3,6 +3,8 @@
 Each one is reproduced here as the failure it was, so a regression fails a test rather than
 silently reaching a user's run.
 """
+import contextlib
+
 import main
 
 
@@ -134,10 +136,22 @@ def test_both_lists_are_persisted_separately():
 # --- B1: an empty scope must never become a full sweep --------------------------------------------
 
 def build(opts):
+    # Patched as a context manager on purpose: assigning straight onto the class used to leak a
+    # fake server list into every later test in the session, which surfaced as an unrelated
+    # module failing a few hundred tests away.
+    with _fake_locations():
+        w = main.WindscribeWorker.__new__(main.WindscribeWorker)
+        return w._build_tasks({"ikev2": [500]}, dict({"random_cities": False, "chaos_mode": False}, **opts))
+
+
+@contextlib.contextmanager
+def _fake_locations():
+    saved = main.LocationManager.load_locations
     main.LocationManager.load_locations = staticmethod(lambda: LOCS)
-    w = main.WindscribeWorker.__new__(main.WindscribeWorker)
-    return w._build_tasks({"ikev2": [500]},
-                          dict({"random_cities": False, "chaos_mode": False}, **opts))
+    try:
+        yield
+    finally:
+        main.LocationManager.load_locations = saved
 
 
 def test_an_empty_scoped_selection_queues_nothing():

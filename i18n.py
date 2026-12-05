@@ -182,6 +182,12 @@ STRINGS = {
                              "fa": "هنوز علاقه‌مندی‌ای نیست — یک مسیر را در کارت بهترین مسیر ستاره کن، یا با کلاینت همگام شو.",
                              "ru": "Избранных пока нет — отметьте маршрут звездой или синхронизируйтесь с клиентом."},
     "test_starred": {"en": "Test Starred", "fa": "تست مسیرهای ستاره‌دار", "ru": "Тест избранного"},
+    "connect_best": {"en": "Connect Best", "fa": "اتصال به بهترین", "ru": "Лучшее соединение"},
+    "connect_best_tip": {
+        "en": "Connect to the best starred route that has worked before, and stay connected.",
+        "fa": "اتصال به بهترین مسیر ستاره‌دار که قبلاً کار کرده، و نگه‌داشتن اتصال.",
+        "ru": "Подключиться к лучшему избранному маршруту, который уже работал, и остаться в сети.",
+    },
     "export_starred": {"en": "Export", "fa": "خروجی", "ru": "Экспорт"},
     "import_starred": {"en": "Import", "fa": "ورودی", "ru": "Импорт"},
     "starred_exported": {"en": "Exported {n} starred routes to {f}.",

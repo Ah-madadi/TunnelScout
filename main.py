@@ -21,7 +21,9 @@ import threading
 import tempfile
 import time
 import tkinter as tk
-import urllib.request
+# network.py does the fetching now, but the tests redirect it through main.urllib.request,
+# so the name has to stay importable from here.
+import urllib.request  # noqa: F401
 from tkinter import filedialog, messagebox, ttk
 from tkinter import font as tkfont
 
@@ -29,11 +31,12 @@ import customtkinter as ctk
 
 import db as _db
 import diagnostics as diag
+import network as _net
 import i18n
 from i18n import num, t, vis
 
 APP_NAME = "TunnelScout"
-APP_VERSION = "1.2.1"
+APP_VERSION = "1.3.0"
 
 # ---------------------------------------------------------------------------
 # Theme
@@ -148,6 +151,10 @@ LOCATIONS_FILE = os.path.join(APP_PATH, "locations.json")
 REPORTS_DIR = os.path.join(APP_PATH, "reports")
 LOG_FILE = os.path.join(APP_PATH, "tunnelscout.log")
 LOG_MAX_BYTES = 2 * 1024 * 1024   # one rotated copy is kept; a run's log is a few hundred KB
+
+# network.py reads CONFIG_FILE / LOCATIONS_FILE through this, at call time, so a test
+# monkeypatching main.CONFIG_FILE still redirects the file it touches.
+_net.paths = sys.modules[__name__]
 
 DEFAULT_CLI = r"C:\Program Files\Windscribe\windscribe-cli.exe" if IS_WINDOWS else "windscribe-cli"
 # The public server list that windscribe.com/vpn-servers loads; same format as locations.json.
@@ -483,298 +490,22 @@ def trunc(text, n):
 
 
 # ---------------------------------------------------------------------------
-# Config
+# Config, Locations, Ping - implemented in network.py, bound to this module's paths
 # ---------------------------------------------------------------------------
-class ConfigManager:
-    @staticmethod
-    def default_settings():
-        settings = {
-            "timeout": "25",
-            "settle": "1",
-            "ping_host": "1.1.1.1",
-            "ping_count": "5",
-            "resume": False,
-            "selected": [],
-            "random_cities": False,
-            "chaos_mode": False,
-            "stop_on_success": False,
-            "show_free": False,
-            "show_favourites": False,
-            "starred_routes": [],
-            "client_favourites": [],
-            "filter_free": False,
-            "filter_favourites": False,
-            "best_per_country": False,
-            "priority_order": list(DEFAULT_PROTOCOLS.keys()),
-            "protocols": {},
-        }
-        for proto, ports in DEFAULT_PROTOCOLS.items():
-            settings["protocols"][proto] = {"enabled": True, "ports": {str(p): True for p in ports}}
-        return settings
-
-    @staticmethod
-    def load_config():
-        default_data = {"saved_profiles": {}, "last_settings": ConfigManager.default_settings(),
-                        "cli_path": DEFAULT_CLI, "window": "", "sidebar_open": True, "language": ""}
-        if not os.path.exists(CONFIG_FILE):
-            return default_data
-        try:
-            with open(CONFIG_FILE, "r", encoding="utf-8") as f:
-                loaded = json.load(f)
-            for key, val in default_data.items():
-                loaded.setdefault(key, val)
-            for key, val in default_data["last_settings"].items():
-                loaded["last_settings"].setdefault(key, val)
-            return loaded
-        except OSError as e:
-            print(f"Config Load Error: {e}")
-            return default_data
-        except Exception as e:
-            # Damaged or unexpected content. The next save would overwrite it with defaults and lose the
-            # saved profiles, so move it aside where it can still be recovered by hand.
-            print(f"Config Load Error: {e}")
-            try:
-                os.replace(CONFIG_FILE, CONFIG_FILE + ".bak")
-            except OSError as backup_error:
-                print(f"Config Backup Error: {backup_error}")
-            return default_data
-
-    @staticmethod
-    def save_config(data):
-        """Writes to a temporary file first, so a crash or a full disk can't leave a half-written config.json."""
-        tmp = CONFIG_FILE + ".tmp"
-        try:
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=4)
-            os.replace(tmp, CONFIG_FILE)
-        except Exception as e:
-            print(f"Config Save Error: {e}")
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
+# These are thin subclasses rather than plain re-exports, for the same reason DatabaseManager is:
+# the implementation reads CONFIG_FILE / LOCATIONS_FILE through `main` at call time, so a test that
+# monkeypatches main.LOCATIONS_FILE still redirects it. A `from network import LocationManager`
+# would carry the unpatched lookup and quietly write to the user's real data directory.
+class ConfigManager(_net.ConfigManager):
+    """Binds network.ConfigManager to main's runtime CONFIG_FILE."""
 
 
-# ---------------------------------------------------------------------------
-# Locations (Windscribe's locations.json)
-# ---------------------------------------------------------------------------
-class LocationManager:
-    @staticmethod
-    def load_locations():
-        """Returns a flat list of dicts: city, location, country, continent, is_free."""
-        locations = []
-        if not os.path.exists(LOCATIONS_FILE):
-            return locations
-        try:
-            with open(LOCATIONS_FILE, "r", encoding="utf-8") as f:
-                raw = json.load(f)
-
-            for _, entry in raw.get("data", {}).get("locations", {}).items():
-                country = (entry.get("name") or "Unknown").strip()
-                continent = (entry.get("continent") or "Unknown").strip()
-
-                for pop in entry.get("pops", []):
-                    if pop.get("status", 1) != 1:
-                        continue  # skip offline/disabled nodes
-                    pop_name = (pop.get("name") or "").strip()
-                    if not pop_name:
-                        continue
-                    if " - " in pop_name:
-                        city, location = pop_name.split(" - ", 1)
-                    else:
-                        city, location = pop_name, ""
-
-                    locations.append({
-                        "city": city.strip(),
-                        "location": location.strip(),
-                        "country": country,
-                        "continent": continent,
-                        # is_premium == 0 means the node does not need a paid plan. A missing field is
-                        # treated as paid, so an older server list cannot silently mark everything free.
-                        "is_free": pop.get("is_premium") == 0,
-                    })
-        except Exception as e:
-            print(f"Locations Load Error: {e}")
-        return locations
-
-    @staticmethod
-    def _fetch_locations(url):
-        """Downloads and validates one server list, returning its raw bytes. Raises on any problem."""
-        req = urllib.request.Request(url, headers={
-            "User-Agent": f"{APP_NAME}/{APP_VERSION}", "Accept": "application/json",
-            # The same placeholder token windscribe.com's own server list page sends.
-            "Authorization": "Bearer 1234"})
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            raw = resp.read(LOCATIONS_MAX_BYTES + 1)
-        if len(raw) > LOCATIONS_MAX_BYTES:
-            raise ValueError("the response is too large to be a server list")
-        data = json.loads(raw.decode("utf-8"))
-        locations = data.get("data", {}).get("locations")
-        if not isinstance(locations, dict) or not locations:
-            raise ValueError("the response did not contain a server list")
-        if not any(isinstance(v, dict) and v.get("pops") for v in locations.values()):
-            raise ValueError("the server list has no servers in it")
-        return raw
-
-    @staticmethod
-    def _last_modified(url):
-        """The Last-Modified header of `url` via HEAD, or None. HEAD avoids downloading the file."""
-        try:
-            req = urllib.request.Request(url, method="HEAD", headers={
-                "User-Agent": f"{APP_NAME}/{APP_VERSION}", "Accept": "application/json"})
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                raw = resp.headers.get("Last-Modified")               # RFC 1123, always GMT
-            if raw:
-                return datetime.datetime.strptime(raw, "%a, %d %b %Y %H:%M:%S %Z")
-        except Exception:
-            pass
-        return None
-
-    @staticmethod
-    def _mirror_source_time():
-        """When the mirrored locations.json was last committed, as a naive UTC datetime, or None.
-
-        The GitHub API names the commit that touched the file and is the accurate answer, but it is
-        rate limited to 60 requests an hour per IP, so the Last-Modified header is the fallback. That
-        header comes from a HEAD request: the point of this call is to avoid transferring a
-        megabyte just to read one date, and downloading the body to read a header defeats it.
-        """
-        try:
-            req = urllib.request.Request(LOCATIONS_GITHUB_API, headers={
-                "User-Agent": f"{APP_NAME}/{APP_VERSION}", "Accept": "application/vnd.github+json"})
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                payload = json.loads(resp.read(65536).decode("utf-8", "replace"))
-            stamp = payload[0]["commit"]["committer"]["date"]          # "2026-12-02T21:05:36Z"
-            return datetime.datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ")
-        except Exception:
-            pass
-        # jsDelivr first: raw.githubusercontent sends no Last-Modified on some CDN paths.
-        for url in (LOCATIONS_MIRRORS[1], LOCATIONS_MIRRORS[0]):
-            stamp = LocationManager._last_modified(url)
-            if stamp is not None:
-                return stamp
-        return None
-
-    @staticmethod
-    def _local_stamp():
-        """mtime of locations.json as a naive UTC datetime, or None when there is no file."""
-        try:
-            return datetime.datetime.fromtimestamp(os.path.getmtime(LOCATIONS_FILE),
-                                                   datetime.timezone.utc).replace(tzinfo=None)
-        except OSError:
-            return None
-
-    @staticmethod
-    def _install(raw):
-        tmp = LOCATIONS_FILE + ".tmp"
-        with open(tmp, "wb") as f:
-            f.write(raw)
-        os.replace(tmp, LOCATIONS_FILE)
-
-    @staticmethod
-    def download():
-        """Fetches the current server list and replaces locations.json.
-
-        The API is tried first: it is the only live source. When it fails - which is the normal case
-        on a filtered network, the exact situation this app exists for - the mirror is used, but only
-        if it is genuinely newer than what is already on disk. Without that check a blocked API would
-        silently replace a fresh list with a mirror that lags it by a day, and "Update list" would
-        report success while making the data older. Raises with a message the UI can show.
-        """
-        try:
-            LocationManager._install(LocationManager._fetch_locations(LOCATIONS_URL))
-            return
-        except Exception as api_error:
-            primary_error = api_error
-
-        local = LocationManager._local_stamp()
-        remote = LocationManager._mirror_source_time()
-        if remote is not None and local is not None and local >= remote:
-            raise RuntimeError(
-                f"windscribe.com is unreachable and the GitHub copy is not newer "
-                f"({remote:%Y-%m-%d %H:%M} UTC vs your {local:%Y-%m-%d %H:%M} UTC); keeping your list")
-
-        last_error = primary_error
-        for url in LOCATIONS_MIRRORS:
-            try:
-                LocationManager._install(LocationManager._fetch_locations(url))
-                return
-            except Exception as e:
-                last_error = e
-        raise last_error
-
-    @staticmethod
-    def last_updated():
-        try:
-            return datetime.datetime.fromtimestamp(os.path.getmtime(LOCATIONS_FILE))
-        except OSError:
-            return None
+class LocationManager(_net.LocationManager):
+    """Binds network.LocationManager to main's runtime LOCATIONS_FILE."""
 
 
-# ---------------------------------------------------------------------------
-# Ping - uses the system `ping`, nothing else to install
-# ---------------------------------------------------------------------------
-class PingRunner:
-    # Latency of a reply as an explicit word: "time=12.3 ms" (Linux, macOS, English Windows),
-    # "time<1ms" for very fast replies.
-    TIME_RE = re.compile(r"\btime\s*[=<]\s*(\d+(?:[.,]\d+)?)", re.IGNORECASE)
-    # Localized output translates that word ("Zeit=18ms", "время=12.3 мс"), and Windows prints it in the console
-    # OEM code page so it arrives as replacement characters. Then the latency is only findable by shape: the one
-    # "=<number>" pair on the line that is neither the sequence number nor the ttl value.
-    NUM_AT_RE = re.compile(r"[=<]\s*(\d+(?:[.,]\d+)?)")
-    SEQ_AT_RE = re.compile(r"(?:icmp_seq|icmp_req|seq)\s*=\s*\d+", re.IGNORECASE)
-    TTL_AT_RE = re.compile(r"\bttl\s*=\s*(\d+)", re.IGNORECASE)
-
-    @staticmethod
-    def parse(output):
-        """Extracts per-reply latencies. Only lines with a TTL are replies, which also
-        keeps the 'Minimum/Maximum/Average' summary line on Windows out of the numbers."""
-        times = []
-        for line in output.splitlines():
-            ttl = PingRunner.TTL_AT_RE.search(line)
-            if not ttl:
-                continue
-            m = PingRunner.TIME_RE.search(line)
-            if m:
-                times.append(float(m.group(1).replace(",", ".")))
-                continue
-            # Blank out the sequence number and the ttl value, then the last number left is the latency:
-            # Windows writes bytes= before the latency, Linux writes the latency after the ttl.
-            masked = PingRunner.SEQ_AT_RE.sub(lambda s: " " * len(s.group(0)), line)
-            ttl = PingRunner.TTL_AT_RE.search(masked)      # re-locate: the substitution above shifted offsets
-            if not ttl:
-                continue
-            masked = masked[:ttl.start()] + " " * len(ttl.group(0)) + masked[ttl.end():]
-            left = [c for c in PingRunner.NUM_AT_RE.finditer(masked)]
-            if left:
-                times.append(float(left[-1].group(1).replace(",", ".")))
-        return times
-
-    def run(self, host, count=5, reply_timeout_ms=2000):
-        """Returns ({"avg", "min", "max", "loss"}, None) or (None, error)."""
-        if not valid_ping_host(host):
-            return None, "invalid ping host"
-        cmd = ping_command(host, count, reply_timeout_ms)
-        try:
-            result = subprocess.run(
-                cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                timeout=count * (reply_timeout_ms / 1000 + 1) + 5, **hidden_process_kwargs())
-        except FileNotFoundError:
-            return None, "ping command not found"
-        except subprocess.TimeoutExpired:
-            return None, "ping timed out"
-        except Exception as e:
-            return None, str(e)
-
-        times = self.parse(result.stdout)
-        if not times:
-            return None, "no replies"
-        return {
-            "avg": sum(times) / len(times),
-            "min": min(times),
-            "max": max(times),
-            "loss": max(0.0, (count - len(times)) / count * 100),  # duplicate replies (DUP!) can exceed count
-        }, None
+class PingRunner(_net.PingRunner):
+    """Binds network.PingRunner to main's ping helpers."""
 
 
 # ---------------------------------------------------------------------------
@@ -863,6 +594,22 @@ class WindscribeWorker:
             self.consecutive_timeouts = 0
             self.log(f"CLI Error: {e}", "FAILURE")
             return -1, ""
+
+    def cleanup(self):
+        """Removes the CLI output file this worker kept open. Safe to call at any point.
+
+        Windows refuses to delete a file another process still holds, so this can fail while a
+        Windscribe child is alive - it is a tidiness step, not a correctness one, and it must never
+        be the reason a close handler raises.
+        """
+        path = getattr(self, "_cli_out_path", None)
+        self._cli_out_path = None
+        if not path:
+            return
+        try:
+            os.remove(path)
+        except OSError:
+            pass
 
     def engine_is_hung(self):
         """True when the CLI has stopped answering altogether.
@@ -3149,6 +2896,15 @@ class App(ctk.CTk):
         self.starred_tools = frame(tb, fg_color=CARD)
         ghost_button(self.starred_tools, t("test_starred"), self.test_starred_routes,
                      width=self.text_width(t("test_starred"), sans(12)) + 30, height=28).pack(side=start())
+        # Connect to the best proven starred route rather than testing the whole list: the same
+        # "just get me online" job Quick Find does, aimed at what this user already trusts.
+        self.btn_connect_best = ctk.CTkButton(
+            self.starred_tools, text=t("connect_best"), command=self.connect_best_starred,
+            width=self.text_width(t("connect_best"), sans(12)) + 30, height=28,
+            corner_radius=8, fg_color=GOOD_SOFT, hover_color="#17372B", border_width=1,
+            border_color=GOOD, text_color=GOOD_TEXT, font=sans(12, True))
+        self.btn_connect_best.pack(side=start(), padx=pads(8, 0))
+        Tooltip(self.btn_connect_best, t("connect_best_tip"))
         ghost_button(self.starred_tools, t("export_starred"), self.export_starred,
                      width=self.text_width(t("export_starred"), sans(12)) + 28,
                      height=28).pack(side=end(), padx=pads(0, 6))
@@ -4302,6 +4058,46 @@ class App(ctk.CTk):
         # save the starred list for no reason.
         self._testing_starred = self.worker.running
 
+    def connect_best_starred(self):
+        """Connect to the best starred route instead of testing them all.
+
+        Starred routes that already carried traffic are tried best-first, then the rest of the
+        list, so an untested or stale entry still gets its chance if the proven ones fail today.
+        The run stops on the first healthy tunnel (loss <= 35%) and stays connected.
+        """
+        starred = self.valid_starred()
+        if not starred:
+            self.toast(t("favourite_no_route"), "warn", ms=4200)
+            return
+
+        # Best-first from history. rank_best_routes works on result rows, so give it the starred
+        # entries keyed by server+protocol: the ones that succeeded before come out on top.
+        by_route = {(r.get("city", ""), r.get("node", ""), r.get("proto"), int(r.get("port") or 0)): r
+                    for r in starred}
+        ranked = diag.rank_best_routes(self.results)
+        ordered, used = [], set()
+        for row in ranked:
+            key = (row.get("city", ""), row.get("node", ""), row.get("proto"),
+                   int(row.get("port") or 0))
+            if key in by_route and key not in used:
+                used.add(key)
+                ordered.append(by_route[key])
+        ordered += [r for r in starred
+                    if (r.get("city", ""), r.get("node", ""), r.get("proto"),
+                        int(r.get("port") or 0)) not in used]
+
+        routes = [{"city": r.get("city", ""), "node": r.get("node", ""),
+                   "country": r.get("country", ""), "proto": r["proto"], "port": int(r["port"]),
+                   "is_free": bool(r.get("is_free"))} for r in ordered]
+        if not routes:
+            self.toast(t("nothing_to_test"), "warn", ms=3600)
+            return
+
+        self.reload_results_table()
+        self._testing_starred = True
+        self.start_job(routes=routes, force_stop_on_success=True)
+        self._testing_starred = self.worker.running
+
     def sync_starred_pings(self):
         """Persists any Starred updates recorded during a sweep or single route connection."""
         testing = self.__dict__.get("_testing_starred", False)
@@ -4767,6 +4563,8 @@ class App(ctk.CTk):
             self.btn_smart_probe.configure(state="disabled" if running else "normal")
         if hasattr(self, "btn_quick"):
             self.btn_quick.configure(state="disabled" if running else "normal")
+        if hasattr(self, "btn_connect_best"):
+            self.btn_connect_best.configure(state="disabled" if running else "normal")
 
     # ---------------- Quick Find (v1.2) ----------------
     def _end_quick_find(self):
@@ -4795,8 +4593,13 @@ class App(ctk.CTk):
         # The whole pool, not the sidebar scope: Quick Find is the rescue button, and someone
         # pressing it wants a working server anywhere. Start is the one that honours the exact
         # selection and the filters. mix_tiers keeps Pro and Free alternating in the opening.
+        # Routes that have carried traffic before are tried first - on a network that has been
+        # used before, yesterday's working tunnel beats a diagonal guess. History only reorders
+        # the budget; it never bypasses the account check, because is_free comes from the
+        # current server list.
+        history = diag.rank_history_for_quick_find(self.results, self.starred, self.locations)
         routes = diag.build_diagonal_quick_routes(self.locations, self.locations, combos,
-                                                 mix_tiers=True)
+                                                 mix_tiers=True, history_routes=history)
         if not routes:
             self.toast(t("nothing_to_test"), "warn", ms=3600)
             return
@@ -5284,6 +5087,10 @@ class App(ctk.CTk):
 
     def on_close(self):
         self._end_quick_find()
+        try:
+            self.worker.cleanup()
+        except Exception:
+            pass        # closing must never fail on tidying
         if self.worker.running:
             if not ask_yes_no(self, t("quit"), t("quit_q")):
                 return
