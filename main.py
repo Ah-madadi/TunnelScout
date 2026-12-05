@@ -12,13 +12,15 @@ import ctypes
 import datetime
 import json
 import platform
+
+# worker.py reads these two through `host`, so they have to stay importable from here.
+import random  # noqa: F401
 import queue
-import random
 import re
 import shutil
 import subprocess
 import threading
-import tempfile
+import tempfile  # noqa: F401
 import time
 import tkinter as tk
 # network.py does the fetching now, but the tests redirect it through main.urllib.request,
@@ -32,11 +34,13 @@ import customtkinter as ctk
 import db as _db
 import diagnostics as diag
 import network as _net
+import worker as _worker
+import widgets as _widgets
 import i18n
 from i18n import num, t, vis
 
 APP_NAME = "TunnelScout"
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.4.0"
 
 # ---------------------------------------------------------------------------
 # Theme
@@ -80,6 +84,55 @@ BAD_TEXT = "#FFB4B4"
 BAD_HOVER = "#3A1C1F"
 REC_BG = "#111A22"
 REC_LINE = "#23364A"
+
+# Chrome that used to be a hex literal at its call site. Named so both palettes can
+# carry it, and so the high-contrast theme does not inherit dark-theme greys.
+SCOPE_BOX = "#141922"
+SCOPE_LINE = "#2A3442"
+SEG_SELECTED = "#20262F"
+SEG_HOVER = "#262D37"
+ICON_BOX = "#16202B"
+ICON_LINE = "#27384A"
+GOOD_HOVER = "#17372B"
+
+# The palette above is the default dark theme; apply_theme() can swap it for a high-contrast one.
+# Colours are module globals that the rest of the file reads at widget-build time, so the switch has
+# to happen before App() exists - hence the relaunch, exactly like changing the language.
+_DARK_THEME = {name: value for name, value in list(globals().items())
+               if name.isupper() and isinstance(value, str) and value.startswith("#")}
+
+# WCAG AAA on black: 21:1 for body text, 12:1 for the accent, and every semantic colour keeps a
+# readable contrast against the card it sits on. Bright and unambiguous, not pretty.
+_HIGH_CONTRAST_THEME = {
+    "BG": "#000000", "SIDEBAR": "#000000", "CARD": "#0A0A0A", "INPUT": "#101010",
+    "DEEP": "#000000", "ROW": "#0A0A0A", "ROW_ALT": "#141414",
+    "BORDER": "#7A7A7A", "BORDER_2": "#9A9A9A", "HOVER": "#1E1E1E",
+    "TEXT": "#FFFFFF", "TEXT_2": "#F0F0F0", "MUTED": "#D0D0D0", "DIM": "#A8A8A8",
+    "ACCENT": "#58C4FF", "ACCENT_HOVER": "#8FD9FF", "ON_ACCENT": "#000000",
+    "ACCENT_SOFT": "#00263A", "ACCENT_LINE": "#58C4FF",
+    "CHIP": "#00263A", "CHIP_TEXT": "#BFE6FF", "SELECTED": "#103A52",
+    "GOOD": "#3DFF9E", "GOOD_SOFT": "#00281A", "GOOD_LINE": "#3DFF9E", "GOOD_TEXT": "#9CFFCC",
+    "WARN": "#FFD21E", "WARN_SOFT": "#2A2200", "WARN_TEXT": "#FFE785",
+    "BAD": "#FF5C5C", "BAD_SOFT": "#2A0000", "BAD_LINE": "#FF5C5C", "BAD_TEXT": "#FFB0B0",
+    "BAD_HOVER": "#4A0000",
+    "REC_BG": "#001A26", "REC_LINE": "#58C4FF",
+    "SCOPE_BOX": "#0A0A0A", "SCOPE_LINE": "#7A7A7A",
+    "SEG_SELECTED": "#103A52", "SEG_HOVER": "#58C4FF",
+    "ICON_BOX": "#000000", "ICON_LINE": "#58C4FF",
+    "GOOD_HOVER": "#005522",
+}
+
+
+def apply_theme(high_contrast):
+    """Swaps the module palette. Must run before any widget is built, which is why it relaunches.
+
+    Nothing here touches Tk: the colours are plain module globals that label()/button()/frame()
+    read when they create a widget. Recolouring a live window would need every widget rebuilt, and
+    a relaunch already does that correctly for the language switch.
+    """
+    for name, value in (_HIGH_CONTRAST_THEME if high_contrast else _DARK_THEME).items():
+        globals()[name] = value
+    return bool(high_contrast)
 
 IS_WINDOWS = platform.system() == "Windows"
 
@@ -152,6 +205,14 @@ REPORTS_DIR = os.path.join(APP_PATH, "reports")
 LOG_FILE = os.path.join(APP_PATH, "tunnelscout.log")
 LOG_MAX_BYTES = 2 * 1024 * 1024   # one rotated copy is kept; a run's log is a few hundred KB
 
+_worker.host = sys.modules[__name__]
+_widgets.host = sys.modules[__name__]
+
+# The widgets theme themselves through `host`, so the classes are re-exported rather than
+# aliased: `main.LocationPicker` has to be the exact object the tests read the source of.
+Bar = _widgets.Bar
+Tooltip = _widgets.Tooltip
+LocationPicker = _widgets.LocationPicker
 # network.py reads CONFIG_FILE / LOCATIONS_FILE through this, at call time, so a test
 # monkeypatching main.CONFIG_FILE still redirects the file it touches.
 _net.paths = sys.modules[__name__]
@@ -523,1009 +584,12 @@ class DatabaseManager(_db.DatabaseManager):
 
 
 # ---------------------------------------------------------------------------
-# Worker
+# Worker - implemented in worker.py, reading main's globals through `host`
 # ---------------------------------------------------------------------------
-class WindscribeWorker:
-    # Steps of one test, as shown in the UI.
-    DISCONNECT, CONNECT, SETTLE, PING = range(4)
-
-    def __init__(self, app_instance, cli_cmd=DEFAULT_CLI):
-        self.app = app_instance
-        self.db = DatabaseManager(app=app_instance)
-        self.pinger = PingRunner()
-        self.stop_event = threading.Event()
-        # Guards running/stop_event and the thread launch. Two fast clicks on Start used to put two
-        # _run threads on one worker: both drove the same CLI, and the second one's cleanup cleared
-        # running while the first was still testing. ponytail: one lock for the whole job state,
-        # split it only if a job ever needs to be started while another is stopping.
-        self._state_lock = threading.Lock()
-        self.running = False
-        self.cli_cmd = cli_cmd
-        self.consecutive_timeouts = 0
-
-    # -- helpers (all UI access goes through app.post, never touches widgets directly) --
-    def log(self, msg, tag="INFO"):
-        """Never let a log line break the thing being logged about.
-
-        wait_for_connection must be able to report a stall from a worker that has no UI attached
-        (tests, and the moment a window is being destroyed); raising here turns a slow route into a
-        crash.
-        """
-        app = getattr(self, "app", None)
-        if app is None:
-            return
-        try:
-            app.post(app.log_message, msg, tag)
-        except Exception:
-            pass
-
-    def phase(self, idx, state, secs=None):
-        self.app.post(self.app.set_phase, idx, state, secs)
-
-    def run_cli(self, args, timeout=30):
-        """Runs the client CLI and returns (code, stdout). Never blocks past `timeout`.
-
-        stdout/stderr go to a FILE, not a pipe. With capture_output=True, subprocess.run() waits
-        for the pipe to reach EOF as well as for the CLI to exit, and a child the CLI leaves
-        behind inherits that pipe - so the wait lasts as long as that child does. Measured here:
-        a 4-second timeout returned after 30 seconds because a surviving child held the handle,
-        and the app sat in "Disconnecting" the whole time with no way for Stop to get in.
-
-        One file per worker, reopened and truncated per call. A per-call temp file leaked
-        whenever a child still held it, because Windows refuses to delete an open file and the
-        cleanup below swallows the error.
-        """
-        cmd = [self.cli_cmd] + args
-        if getattr(self, "_cli_out_path", None) is None:
-            fd, self._cli_out_path = tempfile.mkstemp(prefix="ts_cli_", suffix=".log")
-            os.close(fd)
-        try:
-            with open(self._cli_out_path, "w", encoding="utf-8", errors="replace") as out_f:
-                result = subprocess.run(cmd, stdout=out_f, stderr=subprocess.STDOUT,
-                                        timeout=timeout, **hidden_process_kwargs())
-            self.consecutive_timeouts = 0
-            with open(self._cli_out_path, encoding="utf-8", errors="replace") as f:
-                return result.returncode, f.read()
-        except subprocess.TimeoutExpired:
-            self.consecutive_timeouts += 1
-            self.log(f"CLI did not answer within {timeout}s: {' '.join(args)}", "WARN")
-            return -1, ""
-        except Exception as e:
-            self.consecutive_timeouts = 0
-            self.log(f"CLI Error: {e}", "FAILURE")
-            return -1, ""
-
-    def cleanup(self):
-        """Removes the CLI output file this worker kept open. Safe to call at any point.
-
-        Windows refuses to delete a file another process still holds, so this can fail while a
-        Windscribe child is alive - it is a tidiness step, not a correctness one, and it must never
-        be the reason a close handler raises.
-        """
-        path = getattr(self, "_cli_out_path", None)
-        self._cli_out_path = None
-        if not path:
-            return
-        try:
-            os.remove(path)
-        except OSError:
-            pass
-
-    def engine_is_hung(self):
-        """True when the CLI has stopped answering altogether.
-
-        A dead GUI makes windscribe-cli block rather than fail, so the only symptom is a run of
-        timeouts with no output. That is a dead end just like the Error-6 status text, and the same
-        restart clears it - but nothing else here would notice it.
-        """
-        return self.consecutive_timeouts >= HUNG_TIMEOUT_STREAK
-
-    @staticmethod
-    def is_connected_output(out):
-        up = out.upper()
-        if "DISCONNECTED" in up or "CONNECTING" in up:
-            return False
-        # The CLI can append these to a "Connected to ..." line while the tunnel is not usable:
-        # "(checking the connection)" means the check has not finished, "(network interference
-        # detected)" means the check failed. Neither is a working connection.
-        if "CHECKING THE CONNECTION" in up or "NETWORK INTERFERENCE" in up:
-            return False
-        return "CONNECTED" in up
-
-    @staticmethod
-    def connected_server(out):
-        """The server Windscribe actually connected to, e.g. 'Melbourne - Yarra'; '' if unknown."""
-        for line in out.splitlines():
-            if line.strip().lower().startswith("connection:"):
-                value = line.split(":", 1)[1].strip()
-                if not value.lower().startswith("connected to "):
-                    return ""
-                name = value[len("Connected to "):]
-                for suffix in (" (checking the connection)", " (network interference detected)"):
-                    name = name.replace(suffix, "")
-                return name.strip()
-        return ""
-
-    def wait_for_connection(self, start_time, timeout, stable_reads=3):
-        """Windscribe reports 'Connected' while the tunnel is still flapping, so one reading is not
-        proof: the same verdict has to hold for `stable_reads` consecutive polls.
-
-        Consequence worth knowing: a connection that arrives less than ~stable_reads seconds before
-        the timeout is rejected, and the recorded connect time includes those confirmation polls. Both
-        are deliberate - a route that cannot hold for three seconds is not one to recommend.
-
-        A request that Windscribe never picked up is detected early: when the status never shows
-        "Connecting to", the client dropped the request (a modal is open, or it is still starting up)
-        and waiting out the full timeout records a failure that says nothing about the route.
-
-        `start_time` must come from self.now(), the same clock this method reads.
-        """
-        seen = 0
-        picked_up = False
-        ever_connected = False
-        checking = False
-        bare_connecting = 0                  # consecutive readings of a bare "Connecting"
-        give_up_at = start_time + min(timeout, DROPPED_REQUEST_GRACE)
-        # The user's timeout is a budget for the handshake to *start*, not a hard cap on a route that
-        # is demonstrably in the middle of Windscribe's own tunnel test. Two numbers bound the wait:
-        # the user's timeout, and MAX_ROUTE_SECONDS as a backstop so one pathological route cannot
-        # stall a 7000-test run.
-        grace_until = None
-        checking_until = None
-        while True:
-            now = self.now()
-            extra = max(filter(None, (grace_until, checking_until)), default=None)
-            if now - start_time >= timeout and (extra is None or now >= extra):
-                if ever_connected and grace_until is None:
-                    # A fresh window from *now*, not from the deadline. If the tunnel test pushed the
-                    # clock past start+timeout, "start + timeout + grace" is already in the past and
-                    # the window would open expired - the deadline check above would fall straight
-                    # through to the return on the next pass.
-                    grace_until = min(now + CONNECT_GRACE_SECONDS,
-                                      start_time + MAX_ROUTE_SECONDS)
-                    self.log("Still confirming the connection; waiting a moment longer.", "WARN")
-                    continue
-                return False, 0.0
-            _, out = self.run_cli(["status"])
-            up = out.upper()
-            if "CONNECTING TO" in up or "CONNECTED TO" in up:
-                picked_up = True
-            # Two different "Connecting" states, and the difference is the city name. "Connecting to
-            # Cleveland - King James" means the client is trying that server; a bare "Connecting"
-            # means it has let go of the server. A brief dip is a retry - measured here, the working
-            # route fell back to bare "Connecting" for about two seconds and then resumed its tunnel
-            # test - but it never comes back: after a failed test the status stays on that bare word
-            # indefinitely. So the word is the give-up signal only once it persists.
-            if picked_up and checking and "CONNECTING TO" not in up and "CONNECTED TO" not in up \
-                    and "CONNECTING" in up:
-                bare_connecting += 1
-                if bare_connecting >= DROPPED_SERVER_READS:
-                    self.log("Windscribe dropped this server; the route is not usable.", "FAILURE")
-                    return False, 0.0
-            else:
-                bare_connecting = 0
-            if "CHECKING THE CONNECTION" in up:
-                checking = True
-                # The tunnel test itself is the client's verdict and it is worth waiting for: a route
-                # that passes reaches "Connected" a few seconds later, and one that fails drops to
-                # Disconnected. While it runs, the user's timeout is not a reason to stop - measured
-                # here, a working route needed 53s end to end and was being cut at 30. Counted from
-                # the last "checking" reading, so a fresh test extends the window.
-                checking_until = min(self.now() + TUNNEL_TEST_GRACE, start_time + MAX_ROUTE_SECONDS)
-            # A bare "Connecting" after the tunnel test is Windscribe retrying, not giving up: the
-            # measured sequence for a slow-but-working route is connecting, 12s of checking, two
-            # seconds back at Connecting, then 26s of checking again before it settles. Treating
-            # that dip as a failure - which an earlier rule did - killed exactly the routes worth
-            # keeping. The client's only unambiguous verdict is "Disconnected", checked below.
-            connected_now = self.is_connected_output(out)
-            ever_connected = ever_connected or connected_now
-            seen = seen + 1 if connected_now else 0
-            if seen >= stable_reads:
-                return True, self.now() - start_time
-            # "Disconnected" is the client's own verdict, and it arrives well before any timeout we
-            # could pick: a route that never got as far as a tunnel test ends here at ~18s, and one
-            # that failed the test ends here too. Both used to burn the rest of the budget because
-            # only the "checking" pattern was recognised. Waiting past this point tests nothing.
-            if picked_up and "DISCONNECTED" in up:
-                self.log("Windscribe gave up on this route.", "FAILURE")
-                return False, 0.0
-            if not picked_up and self.now() >= give_up_at:
-                return False, 0.0          # the request went nowhere; do not burn the timeout
-            if self.stop_event.wait(1):
-                return False, 0.0
-
-    def tunnel_carries_traffic(self, ping_host, ping_count, expected=None):
-        """The only honest proof of a connection: a reply that comes back while the tunnel is up.
-
-        Status text alone is not enough - Windscribe shows 'Connected' while the WireGuard handshake
-        keeps dying - and a ping alone is not enough either, because as soon as the tunnel drops its
-        routes the ping silently goes out over the physical link and succeeds. So the status has to
-        read connected both before and after the ping.
-
-        A status read that cannot be read at all is not evidence of a drop: run_cli returns (-1, "")
-        when the CLI itself times out, which happens under load. Only a readable, non-connected
-        status counts as "the tunnel died", so a CLI hiccup cannot throw away a good ping.
-
-        `expected` is the 'City - Nickname' the caller asked for. When Windscribe lands on a different
-        server the test does not describe the route the user picked, so it is not a success either.
-        """
-        before = self.read_status()
-        if not self.is_connected_output(before):
-            return False, None, "not connected before the ping"
-        if expected:
-            actual = self.connected_server(before)
-            if is_different_server(actual, expected):
-                return False, None, f"connected to {actual} instead of {expected}"
-        result, err = self.pinger.run(ping_host, ping_count)
-        if not self.status_reads_connected():
-            return False, result, "the connection dropped during the ping"
-        if result:
-            return True, result, None
-        return False, None, err
-
-    def read_status(self, retries=1):
-        """The text of a status the CLI actually produced, or "" if it never answered.
-
-        One timed-out read says nothing about the tunnel, so it is retried once before giving up.
-        The first read in tunnel_carries_traffic needs this as much as the one after the ping.
-        """
-        for _ in range(retries + 1):
-            code, out = self.run_cli(["status"])
-            if code == -1 and not out:
-                continue
-            return out
-        return ""
-
-    def engine_is_dead(self, status_out):
-        """Either the Error-6 text or a CLI that stopped answering: both end at the same restart."""
-        return self.engine_is_stuck(status_out) or self.engine_is_hung()
-
-    def status_reads_connected(self, retries=1):
-        """True when a *readable* status says connected. An unreadable read is retried, not judged.
-
-        Returns False only on a status the CLI actually produced and that does not say connected, so
-        a timeout cannot be mistaken for a dropped tunnel. read_status() holds the retry loop; an
-        empty result means the CLI never answered, which is not a "connected" verdict either.
-        """
-        return self.is_connected_output(self.read_status(retries))
-
-    @staticmethod
-    def is_disconnected_output(out):
-        """True when the tunnel is down. An error state also means nothing is connected.
-
-        The CLI can stop answering with 'Disconnected' and say
-        'Connection: Error: A required VPN process is not responding' instead, after the OpenVPN
-        engine has died. No tunnel exists in that state either, so treating it as "still connected"
-        made ensure_disconnected() burn five full retries and then skip every single test.
-        """
-        up = out.upper()
-        return "DISCONNECTED" in up or "CONNECTION:  ERROR" in up or "CONNECTION: ERROR" in up
-
-    @staticmethod
-    def engine_is_stuck(out):
-        """True when Windscribe's own engine is dead and no amount of retrying will help.
-
-        Seen on this machine after an Error 6: 'disconnect', 'firewall off' and fresh 'connect'
-        calls all leave the client at
-        'Connection:  Error: A required VPN process is not responding' until the GUI is restarted.
-        """
-        up = out.upper()
-        return "VPN PROCESS IS NOT RESPONDING" in up
-
-    def read_favourites(self):
-        """The user's favourited servers, as (city, nickname) pairs.
-
-        `windscribe-cli locations fav` needs the app to be running and signed in, so a failure here is
-        reported to the caller instead of being swallowed: an empty list would silently clear the
-        filter and look like "you have no favourites".
-
-        A clean exit with no output is NOT a failure - it means the account has no favourites yet.
-        Only a CLI that never answered (code -1) or printed an error is reported as one.
-        """
-        code, out = self.run_cli(["locations", "fav"], timeout=20)
-        if code == -1:
-            return None, "the CLI did not answer"
-        if out.strip().lower().startswith("error"):
-            return None, out.strip().splitlines()[0]
-        return parse_favourites(out), None
-
-    def refresh_favourites_async(self, app, on_done):
-        """Reads the favourites off the UI thread and calls on_done(keys, error) on it.
-
-        The keys are the ones the location list uses, so the picker can compare them directly. A
-        favourite whose server is not in the list is dropped rather than kept as a dangling key.
-        """
-        def work():
-            favourites, error = self.read_favourites()
-            if error:
-                app.post(on_done, None, error)
-                return
-            keys = favourite_keys(LocationManager.load_locations(), favourites)
-            app.post(on_done, keys, None)
-
-        threading.Thread(target=work, daemon=True).start()
-
-    @staticmethod
-    def windscribe_gui_running():
-        """True when Windscribe's GUI process exists, without adding a dependency for it.
-
-        tasklist on Windows, pgrep elsewhere - both ship with the OS.
-        """
-        if IS_WINDOWS:
-            out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq Windscribe.exe", "/NH"],
-                                 capture_output=True, text=True, errors="replace",
-                                 **hidden_process_kwargs()).stdout
-            return "windscribe.exe" in out.lower()
-        out = subprocess.run(["pgrep", "-f", "Windscribe"], capture_output=True, text=True).stdout
-        return bool(out.strip())
-
-    def wait_until_accepts_connect(self, target, route, attempts=5, probe_seconds=6):
-        """True once a connect request actually takes effect after a restart.
-
-        "Disconnected" is NOT a readiness signal: the client answers that while it is still starting up
-        and still dropping the connect requests it receives. That produced a 25-second timeout recorded
-        as a route failure for a client that was healthy a moment later (the user connected by hand in
-        8.4 s).
-
-        So the probe sends a real connect and watches the status for a transition out of the
-        disconnected state. On success the connection is torn down - the caller is about to connect
-        anyway - and True is returned.
-        """
-        for _ in range(attempts):
-            if self.stop_event.is_set():
-                return False
-            self.run_cli(["connect", "-n", target, route], timeout=30)
-            deadline = self.now() + probe_seconds
-            while self.now() < deadline:
-                if self.stop_event.wait(1):
-                    return False
-                _, out = self.run_cli(["status"], timeout=10)
-                up = out.upper()
-                if "CONNECTING TO" in up or "CONNECTED TO" in up:
-                    self.run_cli(["disconnect"])
-                    return True
-                if self.stop_event.is_set() or self.stop_event.wait(1):
-                    return False
-            # Still nothing: the request was dropped. Let the client settle and try again.
-            self.stop_event.wait(2)
-        return False
-
-    @staticmethod
-    def now():
-        """Indirection so a test can drive the clock instead of sleeping through it."""
-        return time.time()
-
-    def recover_engine(self, wait_seconds=60):
-        """Restart Windscribe's GUI and wait for the CLI to answer normally again.
-
-        Measured on this machine: killing only the GUI and starting it again restores
-        'Connection:  Disconnected' and keeps the account logged in, in about 12 s. The service is
-        left alone (it holds the adapters); the GUI is the process that dies after an Error 6.
-
-        The CLI must NOT be called while the GUI is down - it hangs instead of failing (a status
-        call sat for over four minutes), so this waits for the process first, and every probe uses
-        a short timeout of its own.
-        """
-        gui = self.cli_cmd.replace("windscribe-cli.exe", "Windscribe.exe")
-        if not os.path.exists(gui):
-            # A custom install path points at its own cli; fall back to the default layout.
-            gui = DEFAULT_CLI.replace("windscribe-cli.exe", "Windscribe.exe")
-        if not os.path.exists(gui):
-            self.log(f"Cannot restart Windscribe: {gui} not found.", "FAILURE")
-            return False
-
-        self.log("Restarting Windscribe to clear the stuck VPN engine...", "WARN")
-        if IS_WINDOWS:
-            subprocess.run(["taskkill", "/IM", "Windscribe.exe", "/F"],
-                           capture_output=True, **hidden_process_kwargs())
-        else:
-            subprocess.run(["pkill", "-f", "Windscribe"], capture_output=True)
-
-        # Wait for the old process to actually leave before starting the new one.
-        gone = time.time() + 15
-        while time.time() < gone and self.windscribe_gui_running():
-            time.sleep(1)
-
-        try:
-            if IS_WINDOWS:
-                subprocess.Popen([gui], **hidden_process_kwargs())
-            else:
-                subprocess.Popen([gui])
-        except OSError as e:
-            self.log(f"Could not start Windscribe: {e}", "FAILURE")
-            return False
-
-        # Do not poke the CLI until the GUI is back: with it dead the call blocks for minutes.
-        deadline = time.time() + wait_seconds
-        while time.time() < deadline:
-            if self.stop_event.wait(3):
-                return False
-            if not self.windscribe_gui_running():
-                continue
-            code, out = self.run_cli(["status"], timeout=10)
-            if code != -1 and self.is_disconnected_output(out):
-                self.log("Windscribe is answering again.", "SUCCESS")
-                return True
-        self.log("Windscribe did not come back in time.", "FAILURE")
-        return False
-
-    def ensure_disconnected(self):
-        """True once the client reports it is disconnected - and quick about giving up.
-
-        Two things matter here. Stop is checked BETWEEN calls, not only after them, so a user
-        who pressed it is not made to sit through three more timeouts before the worker notices.
-        And the timeouts are short: this runs at the top of every test, so a client that is
-        merely slow must not turn one route into minutes. Measured on this machine a warm CLI
-        answers in about 0.17 s; 10 s is already generous, and five of those plus the waits is a
-        hard ceiling of a minute rather than the seven and a half minutes it used to allow.
-        """
-        started = time.time()
-        for attempt in range(3):
-            if self.stop_event.is_set():
-                self.log("Stop pressed; abandoning the disconnect.", "WARN")
-                return False
-            _, out = self.run_cli(["status"], timeout=10)
-            self.log(f"Disconnect check {attempt + 1}/3: "
-                     f"{'disconnected' if self.is_disconnected_output(out) else 'still connected'}"
-                     f" ({time.time() - started:.0f}s)", "INFO")
-            # A dead engine also reads as "nothing is tunnelled", so there is nothing to disconnect.
-            # Recovery is deliberately NOT done here: this runs at the top of every test, and
-            # restarting Windscribe from here would bypass MAX_STUCK_RECOVERIES and turn a stuck
-            # client into one restart per test. The batch loop owns that decision.
-            if self.is_disconnected_output(out):
-                return True
-            if self.engine_is_hung():
-                self.log("CLI stopped answering; leaving the disconnect to the run loop.", "WARN")
-                return False
-            if self.stop_event.is_set():
-                self.log("Stop pressed; abandoning the disconnect.", "WARN")
-                return False
-            self.run_cli(["firewall", "off"], timeout=10)
-            if self.engine_is_hung():
-                return False
-            if self.stop_event.is_set():
-                return False
-            self.run_cli(["disconnect"], timeout=10)
-            if self.stop_event.wait(2):
-                return False
-        if self.stop_event.is_set():
-            self.log("Stop pressed; abandoning the disconnect.", "WARN")
-            return False
-        _, out = self.run_cli(["status"], timeout=10)
-        done = self.is_disconnected_output(out)
-        self.log(f"Disconnect gave up after {time.time() - started:.0f}s: "
-                 f"{'clean' if done else 'still connected'}", "WARN" if not done else "INFO")
-        return done
-
-    # -- job control --
-    def start(self, work_plan, opts):
-        """Launch one batch run. False when a job is already in flight.
-
-        Checked under the lock: a second click a millisecond later would otherwise read
-        running=False before the first thread set it and start a duplicate.
-        """
-        with self._state_lock:
-            if self.running:
-                return False
-            self.stop_event.clear()
-            self.running = True
-            threading.Thread(target=self._run, args=(work_plan, opts), daemon=True).start()
-            return True
-
-    def stop(self):
-        self.stop_event.set()
-        self.log("Stopping after the current step...", "WARN")
-
-    def connect_to(self, result, timeout, ping_host="1.1.1.1", settle=0, ping_count=3):
-        """Connects to a single route picked from the results. False when already busy."""
-        with self._state_lock:
-            if self.running:
-                return False
-            self.stop_event.clear()
-            self.running = True
-            threading.Thread(target=self._connect_one,
-                             args=(result, timeout, ping_host, settle, ping_count),
-                             daemon=True).start()
-            return True
-
-    def disconnect(self):
-        """Disconnect the client. False when another action is already in flight."""
-        with self._state_lock:
-            if self.running:
-                return False
-            self.stop_event.clear()
-            self.running = True
-            threading.Thread(target=self._disconnect, daemon=True).start()
-            return True
-
-    def settle_and_ping(self, ping_host, ping_count, settle, expected):
-        """Settle, ping, and log the measurement. One implementation for every entry point.
-
-        Both _run and _connect_one do exactly this, and they had already drifted apart once: a
-        single Connect skipped Settle entirely and posted the ping to the UI twice. Returns
-        (carried, ping_result, err).
-        """
-        if settle > 0:
-            self.phase(self.SETTLE, "active")
-            self.stop_event.wait(settle)
-            self.phase(self.SETTLE, "done", settle)
-        else:
-            self.phase(self.SETTLE, "skip")
-
-        self.phase(self.PING, "active")
-        t_ping = time.time()
-        carried, result, err = self.tunnel_carries_traffic(ping_host, ping_count, expected=expected)
-        self.phase(self.PING, "done" if carried else "fail", time.time() - t_ping)
-        self.app.post(self.app.set_ping, result)
-        if isinstance(result, dict):
-            self.log(f"Ping avg {result['avg']:.0f} ms (min {result['min']:.0f} / "
-                     f"max {result['max']:.0f}), loss {result['loss']:.0f}%", "INFO")
-        else:
-            self.log(f"Ping failed: {err}", "WARN")
-        return carried, result, err
-
-    def _connect_one(self, r, timeout, ping_host="1.1.1.1", settle=0, ping_count=3):
-        """Connects to one route and proves it carries traffic.
-
-        The phase order deliberately mirrors _run's: Connect finishes the moment the client reports
-        connected, then Settle, then Ping. The old version pinged first and finished Connect after,
-        so the pills lit out of order and a drop marked Connect failed after Ping had already run.
-        """
-        connected = False
-        attempted = False
-        duration = 0.0
-        ping_res = None
-        status_str = "FAILURE"
-        reason = ""
-        err = ""
-        route = f"{r['proto']}:{r['port']}"
-        try:
-            self.log(f"Connecting to {r['city']} via {route}", "HEADER")
-            self.phase(self.DISCONNECT, "active")
-            t0 = time.time()
-            if not self.ensure_disconnected():
-                self.phase(self.DISCONNECT, "fail")
-                self.log("Could not disconnect the current session first.", "FAILURE")
-                return
-            self.phase(self.DISCONNECT, "done", time.time() - t0)
-
-            self.phase(self.CONNECT, "active")
-            start_ts = self.now()
-            result_loc = {"city": r["city"], "location": r.get("node", ""), "country": r.get("country", "")}
-            client_log_off = diag.client_log_offset()
-            attempted = True
-            self.run_cli(["connect", "-n", connect_target(result_loc), route], timeout=timeout + 15)
-            connected, duration = self.wait_for_connection(start_ts, timeout)
-            expected = cli_server_name(r["city"], r.get("node", ""))
-
-            if not connected:
-                reason = diag.classify_failure(
-                    diag.read_client_log_since(client_log_off), status_str, err or "")
-                self.phase(self.CONNECT, "fail", timeout)
-                self.log(f"Could not connect to {r['city']} via {route}{failure_suffix(reason)}", "FAILURE")
-                # Leave nothing half-connected behind: the next action should not inherit this route.
-                self.run_cli(["disconnect"])
-                return
-
-            self.phase(self.CONNECT, "done", duration)
-            self.log(f"Connected to {r['city']} via {route} in {duration:.2f}s", "SUCCESS")
-
-            carried, ping_res, err = self.settle_and_ping(ping_host, ping_count, settle, expected)
-
-            # "Connected" with no reply is the flapping case: the tunnel is up while the handshake
-            # keeps dying. Ping already carries the fail phase, so Connect is not touched again.
-            if carried:
-                status_str = "SUCCESS"
-            else:
-                connected = False
-                status_str = "DROPPED"
-                reason = diag.classify_failure(
-                    diag.read_client_log_since(client_log_off), status_str, err or "")
-                self.log(f"{r['city']} via {route} reports connected but carries no traffic"
-                         f"{failure_suffix(reason)}", "FAILURE")
-                self.run_cli(["disconnect"])
-        except Exception as e:
-            self.log(f"Critical Error: {e}", "FAILURE")
-        finally:
-            self.running = False
-            self.app.post(self.app.manual_connect_finished, r, connected,
-                          ping_res=ping_res, duration=duration, status_str=status_str,
-                          reason=reason, attempted=attempted)
-
-    def _disconnect(self):
-        done = False
-        try:
-            done = self.ensure_disconnected()
-            self.log("Disconnected." if done else "Could not disconnect.", "INFO" if done else "FAILURE")
-        finally:
-            self.running = False
-            self.app.post(self.app.disconnect_finished, done)
-
-    def _build_tasks(self, work_plan, opts):
-        # An explicit task list wins outright. "Test Starred" knows exactly which route on which
-        # server it wants; rebuilding that as locations x plan would test every protocol on every
-        # server, which is a different (and much longer) run.
-        explicit = opts.get("routes")
-        if explicit is not None:
-            locations = []
-            tasks = []
-            for r in explicit:
-                # Carry the tier through: Quick Find decides which servers an account may use
-                # from this flag, and dropping it here made a Free account look identical to
-                # a Pro one, so the paid servers were walked anyway.
-                loc = {"city": r["city"], "location": r.get("node", ""), "country": r["country"],
-                       "is_free": bool(r.get("is_free"))}
-                if loc_key(loc) not in {loc_key(l) for l in locations}:
-                    locations.append(loc)
-                tasks.append((loc, r["proto"], int(r["port"])))
-            if opts.get("chaos_mode"):
-                random.shuffle(tasks)
-            return locations, tasks
-
-        keys = opts["keys"]
-        # An empty key set has always meant "every server". The app now sends an explicit, possibly
-        # empty, set once the sidebar filters are applied (scoped=True): empty then means NO server,
-        # and must not fall back to a full sweep.
-        everything = not keys and not opts.get("scoped")
-        locations = [l for l in LocationManager.load_locations() if everything or loc_key(l) in keys]
-        if opts["random_cities"]:
-            random.shuffle(locations)
-        tasks = [(loc, proto, port) for loc in locations for proto, ports in work_plan.items() for port in ports]
-        if opts["chaos_mode"]:
-            random.shuffle(tasks)
-        return locations, tasks
-
-    def _run(self, work_plan, opts):
-        kept_connection = None
-        ok = fail = executed = 0
-        stuck_recoveries = 0
-        try:
-            locations, tasks = self._build_tasks(work_plan, opts)
-            if not locations:
-                self.log(f"No locations match the selection (or locations.json is missing at {LOCATIONS_FILE})",
-                         "FAILURE")
-                return
-
-            total = len(tasks)
-            self.log(f"Queued {len(locations)} locations, {total} tests", "HEADER")
-
-            # Quick Find asks the client which servers this account may use. The marker is
-            # account-relative ("you cannot use this"), so it answers the question directly and the
-            # 25-free-then-paid walk never happens on a Pro account. Runs here, on the worker thread;
-            # run_cli can block, and blocking the UI thread for it would freeze the window.
-            skip_paid = False
-            # Scope sweeps and Quick Find both test "whatever this account can reach", so both ask
-            # the client once. An explicit route list (Test Starred, a selected-row run) is left
-            # alone: the user named those routes and means them.
-            if opts.get("quick_find") or opts.get("routes") is None:
-                try:
-                    code, out = self.run_cli(["locations"], timeout=5)
-                except Exception:
-                    code, out = -1, ""
-                free_account = diag.detect_free_account_from_locations_cli(out if code == 0 else "")
-                if free_account is True:
-                    skip_paid = True
-                    self.log("Free Windscribe account detected; testing free servers only.", "WARN")
-                elif free_account is False:
-                    self.log("Windscribe Pro account detected; testing all regions.", "INFO")
-
-            probe_candidates = opts.get("probe_candidates") or []
-            if probe_candidates:
-                combos = [(p, int(port)) for _l, p, port in tasks]
-                batches = [[(cand, proto, port) for proto, port in combos] for cand in probe_candidates]
-            else:
-                batches = [tasks]
-
-            for b_idx, batch_tasks in enumerate(batches):
-                is_probe = bool(probe_candidates)
-                if skip_paid:
-                    # Drop paid nodes for this batch and for the run: a Free account cannot use them,
-                    # so walking them burns a timeout each just to record INVALID_LOC.
-                    kept = [t for t in batch_tasks if t[0].get("is_free")]
-                    if kept:
-                        batch_tasks = kept
-                    else:
-                        self.log("No free servers in this batch; using the mixed queue.", "WARN")
-
-                has_next = is_probe and (b_idx + 1 < len(batches))
-                cand_ok = 0
-                cand_protos = set()      # distinct protocols that carried traffic on this server
-                switched_invalid = False
-                aborted = False
-
-                # "Skip already tested" used to be applied silently inside the loop, so the header
-                # said "Queued 1 locations, 36 tests" and the first visible line was [3/36] with no
-                # explanation - which reads as the switch not working. Drop them here instead, and
-                # say how many. Probes and Quick Find are exempt: both are asking "what works right
-                # now", and their routes were picked to be tried.
-                if opts.get("resume") and not is_probe and not opts.get("quick_find"):
-                    before = len(batch_tasks)
-                    batch_tasks = [t for t in batch_tasks
-                                   if not self.db.is_tested(t[0]["location"], t[0]["city"],
-                                                            t[0]["country"], t[1], t[2])]
-                    skipped = before - len(batch_tasks)
-                    if skipped:
-                        self.log(f"Skip already tested: skipped {skipped} tested routes "
-                                 f"({len(batch_tasks)} remaining).", "INFO")
-                    if not batch_tasks:
-                        self.log("All selected routes were already tested; nothing remaining to run.",
-                                 "WARN")
-                        continue
-
-                total = len(batch_tasks)
-                # Whether this batch can be filtered at all. If the up-front account check failed and
-                # the first INVALID_LOC flips skip_paid mid-batch, the remaining paid nodes in THIS
-                # batch must still be skipped - but only when there is something left to run.
-                has_free_in_batch = any(t[0].get("is_free") for t in batch_tasks)
-                if b_idx > 0 and batch_tasks:
-                    cand = batch_tasks[0][0]
-                    self.log(f"Smart Probe: trying fallback server {cand['city']} ({cand['country']})", "HEADER")
-
-                for i, (loc, proto, port) in enumerate(batch_tasks, 1):
-                    if self.stop_event.is_set():
-                        break
-
-                    # skip_paid can be flipped by the INVALID_LOC branch below, long after this
-                    # batch was built. Without this, the rest of a mixed batch marched on into
-                    # servers a Free account cannot use, one timeout each.
-                    if skip_paid and not loc.get("is_free") and has_free_in_batch:
-                        continue
-
-                    city, node, country = loc["city"], loc["location"], loc["country"]
-                    route = f"{proto}:{port}"
-
-                    # Kept as the belt to the filter's braces above: the database can gain a
-                    # result while a long run is in progress.
-                    if opts["resume"] and self.db.is_tested(node, city, country, proto, port):
-                        continue
-
-                    executed += 1
-                    self.app.post(self.app.begin_test, i, total, executed, city, node, country, route)
-                    self.log(f"[{i}/{total}] {city} ({country}) via {route}", "HEADER")
-
-                    self.phase(self.DISCONNECT, "active")
-                    t0 = time.time()
-                    if not self.ensure_disconnected():
-                        self.phase(self.DISCONNECT, "fail")
-                        recovered = False
-                        if self.engine_is_hung() and stuck_recoveries < MAX_STUCK_RECOVERIES:
-                            # Same dead end as the Error-6 text, same cure. This is the only other place
-                            # allowed to restart, so the cap still holds.
-                            stuck_recoveries += 1
-                            recovered = self.recover_engine()
-                            if recovered:
-                                self.log("Windscribe stopped answering; restarted it.", "WARN")
-                                # Same readiness rule as the Error-6 path: a restarted client answers
-                                # "Disconnected" while it still drops connect requests.
-                                if not self.wait_until_accepts_connect(connect_target(loc), route):
-                                    if self.stop_event.is_set():
-                                        break
-                                    self.log("Windscribe restarted but would not accept a connection; "
-                                             "recording this route and moving on.", "FAILURE")
-                                    self.db.record_result(node, city, country, proto, port, "CLI_STUCK", 0,
-                                                          None, None, opts["profile_name"])
-                                    self.app.post(self.app.add_result_row, city, node, country, proto, port,
-                                                  "CLI_STUCK", 0, None, None)
-                                    fail += 1
-                                    continue
-                        if not recovered:
-                            if self.stop_event.is_set():
-                                break
-                            if self.engine_is_hung():
-                                # The client is gone and cannot be brought back: every remaining route
-                                # would wait out a timeout and record nothing. Stop, like the Error-6 path.
-                                self.log(f"Windscribe stopped answering and could not be restarted "
-                                         f"({stuck_recoveries}/{MAX_STUCK_RECOVERIES} restarts used). "
-                                         f"Close Windscribe, open it again, then restart the run.", "FAILURE")
-                                aborted = True
-                                break
-                            self.log("Could not disconnect, skipping this test.", "FAILURE")
-                            continue
-                    self.phase(self.DISCONNECT, "done", time.time() - t0)
-                    if self.stop_event.is_set():
-                        break
-
-                    self.phase(self.CONNECT, "active")
-                    start_ts = self.now()
-                    target = connect_target(loc)
-                    client_log_off = diag.client_log_offset()
-                    self.run_cli(["connect", "-n", target, route], timeout=opts["timeout"] + 15)
-                    self.stop_event.wait(1)
-
-                    _, status_out = self.run_cli(["status"])
-                    if "Location does not exist" in status_out or "is disabled" in status_out:
-                        self.phase(self.CONNECT, "fail")
-                        self.log(f"{city} is unavailable, skipping.", "FAILURE")
-                        self.db.record_result(node, city, country, proto, port, "INVALID_LOC", 0, None, None,
-                                              opts["profile_name"])
-                        self.app.post(self.app.add_result_row, city, node, country, proto, port,
-                                      "INVALID_LOC", 0, None, None)
-                        fail += 1
-                        # The client refused a paid node, which only a Free account does. The
-                        # up-front check may have timed out; this evidence needs no extra call, so
-                        # act on it and stop burning a timeout per paid server.
-                        if (not loc.get("is_free") and not skip_paid
-                                and (opts.get("quick_find") or opts.get("routes") is None)):
-                            skip_paid = True
-                            self.log("Skipping paid-only servers for this free account.", "WARN")
-
-                        if is_probe and has_next:
-                            switched_invalid = True
-                            self.log(f"Smart Probe: {city} is unavailable on this account; switching server.", "WARN")
-                            break
-                        continue
-
-                    connected, duration = self.wait_for_connection(start_ts, opts["timeout"])
-
-                    # The VPN engine can die (an Error 6 abort leaves the client unable to answer for
-                    # good). Restart it and retry this route once. If it dies again on the retry, record
-                    # the route and move on: Error 6 strikes individual Stealth/WStunnel attempts, so
-                    # aborting the whole queue for one bad route is what threw away the rest of a run.
-                    _, after = self.run_cli(["status"])
-                    if self.engine_is_dead(after):
-                        self.phase(self.CONNECT, "fail")
-                        restarted = False
-                        if stuck_recoveries < MAX_STUCK_RECOVERIES:
-                            stuck_recoveries += 1
-                            restarted = self.recover_engine()
-                        if restarted:
-                            self.phase(self.CONNECT, "active")
-                            # A restart that answers "Disconnected" is not ready: the client still drops
-                            # connect requests for a few seconds. Without this wait the route below burned
-                            # a full timeout and was recorded as a failure while the client was fine.
-                            if not self.wait_until_accepts_connect(target, route):
-                                if self.stop_event.is_set():
-                                    # Stop is not a verdict about the route: record nothing and leave.
-                                    self.log("Stopped during recovery; this test was not recorded.", "WARN")
-                                    aborted = True
-                                    break
-                                self.log("Windscribe restarted but would not accept a connection; "
-                                         "recording this route and moving on.", "FAILURE")
-                                self.db.record_result(node, city, country, proto, port, "CLI_STUCK", 0,
-                                                      None, None, opts["profile_name"])
-                                self.app.post(self.app.add_result_row, city, node, country, proto, port,
-                                              "CLI_STUCK", 0, None, None)
-                                fail += 1
-                                continue
-                            self.log("Retrying this route after the restart.", "WARN")
-                            start_ts = self.now()
-                            self.run_cli(["connect", "-n", target, route], timeout=opts["timeout"] + 15)
-                            self.stop_event.wait(1)
-                            connected, duration = self.wait_for_connection(start_ts, opts["timeout"])
-                            _, after = self.run_cli(["status"])
-                            if self.engine_is_dead(after):
-                                # The restart worked, so the client is fine; this ROUTE is what keeps
-                                # killing it. Record the route and carry on with the queue.
-                                self.log("Windscribe broke again; recording this route and moving on.",
-                                         "FAILURE")
-                                self.db.record_result(node, city, country, proto, port, "CLI_STUCK", 0,
-                                                      None, None, opts["profile_name"])
-                                self.app.post(self.app.add_result_row, city, node, country, proto, port,
-                                              "CLI_STUCK", 0, None, None)
-                                fail += 1
-                                continue
-                        else:
-                            # No restart left. This is the opposite case from above: the CLIENT is what
-                            # is broken, so every remaining route would fail the same way. Stop.
-                            if self.stop_event.is_set():
-                                # The user pressed Stop while recovery was waiting. That is not a verdict
-                                # about the route, so record nothing and leave cleanly.
-                                self.log("Stopped during recovery; this test was not recorded.", "WARN")
-                                aborted = True
-                                break
-                            self.log(f"Windscribe's VPN engine stopped responding and could not be "
-                                     f"restarted ({stuck_recoveries}/{MAX_STUCK_RECOVERIES} restarts "
-                                     f"used). Close Windscribe, open it again, then restart the run.",
-                                     "FAILURE")
-                            self.db.record_result(node, city, country, proto, port, "CLI_STUCK", 0,
-                                                  None, None, opts["profile_name"])
-                            self.app.post(self.app.add_result_row, city, node, country, proto, port,
-                                          "CLI_STUCK", 0, None, None)
-                            fail += 1
-                            aborted = True
-                            break
-
-                    # User pressed Stop while we were still connecting: undo and leave, don't record a bogus failure.
-                    if self.stop_event.is_set() and not connected:
-                        self.run_cli(["disconnect"])
-                        self.log("Stopped while connecting; this test was not recorded.", "WARN")
-                        aborted = True
-                        break
-
-                    ping_avg = loss = None
-                    carried = False
-                    status_str = "FAILURE"
-                    err = ""
-                    reason = ""
-                    if connected:
-                        self.phase(self.CONNECT, "done", duration)
-                        # Name the city: without it the log line cannot be tied to a route, and a
-                        # reader (or a parser) sees "Connected in 12.2s" with no idea what connected.
-                        self.log(f"Connected to {loc_name(city, node)} via {route} in {duration:.2f}s",
-                                 "SUCCESS")
-
-                        carried, result, err = self.settle_and_ping(
-                            opts["ping_host"], opts["ping_count"], opts["settle"],
-                            cli_server_name(city, node))
-                        ping_avg, loss = ((result["avg"], result["loss"])
-                                          if isinstance(result, dict) else (None, None))
-
-                        # "Connected" with no packet coming back is the flapping case: Windscribe shows the
-                        # tunnel up while the handshake keeps dying. Only a real reply counts as a working route.
-                        if carried:
-                            status_str = "SUCCESS"
-                            ok += 1
-                            cand_ok += 1
-                            cand_protos.add(proto)
-                        else:
-                            fail += 1
-                            # The client said Connected and then the tunnel died. Recording this as
-                            # FAILURE put it in the Results table as "Timed out", which is wrong and
-                            # hid the fact that 140 routes did connect on this network.
-                            status_str = "DROPPED"
-                            reason = diag.classify_failure(
-                                diag.read_client_log_since(client_log_off), status_str, err or "")
-                            self.log(f"Connected but the tunnel dropped: {err}"
-                                     f"{failure_suffix(reason)}", "FAILURE")
-                    else:
-                        fail += 1
-                        self.phase(self.CONNECT, "fail", opts["timeout"])
-                        reason = diag.classify_failure(
-                            diag.read_client_log_since(client_log_off), status_str, err or "")
-                        self.log(f"Timed out on {route}{failure_suffix(reason)}", "FAILURE")
-
-                    try:
-                        self.db.record_result(node, city, country, proto, port, status_str, duration,
-                                              ping_avg, loss, opts["profile_name"], reason=reason)
-                    except TypeError:
-                        self.db.record_result(node, city, country, proto, port, status_str, duration,
-                                              ping_avg, loss, opts["profile_name"])
-                    self.app.post(self.app.add_result_row, city, node, country, proto, port, status_str,
-                                  duration, ping_avg, loss)
-                    if reason and getattr(self.app, "set_result_reason", None):
-                        self.app.post(self.app.set_result_reason, city, node, country, proto, port, reason)
-
-                    if carried:
-                        # An explicit Stop on a working tunnel means "keep this one", not "throw it
-                        # away and leave me disconnected": the user waited for it to come up.
-                        if self.stop_event.is_set():
-                            kept_connection = f"{loc_name(city, node)} · {route}"
-                            self.log(f"Stopped while connected; staying on {kept_connection}.",
-                                     "SUCCESS")
-                            aborted = True
-                            break
-                        if opts["stop_on_success"]:
-                            # A tunnel that drops 40-80% of its packets is not a working connection,
-                            # it is a connection that answers sometimes. Automatic latching still
-                            # enforces that, even though a manual Stop does not.
-                            loss_ok = diag.route_health(loss) <= 1
-                            if not loss_ok:
-                                self.log(f"Route {route} had {loss:.0f}% packet loss (>35%); "
-                                         f"keeping search going.", "WARN")
-                            else:
-                                kept_connection = f"{loc_name(city, node)} · {route}"
-                                self.log(f"Stop on success: staying connected to {kept_connection}.",
-                                         "SUCCESS")
-                                aborted = True
-                                break
-
-                    self.run_cli(["disconnect"])
-                    self.stop_event.wait(2)
-
-                if self.stop_event.is_set() or aborted or kept_connection:
-                    break
-                if not is_probe or cand_ok > 0:
-                    break            # this candidate gave us something; stop walking servers
-                if has_next and not switched_invalid and batch_tasks:
-                    self.log(f"Smart Probe: 0 working routes on {batch_tasks[0][0]['city']}; "
-                             f"retrying on another server.", "WARN")
-
-        except Exception as e:
-            self.log(f"Critical Error: {e}", "FAILURE")
-        finally:
-            self.running = False
-            self.app.post(self.app.job_finished, kept_connection, ok, fail)
-
+# Re-exported under the same name: every test subclasses main.WindscribeWorker, and anything
+# that replaces it on main must stay the one the tests see.
+class WindscribeWorker(_worker.WindscribeWorker):
+    """Binds worker.WindscribeWorker to main.py's globals."""
 
 # ---------------------------------------------------------------------------
 # UI helpers
@@ -1670,31 +734,6 @@ def entry(parent, height=34, size=12, rtl_text=True, **kw):
                         font=sans(size), justify="right" if i18n.RTL and rtl_text else "left", **kw)
 
 
-class Bar(ctk.CTkProgressBar):
-    """Progress bar that fills from the right in Farsi (by swapping the fill and track colours)."""
-
-    def __init__(self, parent, track, fill, **kw):
-        self._track, self._fill, self._value = track, fill, 0.0
-        super().__init__(parent, fg_color=track, progress_color=fill, **kw)
-        self.show(0.0, fill)
-
-    def show(self, value, color=None):
-        self.stop()
-        self.configure(mode="determinate")
-        self._fill = color or self._fill
-        self._value = value
-        if i18n.RTL:
-            self.configure(fg_color=self._fill, progress_color=self._track)
-            self.set(1.0 - value)
-        else:
-            self.configure(fg_color=self._track, progress_color=self._fill)
-            self.set(value)
-
-    def busy(self, color):
-        self.configure(mode="indeterminate", fg_color=self._track, progress_color=color)
-        self.start()
-
-
 def make_dot(color, size=14, radius=4.0):
     img = tk.PhotoImage(width=size, height=size)
     c = (size - 1) / 2
@@ -1713,51 +752,6 @@ def bind_click(widgets, command):
 def ask_yes_no(parent, title, message):
     message = display_text(message, px_width=380, font=(SANS, 12)) if i18n.RTL else message
     return messagebox.askyesno(vis(title), message, parent=parent)
-
-
-class Tooltip:
-    """Small hover hint. Works with plain Tk and CustomTkinter widgets."""
-
-    def __init__(self, widget, text, delay=450):
-        self.widget, self.text, self.delay = widget, text, delay
-        self.tip = None
-        self.job = None
-        widget.bind("<Enter>", self._schedule, add="+")
-        widget.bind("<Leave>", self._hide, add="+")
-        widget.bind("<ButtonPress>", self._hide, add="+")
-
-    def _schedule(self, _=None):
-        self._cancel()
-        self.job = self.widget.after(self.delay, self._show)
-
-    def _cancel(self):
-        if self.job:
-            self.widget.after_cancel(self.job)
-            self.job = None
-
-    def _show(self):
-        if self.tip or not self.text:
-            return
-        self.tip = tk.Toplevel(self.widget)
-        self.tip.wm_overrideredirect(True)
-        self.tip.attributes("-topmost", True)
-        self.tip.configure(bg=BORDER_2)
-        width = int(280 * SCALE)
-        text = display_text(self.text, px_width=width, font=(SANS, 12)) if i18n.RTL else self.text
-        tk.Label(self.tip, text=text, bg=INPUT, fg=TEXT, font=sans(9), justify=justify(),
-                 wraplength=0 if i18n.RTL else width, padx=9, pady=6).pack(padx=1, pady=1)
-        self.tip.update_idletasks()
-        x = self.widget.winfo_rootx() + 10
-        if i18n.RTL:
-            x = self.widget.winfo_rootx() + self.widget.winfo_width() - self.tip.winfo_reqwidth() - 10
-        y = self.widget.winfo_rooty() + self.widget.winfo_height() + 6
-        self.tip.wm_geometry(f"+{max(0, x)}+{y}")
-
-    def _hide(self, _=None):
-        self._cancel()
-        if self.tip:
-            self.tip.destroy()
-            self.tip = None
 
 
 def place_dialog(dialog, app, w, h, top=80):
@@ -1779,423 +773,6 @@ def place_dialog(dialog, app, w, h, top=80):
 
 def tree_heading(tree, key, text, anchor):
     tree.heading(key, text=vis(text), anchor=anchor)
-
-
-# ---------------------------------------------------------------------------
-# Location picker - search and pick countries, cities and servers
-# ---------------------------------------------------------------------------
-class LocationPicker(ctk.CTkToplevel):
-    def __init__(self, app, locations, selected, on_done):
-        super().__init__(app)
-        self.app, self.on_done = app, on_done
-        self.selected = set(selected)
-        self.region = "All"
-        self.item_keys = {}
-        self.country_items = set()
-        # Starred servers live on the app (they outlive this dialog). Only the server part is used here:
-        # the picker filters locations, it has no protocol or port to show.
-        self.favourites = app.starred_keys() | set(getattr(app, "client_favs", set()))
-
-        self.title(vis(t("choose_locations")))
-        place_dialog(self, app, 560, 700, top=40)
-        self.minsize(460, 520)
-
-        head = frame(self)
-        head.pack(fill="x", padx=22, pady=(18, 0))
-        title_row = frame(head)
-        title_row.pack(fill="x")
-        label(title_row, t("choose_locations"), 18, bold=True).pack(side=start())
-        self.btn_update = ghost_button(title_row, t("update_list"), app.update_locations,
-                                       width=app.text_width(t("updating"), sans(12)) + 28, height=30)
-        self.btn_update.pack(side=end())
-        Tooltip(self.btn_update, t("update_tip"))
-        label(head, t("picker_hint"), 11, MUTED, wraplength=500).pack(anchor=a_start(), fill="x", pady=(2, 0))
-
-        self.entry = entry(self, height=40, size=13, placeholder_text=t("search_locations"))
-        self.entry.pack(fill="x", padx=22, pady=(14, 0))
-        self.entry.bind("<KeyRelease>", self._on_search)
-        self.entry.bind("<Down>", lambda _e: self._focus_tree())
-        self.entry.bind("<Return>", lambda _e: self.done())
-
-        # --- filters: free-only and favourites-only. Both are view filters; they never change the
-        # selection, so ticking one and then unticking it brings the full list back untouched.
-        filters = frame(self)
-        filters.pack(fill="x", padx=22, pady=(8, 0))
-        # Free servers are no longer a user-facing filter: the account type is detected from
-        # the client and paid servers are skipped only where the account cannot use them.
-        self.var_fav = ctk.BooleanVar(value=app.last_settings.get("show_favourites", False))
-        for var, text, key in ((self.var_fav, t("filter_favourites"), "show_favourites"),):
-            cb = ctk.CTkCheckBox(filters, text=text, variable=var, font=sans(12), checkbox_width=18,
-                                 checkbox_height=18, corner_radius=4, border_width=2,
-                                 fg_color=ACCENT, hover_color=ACCENT_HOVER, text_color=TEXT_2,
-                                 command=lambda k=key: self._on_filter(k))
-            cb.pack(side=start(), padx=pads(0, 14))
-        self.btn_fav = ghost_button(filters, t("refresh_favourites"), self.refresh_favourites,
-                                    width=app.text_width(t("refresh_favourites"), sans(12)) + 28, height=28)
-        self.btn_fav.pack(side=end())
-
-        self.chips = frame(self)
-        self.chips.pack(fill="x", padx=22, pady=(10, 0))
-        self.region_buttons = {}
-
-        box = card(self, corner_radius=12)
-        box.pack(fill="both", expand=True, padx=22, pady=(6, 0))
-        box.grid_columnconfigure(gcol(0, 2), weight=1)
-        box.grid_rowconfigure(0, weight=1)
-        self.tree = ttk.Treeview(box, columns=("sel",), show="tree", style="Pick.Treeview",
-                                 selectmode="extended")
-        self.tree.column("#0", width=360, stretch=True, anchor=a_start())
-        self.tree.column("sel", width=96, anchor="center", stretch=False)
-        self.tree.tag_configure("country", font=sans(10, True))
-        self.tree.tag_configure("on", foreground=ACCENT)
-        self.tree.tag_configure("empty", foreground=MUTED)
-        sb = ctk.CTkScrollbar(box, command=self.tree.yview, button_color=BORDER_2, button_hover_color=HOVER)
-        self.tree.configure(yscrollcommand=sb.set)
-        self.tree.grid(row=0, column=gcol(0, 2), sticky="nsew", padx=pads(8, 0), pady=8)
-        sb.grid(row=0, column=gcol(1, 2), sticky="ns", padx=pads(0, 4), pady=8)
-        # focus_set is bound FIRST and _on_click second. Tk stops a binding sequence at the first
-        # handler that returns "break", and _on_click always does: with the orders swapped the click
-        # never gave the tree the keyboard, so <space> and <Control-a> were dead until a second click.
-        self.tree.bind("<Button-1>", lambda _e: self.tree.focus_set())
-        self.tree.bind("<Button-1>", self._on_click, add="+")
-        self.tree.bind("<Double-1>", lambda _e: "break")
-        self.tree.bind("<space>", lambda _e: self._toggle_focused())
-        self.tree.bind("<Return>", lambda _e: self.done())
-        self.tree.bind("<Control-a>", lambda _e: self.select_all_shown())
-        self.tree.bind("<Control-A>", lambda _e: self.select_all_shown())
-        # On the dialog too, but it must not steal Ctrl+A from the search box: in an entry the key
-        # means "select the text I typed", not "select every server in the list".
-        self.bind("<Control-a>", self._on_ctrl_a)
-        self.bind("<Control-A>", self._on_ctrl_a)
-        self.bind("<KeyPress>", self._on_ctrl_a, add="+")   # layout-independent
-        self.tree.bind("<Button-3>", self._on_right_click)
-        if platform.system() == "Darwin":
-            self.tree.bind("<Button-2>", self._on_right_click)
-
-        self.lbl_count = label(self, "", 12, TEXT_2)
-        self.lbl_count.pack(fill="x", padx=24, pady=(10, 0))
-        foot = frame(self)
-        foot.pack(fill="x", padx=22, pady=(8, 18))
-        ghost_button(foot, t("select_shown"), self.select_shown,
-                     width=app.text_width(t("select_shown"), sans(12)) + 28, height=36).pack(side=start())
-        ghost_button(foot, t("clear"), self.clear, width=70, height=36).pack(side=start(), padx=pads(6, 0))
-        primary_button(foot, t("done"), self.done, width=100, height=36).pack(side=end())
-        ghost_button(foot, t("cancel"), self.close, width=80, height=36).pack(side=end(), padx=pads(0, 8))
-
-        self.bind("<Escape>", lambda _e: self.close())
-        self.protocol("WM_DELETE_WINDOW", self.close)
-        self.after(200, self.entry.focus_set)
-        self.set_locations(locations)
-
-    def set_locations(self, locations):
-        """(Re)loads the server list, e.g. after it was downloaded again."""
-        self.total = len(locations)
-        self.by_country = {}
-        for l in sorted(locations, key=lambda l: (l["country"].lower(), l["city"].lower(), l["location"].lower())):
-            self.by_country.setdefault(l["country"], []).append(l)
-        self.selected &= {loc_key(l) for l in locations}
-
-        for w in self.chips.winfo_children():
-            w.destroy()
-        self.region_buttons = {}
-        regions = ["All"] + sorted({l["continent"] for l in locations})
-        if any(l["country"].startswith("US ") for l in locations):
-            regions.append("USA")
-        line = None
-        for i, region in enumerate(regions):
-            if i % 5 == 0:
-                line = frame(self.chips)
-                line.pack(fill="x", pady=(0, 6))
-            name = i18n.region_name(region)
-            b = ctk.CTkButton(line, text=name, height=28, width=self.app.text_width(name, sans(11)) + 26,
-                              corner_radius=14, border_width=1, font=sans(11), hover_color=HOVER,
-                              command=lambda r=region: self.set_region(r))
-            b.pack(side=start(), padx=pads(0, 6))
-            self.region_buttons[region] = b
-        self.set_region(self.region if self.region in self.region_buttons else "All")
-
-    # -- data --
-    def _matches(self):
-        tokens = self.entry.get().lower().split()
-        out = []
-        for country, locs in self.by_country.items():
-            locs = [l for l in locs if matches_region(l, self.region)]
-            if self.var_fav.get():
-                locs = [l for l in locs if loc_key(l) in self.favourites]
-            if not locs:
-                continue
-            if tokens:
-                country_hay = f"{country} {locs[0]['continent']} {i18n.region_name(locs[0]['continent'])}".lower()
-                if not all(tok in country_hay for tok in tokens):
-                    locs = [l for l in locs if all(
-                        tok in f"{country} {l['continent']} {l['city']} {l['location']}".lower() for tok in tokens)]
-            if locs:
-                out.append((country, locs))
-        return out, bool(tokens)
-
-    def _on_filter(self, key):
-        """Persist the tick and re-render. The selection is untouched by design."""
-        self.app.config_data.setdefault("last_settings", {})[key] = bool(self.var_fav.get())
-        self.render()
-
-    def refresh_favourites(self):
-        """Re-read the favourites from the client and re-render."""
-        self.btn_fav.configure(state="disabled", text=t("updating"))
-        self.app.worker.refresh_favourites_async(self.app, self._favourites_loaded)
-
-    def _favourites_loaded(self, favourites, error):
-        if not self.winfo_exists():
-            return
-        self.btn_fav.configure(state="normal", text=t("refresh_favourites"))
-        if error:
-            self.app.toast(t("favourites_failed", e=error), "warn")
-            return
-        self.favourites = set(favourites) | set(self.favourites)
-        # Synced servers stay visible in the Starred tab as protocol-less entries; Test Starred is
-        # what gives them a route. client_favs is the durable copy of the same set.
-        # Merge, not replace: the client reports its own favourites, and a server starred from this
-        # dialog (star_selected_servers) is not in that reply. Overwriting dropped it from the durable
-        # list, so it vanished from the filter on the next start.
-        self.app.client_favs = set(getattr(self.app, "client_favs", set())) | set(favourites)
-        have = {(r["country"], r["city"], r["node"]) for r in self.app.starred}
-        for key in self.favourites:
-            # loc_key() is the only producer of these keys and always has three parts, but a stray
-            # value must not take the whole sync down with a ValueError: skip it and say so.
-            parts = key.split("|")
-            if len(parts) != 3:
-                continue
-            country, city, node = parts
-            if (country, city, node) not in have:
-                self.app.starred.append({"city": city, "node": node, "country": country,
-                                         "proto": "", "port": 0, "ping": None})
-        self.app.save_all_config()
-        self.render()
-        self.app.render_starred()
-        self.app.toast(t("favourites_loaded", n=num(len(self.favourites))), "success", ms=2200)
-
-    # -- rendering --
-    def render(self):
-        self.tree.delete(*self.tree.get_children())
-        self.item_keys.clear()
-        self.country_items.clear()
-        matches, searching = self._matches()
-        pad = "" if i18n.RTL else "  "
-        for country, locs in matches:
-            cid = self.tree.insert("", "end", text=f"{pad}{country}", open=searching or len(matches) == 1,
-                                   tags=("country",))
-            self.country_items.add(cid)
-            self.item_keys[cid] = [loc_key(l) for l in locs]
-            for l in locs:
-                iid = self.tree.insert(cid, "end", text=f"{pad}{loc_name(l['city'], l['location'])}")
-                self.item_keys[iid] = [loc_key(l)]
-        if not matches:
-            self.tree.insert("", "end", text=f"{pad}{vis(t('no_match_locations'))}", tags=("empty",))
-        self.refresh_marks()
-
-    def refresh_marks(self):
-        for iid, keys in self.item_keys.items():
-            n = sum(k in self.selected for k in keys)
-            if iid in self.country_items:
-                mark = "☑" if n == len(keys) else "▣" if n else "☐"
-                count = f"{n}/{len(keys)}" if n else str(len(keys))
-                text = f"{count}   {mark}" if i18n.RTL else f"{mark}   {count}"
-                self.tree.item(iid, values=(text,), tags=("country", "on") if n else ("country",))
-            else:
-                self.tree.item(iid, values=("☑" if n else "☐",), tags=("on",) if n else ())
-        n = len(self.selected)
-        shown = sum(len(locs) for _, locs in self._matches()[0])
-        if self.var_fav.get() or self.entry.get().strip():
-            # With a filter active, "199 selected" alone is confusing: say how many of them the
-            # filter is actually showing.
-            self.lbl_count.configure(text=t("n_shown_selected", shown=num(shown), n=num(n)))
-        else:
-            self.lbl_count.configure(text=t("n_selected", n=num(n), total=num(self.total)) if n
-                                     else t("nothing_selected", total=num(self.total)))
-
-    def set_region(self, region):
-        self.region = region
-        for name, b in self.region_buttons.items():
-            active = name == region
-            b.configure(fg_color=ACCENT_SOFT if active else "transparent",
-                        border_color=ACCENT_LINE if active else BORDER_2,
-                        text_color=TEXT if active else TEXT_2)
-        self.render()
-
-    # -- interaction --
-    def _on_search(self, event):
-        if event.keysym in ("Down", "Return", "Escape"):
-            return
-        self.render()
-
-    def _focus_tree(self):
-        children = self.tree.get_children()
-        if children:
-            self.tree.focus_set()
-            self.tree.focus(children[0])
-            self.tree.selection_set(children[0])
-
-    def _on_click(self, event):
-        iid = self.tree.identify_row(event.y)
-        if not iid or iid not in self.item_keys:
-            return None
-        if "indicator" in self.tree.identify_element(event.x, event.y):
-            return None  # let the tree expand/collapse
-        if iid in self.country_items and self.tree.identify_column(event.x) == "#0":
-            self.tree.item(iid, open=not self.tree.item(iid, "open"))
-        else:
-            self.toggle(iid)
-        self.tree.focus(iid)
-        if event.state & 0x0004:      # Ctrl: add/remove this row from the selection
-            sel = set(self.tree.selection())
-            self.tree.selection_set(tuple(sel ^ {iid}))
-        elif event.state & 0x0001:    # Shift: extend from the anchor
-            self.tree.selection_add(iid)
-            self.tree.see(iid)
-        else:
-            self.tree.selection_set(iid)
-        return "break"
-
-    def _on_right_click(self, event):
-        """Star/unstar menu on the selected server rows."""
-        iid = self.tree.identify_row(event.y)
-        if iid and iid in self.item_keys and iid not in self.tree.selection():
-            self.tree.selection_set(iid)
-            self.tree.focus(iid)
-        menu = tk.Menu(self, tearoff=0, bg=INPUT, fg=TEXT, activebackground=SELECTED,
-                       activeforeground=TEXT, bd=0, font=sans(10))
-        menu.add_command(label=vis(t("picker_star")), command=self.star_selected_servers)
-        menu.add_command(label=vis(t("picker_unstar")), command=self.unstar_selected_servers)
-        try:
-            menu.tk_popup(event.x_root, event.y_root)
-        finally:
-            menu.grab_release()
-        return "break"
-
-    VK_A = 65          # the A key on every Windows layout, whatever the layout types for it
-
-    def _on_ctrl_a(self, event):
-        """Ctrl+A on the dialog: leave the entry alone, otherwise select every visible server.
-
-        Matched by virtual-key code: under a Persian or Russian keyboard Tk resolves <Control-a>
-        against a different character and a keysym binding never fires.
-        """
-        if event.keycode != self.VK_A or not (event.state & 0x4):
-            return None
-        # self.entry is a CTkEntry; the widget that reports the key is the inner tkinter.Entry, so
-        # an identity check against self.entry never matched and Ctrl+A in the search box selected
-        # servers instead of the text.
-        if is_text_widget(event.widget):
-            return None      # let the entry do its own select-all
-        self.select_all_shown()
-        return "break"
-
-    def select_all_shown(self):
-        """Ctrl+A: select every visible server row (countries are containers, so they are skipped)."""
-        rows = [iid for iid in self.tree.get_children("")
-                for iid in ([iid] + list(self.tree.get_children(iid)))
-                if iid in self.item_keys and iid not in self.country_items]
-        if rows:
-            self.tree.selection_set(tuple(rows))
-        return "break"
-
-    def _toggle_focused(self):
-        """Space toggles the test checkbox of every selected row, not just the focused one."""
-        rows = [iid for iid in self.tree.selection() if iid in self.item_keys]
-        if not rows:
-            rows = [self.tree.focus()] if self.tree.focus() in self.item_keys else []
-        if rows:
-            # One decision for the whole selection: if any is unchecked, check them all, else clear.
-            uncheck = all(all(k in self.selected for k in self.item_keys[iid]) for iid in rows)
-            for iid in rows:
-                keys = self.item_keys[iid]
-                if uncheck:
-                    self.selected.difference_update(keys)
-                else:
-                    self.selected.update(keys)
-            self.refresh_marks()
-        return "break"
-
-    def star_selected_servers(self):
-        """Add every selected server as a client favourite (no proto/port: it was never tested here)."""
-        keys = set()
-        for iid in self.tree.selection():
-            keys |= self.item_keys.get(iid, set())
-        if not keys:
-            return
-        self.favourites |= keys
-        self.app.client_favs = set(getattr(self.app, "client_favs", set())) | keys
-        # The Starred tab reads self.app.starred, not client_favs, so a server starred here has to get
-        # its routeless entry too - otherwise it shows up in the filter but not in the list, and the two
-        # views disagree about what is starred.
-        have = {f"{r['country']}|{r['city']}|{r['node']}" for r in self.app.starred}
-        for key in keys - have:
-            parts = key.split("|")
-            if len(parts) != 3:
-                continue
-            country, city, node = parts
-            self.app.starred.append({"city": city, "node": node, "country": country,
-                                     "proto": "", "port": 0, "ping": None})
-        self.app.save_all_config()
-        self.app.render_starred()
-        if not self.app.worker_running():
-            self.app.update_scope_preview()
-        self.render()
-        self.app.toast(t("favourites_loaded", n=num(len(keys))), "success", ms=2200)
-
-    def unstar_selected_servers(self):
-        keys = set()
-        for iid in self.tree.selection():
-            keys |= self.item_keys.get(iid, set())
-        if not keys:
-            return
-        self.favourites -= keys
-        self.app.client_favs = set(getattr(self.app, "client_favs", set())) - keys
-        # and the matching Starred rows, which is where the same server is actually listed
-        self.app.starred = [r for r in self.app.starred
-                            if f"{r['country']}|{r['city']}|{r['node']}" not in keys]
-        self.app.save_all_config()
-        self.app.render_starred()
-        if not self.app.worker_running():
-            self.app.update_scope_preview()
-        self.render()
-        self.app.toast(t("favourite_removed", name=num(len(keys))), "info", ms=2200)
-
-    def toggle(self, iid):
-        keys = self.item_keys[iid]
-        if all(k in self.selected for k in keys):
-            self.selected.difference_update(keys)
-        else:
-            self.selected.update(keys)
-        self.refresh_marks()
-
-    def select_shown(self):
-        for iid in self.country_items:
-            self.selected.update(self.item_keys[iid])
-        self.refresh_marks()
-
-    def clear(self):
-        self.selected.clear()
-        self.refresh_marks()
-
-    def done(self):
-        """Close with the chosen servers.
-
-        Refusing an empty selection here, not only in the caller, because closing the dialog and
-        then complaining in a toast leaves the user looking at a picker that shut with nothing
-        chosen - and an empty set is indistinguishable from "no selection yet" once it is stored.
-        """
-        if not self.selected:
-            self.app.toast(t("picker_needs_one"), "warn", ms=3200)
-            return
-        self.on_done(set(self.selected))
-        self.close()
-
-    def close(self):
-        try:
-            self.grab_release()
-        except tk.TclError:
-            pass
-        self.destroy()
 
 
 # ---------------------------------------------------------------------------
@@ -2245,6 +822,9 @@ class App(ctk.CTk):
     def __init__(self):
         global SCALE
         self.config_data = ConfigManager.load_config()
+        # Before any widget exists: the palette is read when each one is built.
+        self.high_contrast = bool(self.config_data.get("high_contrast"))
+        apply_theme(self.high_contrast)
         if not self.config_data.get("language"):
             self.config_data["language"] = i18n.detect_language()
         i18n.set_language(self.config_data["language"])
@@ -2452,12 +1032,12 @@ class App(ctk.CTk):
         style.configure("Treeitem.indicator", foreground=MUTED)
 
     def draw_logo(self, parent):
-        box = ctk.CTkFrame(parent, width=34, height=34, corner_radius=9, fg_color="#16202B", border_width=1,
-                           border_color="#27384A")
+        box = ctk.CTkFrame(parent, width=34, height=34, corner_radius=9, fg_color=ICON_BOX, border_width=1,
+                           border_color=ICON_LINE)
         box.grid_propagate(False)
         s = self.scale
         size = int(20 * s)
-        c = tk.Canvas(box, width=size, height=size, bg="#16202B", highlightthickness=0, bd=0)
+        c = tk.Canvas(box, width=size, height=size, bg=ICON_BOX, highlightthickness=0, bd=0)
         c.place(relx=0.5, rely=0.5, anchor="center")
         cx, cy = size / 2, size * 0.85
         for r in (4.5, 9, 13.5):
@@ -2551,7 +1131,7 @@ class App(ctk.CTk):
         if self.filter_favourites:
             self.sw_sidebar_fav.select()
 
-        tests = ctk.CTkFrame(scroll, fg_color="#141922", corner_radius=8, border_width=1, border_color="#2A3442")
+        tests = ctk.CTkFrame(scroll, fg_color=SCOPE_BOX, corner_radius=8, border_width=1, border_color=SCOPE_LINE)
         tests.pack(fill="x", padx=px, pady=(8, 0))
         self.lbl_scope_math = label(tests, "", 12, TEXT_2)
         self.lbl_scope_math.pack(side=start(), padx=11, pady=8)
@@ -2576,7 +1156,8 @@ class App(ctk.CTk):
 
         # --- Options ---
         caps(scroll, t("options")).pack(fill="x", padx=px, pady=(20, 4))
-        self.sw_resume = self.make_switch(scroll, t("opt_resume"), t("opt_resume_tip"))
+        self.sw_resume = self.make_switch(scroll, t("opt_resume"), t("opt_resume_tip"),
+                                         command=self.on_resume_toggle)
         self.sw_random_cities = self.make_switch(scroll, t("opt_shuffle"), t("opt_shuffle_tip"))
         self.sw_chaos = self.make_switch(scroll, t("opt_chaos"), t("opt_chaos_tip"))
         self.sw_stop_success = self.make_switch(scroll, t("opt_stop"), t("opt_stop_tip"))
@@ -2616,13 +1197,24 @@ class App(ctk.CTk):
         names = [i18n.LANGUAGES[c] for c in (codes[::-1] if i18n.RTL else codes)]
         self.seg_lang = ctk.CTkSegmentedButton(
             lang_row, values=names, command=self.change_language, height=30, font=sans(12),
-            fg_color=DEEP, selected_color="#20262F", selected_hover_color="#262D37", unselected_color=DEEP,
+            fg_color=DEEP, selected_color=SEG_SELECTED, selected_hover_color=SEG_HOVER, unselected_color=DEEP,
             unselected_hover_color=HOVER, text_color=TEXT, corner_radius=8)
         self.seg_lang.set(i18n.LANGUAGES[i18n.LANG])
         self.seg_lang.pack(fill="x")
 
+        # High contrast sits next to the language because it is the same kind of choice: a
+        # whole-window preference, applied by relaunching rather than recolouring live widgets.
+        # Its own row, because `side` is grid-managed: make_switch packs into its parent, so
+        # handing it `side` directly dropped the switch at (16, 2) on top of the header.
+        contrast_row = frame(side)
+        contrast_row.grid(row=3, column=0, sticky="ew", pady=(6, 0))
+        self.sw_contrast = self.make_switch(contrast_row, t("opt_contrast"), t("opt_contrast_tip"),
+                                            command=self.toggle_high_contrast)
+        if self.high_contrast:
+            self.sw_contrast.select()
+
         self.cli_pill = ctk.CTkFrame(side, corner_radius=10, border_width=1, height=40)
-        self.cli_pill.grid(row=3, column=0, sticky="ew", padx=16, pady=(8, 16))
+        self.cli_pill.grid(row=4, column=0, sticky="ew", padx=16, pady=(8, 16))
         self.cli_dot = ctk.CTkLabel(self.cli_pill, text="●", font=sans(10))
         self.cli_dot.pack(side=start(), padx=pads(12, 6), pady=8)
         self.cli_text = label(self.cli_pill, "", 12)
@@ -2653,7 +1245,7 @@ class App(ctk.CTk):
         bind_click([self.rail_dot], lambda: (self.toggle_sidebar(), self.focus_cli_entry()))
         rail.grid_remove()
 
-    def make_switch(self, parent, text, tip=None):
+    def make_switch(self, parent, text, tip=None, command=None):
         row = frame(parent)
         row.pack(fill="x", padx=16, pady=2)
         lbl = label(row, text, 12, TEXT_2)
@@ -2661,7 +1253,18 @@ class App(ctk.CTk):
         sw = ctk.CTkSwitch(row, text="", width=40, switch_width=36, switch_height=20, progress_color=ACCENT,
                            button_color=TEXT, button_hover_color="#FFFFFF", fg_color=BORDER_2)
         sw.pack(side=end())
-        bind_click([lbl], sw.toggle)
+        if command is None:
+            bind_click([lbl], sw.toggle)
+        else:
+            # ONE binding, not two: bind_click adds, so binding sw.toggle as well made a single
+            # click on the label toggle twice and land back where it started (0 -> 0).
+            sw.configure(command=command)
+            _inner_toggle = sw.toggle
+
+            def _toggle_and_notify(*a, **k):
+                _inner_toggle(*a, **k)
+                command()
+            bind_click([lbl], _toggle_and_notify)
         if tip:
             Tooltip(lbl, tip)
         return sw
@@ -2747,7 +1350,7 @@ class App(ctk.CTk):
         # ghost button at the end of the row reads as the least important thing in the header.
         self.btn_quick = ctk.CTkButton(h, text=t("quick_find"), command=self.start_quick_find,
                                        width=width_for("quick_find", minimum=124), height=40,
-                                       corner_radius=9, fg_color=GOOD_SOFT, hover_color="#17372B",
+                                       corner_radius=9, fg_color=GOOD_SOFT, hover_color=GOOD_HOVER,
                                        border_width=1, border_color=GOOD, text_color=GOOD_TEXT,
                                        font=sans(13, True))
         self.btn_quick.grid(row=0, column=gcol(5, n), padx=pads(8, 0))
@@ -2889,7 +1492,7 @@ class App(ctk.CTk):
         tabs = [t(self.VIEW_KEYS[v]) for v in self.VIEWS]
         self.seg_view = ctk.CTkSegmentedButton(
             tb, values=tabs[::-1] if i18n.RTL else tabs, command=self.on_view_clicked, height=30, font=sans(12),
-            fg_color=DEEP, selected_color="#20262F", selected_hover_color="#262D37", unselected_color=DEEP,
+            fg_color=DEEP, selected_color=SEG_SELECTED, selected_hover_color=SEG_HOVER, unselected_color=DEEP,
             unselected_hover_color=HOVER, text_color=TEXT, corner_radius=8)
         self.seg_view.pack(side=start())
         self.results_tools = frame(tb, fg_color=CARD)
@@ -2933,7 +1536,7 @@ class App(ctk.CTk):
         self.btn_connect_best = ctk.CTkButton(
             self.starred_tools, text=t("connect_best"), command=self.connect_best_starred,
             width=self.text_width(t("connect_best"), sans(12)) + 30, height=28,
-            corner_radius=8, fg_color=GOOD_SOFT, hover_color="#17372B", border_width=1,
+            corner_radius=8, fg_color=GOOD_SOFT, hover_color=GOOD_HOVER, border_width=1,
             border_color=GOOD, text_color=GOOD_TEXT, font=sans(12, True))
         self.btn_connect_best.pack(side=start(), padx=pads(8, 0))
         Tooltip(self.btn_connect_best, t("connect_best_tip"))
@@ -3181,7 +1784,8 @@ class App(ctk.CTk):
                 badge = (t("n_of_tests", a=num(total), b=num(total)), GOOD_SOFT, GOOD_TEXT) if total else None
         else:
             scope_title, _ = self.scope_summary()
-            title, sub = t("ready"), t("ready_sub", scope=scope_title, n=num(self.test_count()))
+            title, sub = t("ready"), t("ready_sub", scope=scope_title,
+                                    n=num(self.pending_test_count()))
         self.lbl_title.configure(text=title)
         self.lbl_sub.configure(text=sub)
         if badge:
@@ -3218,7 +1822,8 @@ class App(ctk.CTk):
         self.lbl_ping_detail.configure(text=" ")
         self.reset_phases()
         self.progress_bar.show(0)
-        self.lbl_prog_left.configure(text=t("tests_queued", n=num(self.test_count())))
+        # What this run will actually do, not the size of the selection.
+        self.lbl_prog_left.configure(text=t("tests_queued", n=num(self.pending_test_count())))
         self.lbl_prog_right.configure(text=t("press_start"))
 
     def set_target(self, caption_key, city, node, country, route):
@@ -3908,6 +2513,23 @@ class App(ctk.CTk):
         self.relaunch = True
         self.on_close()
 
+    def toggle_high_contrast(self):
+        """Save the palette choice and relaunch, exactly like changing the language.
+
+        Refusing while a run is in progress is the important half: a relaunch would kill it.
+        """
+        wanted = bool(self.sw_contrast.get())
+        if wanted == self.high_contrast:
+            return
+        if self.worker.running:
+            self.sw_contrast.select() if self.high_contrast else self.sw_contrast.deselect()
+            self.toast(t("lang_busy"), "warn")
+            return
+        self.config_data["high_contrast"] = wanted
+        self.high_contrast = wanted
+        self.relaunch = True
+        self.on_close()
+
     # ---------------- scope ----------------
     def open_location_picker(self):
         if self._picker is not None and self._picker.winfo_exists():
@@ -3995,7 +2617,41 @@ class App(ctk.CTk):
         self.save_all_config()
 
     def test_count(self):
+        """The scope as configured, before "Skip already tested" takes anything out of it."""
         return len(self.scope_locations()) * sum(len(p) for p in self.get_plan().values())
+
+    def pending_test_count(self):
+        """What a run would actually execute right now.
+
+        With "Skip already tested" on, the number on the Start button has to be the number of
+        tests that will run, not the size of the selection - otherwise the button promises 7,128
+        tests and the run does 40. The already-tested set comes back in one query; the loop is
+        over the scope, not over the database.
+        """
+        if not self.sw_resume.get():
+            return self.test_count()
+        db = getattr(self, "db", None) or getattr(getattr(self, "worker", None), "db", None)
+        tested_keys = getattr(db, "tested_route_keys", None)
+        if tested_keys is None:
+            return self.test_count()        # a stub, or a database older than this method
+        try:
+            tested = tested_keys()
+        except Exception:
+            return self.test_count()
+        plan = self.get_plan()
+        remaining = 0
+        for loc in self.scope_locations():
+            for proto, ports in plan.items():
+                for port in ports:
+                    if (loc.get("location", ""), loc["city"], loc["country"],
+                            proto, int(port)) not in tested:
+                        remaining += 1
+        return remaining
+
+    def on_resume_toggle(self):
+        """Toggling "Skip already tested" changes what Start will run, so say so at once."""
+        self.update_scope_preview(user_change=True)
+        self.save_all_config()
 
     def set_sidebar_filters(self):
         """Applies the two sidebar switches to the test scope and saves them."""
@@ -4223,6 +2879,8 @@ class App(ctk.CTk):
         self.lbl_scope_title.configure(text=trunc(title, 30))
         self.lbl_scope_sub.configure(text=sub)
         self.lbl_scope_math.configure(text=t("scope_math", s=num(servers), r=num(routes)))
+        # The headline number follows "Skip already tested": it is what Start will run.
+        tests = self.pending_test_count()
         self.lbl_scope_tests.configure(text=t("tests_n", n=num(tests)))
         if self.worker_running():
             return
@@ -4861,7 +3519,8 @@ class App(ctk.CTk):
         self.run = {"kind": "job", "scope": scope_title, "profile": profile_name,
                     "started": datetime.datetime.now(), "started_ts": time.time(), "stopped": False,
                     "current": 0,
-                    "total": len(routes) if starred_run else self.test_count()}
+                    "total": (len(routes) if starred_run
+                              else self.pending_test_count() if resume else self.test_count())}
         self.step = None
         self.set_connected(None)
         opts = {
@@ -4928,6 +3587,8 @@ class App(ctk.CTk):
         self.set_running_ui(False)
         self.render_header()
         self.render_data()
+        # These routes have verdicts now, so with "Skip already tested" on there is less to do.
+        self.update_scope_preview()
         # Persist any fresh Starred pings from Test Starred, sweeps, or right-click sweeps.
         self.sync_starred_pings()
         probed = self.__dict__.get("_probing_routes")
@@ -5022,6 +3683,8 @@ class App(ctk.CTk):
                                        int(r["port"]), reason)
             if self.__dict__.get("_starred_dirty"):
                 self.sync_starred_pings()
+            # That route now has a verdict, so the Start button's count is stale by one.
+            self.update_scope_preview()
         if connected:
             self.set_connected(f"{where} · {route}")
             self.toast(t("connected_via", w=where, r=route), "success")

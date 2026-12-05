@@ -3,7 +3,7 @@
 Run it after a big sweep:
 
     .venv\\Scripts\\python.exe contrib\\route_yield.py
-    .venv\\Scripts\\python.exe contrib\\route_yield.py path\\to\\windpath.log
+    .venv\\Scripts\\python.exe contrib\\route_yield.py path\\to\\tunnelscout.log
 
 It groups every finished test by protocol:port and prints how many were tried, how many reached
 "Connected", and how many survived the ping. That last number is the only one worth acting on: a
@@ -24,13 +24,11 @@ PING = re.compile(r"Ping avg (\d+) ms")
 
 
 def default_log():
+    """The log to read when no path was given: the repo copy, else the built app's.
+    """
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     for candidate in (os.path.join(here, "tunnelscout.log"),
-                      os.path.expanduser("~/Desktop/TunnelScout-win64/tunnelscout.log"),
-                      os.path.join(here, "windpath.log"),
-                      os.path.expanduser("~/Desktop/WindPath-win64/windpath.log"),
-                      os.path.join(here, "autoscribe.log"),
-                      os.path.expanduser("~/Desktop/AutoScribe-win64/autoscribe.log")):
+                      os.path.expanduser("~/Desktop/TunnelScout-win64/tunnelscout.log")):
         if os.path.exists(candidate):
             return candidate
     return None
