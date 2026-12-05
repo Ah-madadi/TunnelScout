@@ -502,11 +502,21 @@ def test_a_pro_account_keeps_the_mixed_queue():
 
 
 def test_the_reactive_skip_fires_when_the_cli_check_failed():
-    paid = [{"city": "PaidCity", "location": "paid", "country": "KP", "is_free": False}]
+    """A mid-batch INVALID_LOC must stop the REST of that batch's paid nodes, not just be logged."""
+    free = [{"city": "FreeCity", "location": "free", "country": "KF", "is_free": True}]
+    paid = [{"city": "PaidCity", "location": "paid1", "country": "KP", "is_free": False},
+            {"city": "PaidCity2", "location": "paid2", "country": "KP", "is_free": False}]
     # locations fails -> detection returns None, so only the INVALID_LOC path can notice
-    visited, logs = _drive_quick(paid, None, invalid_on_paid=True)
+    visited, logs = _drive_quick(paid + free, None, invalid_on_paid=True)
     assert any("Skipping paid-only servers" in m for m, _t in logs), \
         f"the reactive path did not fire: {[m for m, _ in logs]}"
+
+    # the first paid node tripped the switch; the second must never be attempted
+    assert not any("paid2" in v or "PaidCity2" in v for v in visited), \
+        f"a paid node ran after skip_paid was set mid-batch: {visited}"
+    # ...and the free node still has to run, or the filter would be worse than the bug
+    assert any("free" in v or "FreeCity" in v for v in visited), \
+        f"the free node was skipped as collateral: {visited}"
 
 
 # --- Stop must not throw away a working tunnel ------------------------------------------------

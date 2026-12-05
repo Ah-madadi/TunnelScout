@@ -4,6 +4,8 @@
 produce an empty scope, and the app used to hand that empty set to the worker: the header said 0
 tests while the run tested the whole list (after clearing the stored results).
 """
+import contextlib
+
 import main
 
 LOCS = [{"city": f"C{i}", "location": f"N{i}", "country": "X", "continent": "Y", "is_free": False}
@@ -12,9 +14,22 @@ BASE = {"random_cities": False, "chaos_mode": False}
 
 
 def build(opts):
+    # Patched as a context manager on purpose: assigning straight onto the class used to leak a
+    # fake server list into every later test in the session, which surfaced as an unrelated
+    # module failing a few hundred tests away.
+    with _fake_locations():
+        w = main.WindscribeWorker.__new__(main.WindscribeWorker)
+        return w._build_tasks({"ikev2": [500]}, dict(BASE, **opts))
+
+
+@contextlib.contextmanager
+def _fake_locations():
+    saved = main.LocationManager.load_locations
     main.LocationManager.load_locations = staticmethod(lambda: LOCS)
-    w = main.WindscribeWorker.__new__(main.WindscribeWorker)
-    return w._build_tasks({"ikev2": [500]}, dict(BASE, **opts))
+    try:
+        yield
+    finally:
+        main.LocationManager.load_locations = saved
 
 
 def test_an_empty_scoped_selection_queues_nothing():

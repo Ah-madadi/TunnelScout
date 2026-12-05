@@ -79,7 +79,7 @@ def quick_probe_combos(available):
 
 
 def build_diagonal_quick_routes(scope_locs, all_locs, combos, max_routes=48, rng=None,
-                                mix_tiers=False):
+                                mix_tiers=False, history_routes=None, history_limit=6):
     """Interleave servers and protocol:port pairs so consecutive attempts vary BOTH.
 
     Walking one server through every combo tests the network's reaction to a port, not to a
@@ -90,6 +90,12 @@ def build_diagonal_quick_routes(scope_locs, all_locs, combos, max_routes=48, rng
     is right when the user asked for free servers. True interleaves Pro and Free: on a Pro
     account, walking 25 crowded free nodes before the first Pro node wastes the opening, which
     is exactly the wrong trade for someone who is paying for the fast ones.
+
+    `history_routes` are routes that have actually carried traffic before, best-first, already
+    filtered to servers that still exist. They go to the front: on a network you have used
+    before, the tunnel that worked yesterday is a far better opening bet than a diagonal guess,
+    and every duplicate is dropped so the budget is not spent twice on one pair. They are
+    ordinary route dicts, so a Free account still filters out paid entries downstream.
     """
     rng = rng or random
     pool = list(scope_locs or all_locs or [])
@@ -141,15 +147,49 @@ def build_diagonal_quick_routes(scope_locs, all_locs, combos, max_routes=48, rng
         ordered += (diverse_first([l for l in tail if l.get("is_free")])
                     + diverse_first([l for l in tail if not l.get("is_free")]))
 
+    # Routes that worked before come first, then the diagonal fills the rest of the budget.
+    # A history route is never repeated by the diagonal - it is already in the list, and paying
+    # for the same pair twice wastes an attempt. The diagonal itself is still allowed to repeat
+    # when the pool is smaller than the budget, which is what the cap has always meant: a narrow
+    # selection yields fewer distinct pairs than max_routes, and the caller asked for max_routes.
     routes = []
+    hist_keys = set()
+
+    def _route(city, node, country, proto, port, is_free):
+        return {"city": city, "node": node, "country": country, "proto": proto,
+                "port": int(port), "is_free": bool(is_free)}
+
+    for r in (history_routes or [])[:max(0, history_limit)]:
+        key = (r.get("city", ""), r.get("node", ""), int(r.get("port") or 0), r.get("proto", ""))
+        if key in hist_keys:
+            continue
+        hist_keys.add(key)
+        routes.append(_route(r.get("city", ""), r.get("node", ""), r.get("country", ""),
+                             r.get("proto", ""), r.get("port", 0), r.get("is_free", False)))
+
     combo_list = list(combos)
-    for step in range(max_routes):
+    # The cap is a budget, not a promise of distinct pairs: a narrow pool (one city, one combo) has
+    # always repeated to fill it, and callers rely on getting max_routes attempts back. So a repeat
+    # is allowed - except of a pair history already supplied. If the pool is so narrow that every
+    # pair is in history, there is nothing left to invent, and repeating the history route is the
+    # only way to still hand back a usable plan.
+    cycle = max(1, len(ordered) * len(combo_list))
+    step = 0
+    skipped_in_a_row = 0
+    while len(routes) < max_routes and combo_list:
         loc = ordered[step % len(ordered)]
         proto, port = combo_list[step % len(combo_list)]
-        routes.append({"city": loc["city"], "node": loc.get("location", ""),
-                       "country": loc["country"], "proto": proto, "port": int(port),
-                       "is_free": bool(loc.get("is_free"))})
-    return routes
+        key = (loc["city"], loc.get("location", ""), int(port), proto)
+        if key in hist_keys and skipped_in_a_row < cycle:
+            skipped_in_a_row += 1
+        else:
+            routes.append(_route(loc["city"], loc.get("location", ""), loc["country"],
+                                 proto, port, loc.get("is_free")))
+            skipped_in_a_row = 0
+        step += 1
+        if step > max_routes * 4:
+            break
+    return routes[:max_routes]
 
 
 _PRO_LOCATION = re.compile(r"\(Pro\)\s*$")
@@ -428,6 +468,71 @@ def route_score(ping, loss):
     route first. Ten ms per percent makes a little loss cheap and a lot of loss decisive.
     """
     return (ping or 0) + (loss or 0) * 10
+
+
+def rank_history_for_quick_find(results, starred, locations, history_limit=6):
+    """Routes proven to work before, best-first, ready for Quick Find.
+
+    "Proven" means status SUCCESS with a recorded route. A starred entry is NOT automatically a good
+    opening bet: the Starred tab keeps routes the user wants to retry, including ones that failed
+    last time, and spending a Quick Find attempt on a known failure is exactly what history is
+    supposed to prevent. Only SUCCESS rows from either source are ranked.
+
+    `results` wins over `starred` for the same route: it is the live measurement, while a starred
+    ping can be weeks old. But starred SUCCESS rows are ranked too, not appended - after "Start
+    fresh" wipes the results table, the ping saved in config.json is the only ranking evidence
+    left, and falling back to insertion order would put the user's slowest route first.
+
+    Only routes whose server still exists in `locations` are kept: the list is refreshed daily and
+    a retired city would otherwise be handed to the client as a route it cannot connect to.
+    `is_free` comes from that list, not the stored row, so a Free account still filters paid
+    entries out downstream.
+
+    Country-diverse first, then the remaining winners, so six picks do not all land in one country
+    and all fail together when that one server is having a bad day.
+    """
+    by_key = {}
+    for loc in locations or []:
+        by_key[(loc.get("city", ""), loc.get("location", ""))] = loc
+
+    def route_key(row):
+        return (row.get("city", ""), row.get("node", ""), row.get("proto", ""),
+                int(row.get("port") or 0))
+
+    def usable(row):
+        return row.get("status") == "SUCCESS" and row.get("proto") and row.get("port")
+
+    # Starred first, then results, so a route present in both keeps the live measurement.
+    proven = {}
+    for row in starred or []:
+        if usable(row):
+            proven[route_key(row)] = row
+    for row in results or []:
+        if usable(row):
+            proven[route_key(row)] = row
+
+    def route_from(row, loc):
+        return {"city": loc.get("city", ""), "node": loc.get("location", ""),
+                "country": loc.get("country", ""), "proto": row.get("proto", ""),
+                "port": int(row.get("port") or 0), "is_free": bool(loc.get("is_free"))}
+
+    # One ranking pass over the merged set: ping and health are the only evidence available for a
+    # route that has not been tested this session, and rank_best_routes already prefers healthy
+    # ticks over fast-but-lossy ones.
+    ranked = []
+    for row in rank_best_routes(list(proven.values())):
+        loc = by_key.get((row.get("city", ""), row.get("node", "")))
+        if loc is not None:
+            ranked.append(route_from(row, loc))
+
+    diverse, rest, countries = [], [], set()
+    for r in ranked:
+        if r["country"] not in countries:
+            countries.add(r["country"])
+            diverse.append(r)
+        else:
+            rest.append(r)
+    return (diverse + rest)[:max(0, history_limit)]
 
 
 def rank_best_routes(results, per_country=False):
