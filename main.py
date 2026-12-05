@@ -1232,6 +1232,26 @@ class WindscribeWorker:
                 cand_protos = set()      # distinct protocols that carried traffic on this server
                 switched_invalid = False
                 aborted = False
+
+                # "Skip already tested" used to be applied silently inside the loop, so the header
+                # said "Queued 1 locations, 36 tests" and the first visible line was [3/36] with no
+                # explanation - which reads as the switch not working. Drop them here instead, and
+                # say how many. Probes and Quick Find are exempt: both are asking "what works right
+                # now", and their routes were picked to be tried.
+                if opts.get("resume") and not is_probe and not opts.get("quick_find"):
+                    before = len(batch_tasks)
+                    batch_tasks = [t for t in batch_tasks
+                                   if not self.db.is_tested(t[0]["location"], t[0]["city"],
+                                                            t[0]["country"], t[1], t[2])]
+                    skipped = before - len(batch_tasks)
+                    if skipped:
+                        self.log(f"Skip already tested: skipped {skipped} tested routes "
+                                 f"({len(batch_tasks)} remaining).", "INFO")
+                    if not batch_tasks:
+                        self.log("All selected routes were already tested; nothing remaining to run.",
+                                 "WARN")
+                        continue
+
                 total = len(batch_tasks)
                 if b_idx > 0 and batch_tasks:
                     cand = batch_tasks[0][0]
@@ -1244,6 +1264,8 @@ class WindscribeWorker:
                     city, node, country = loc["city"], loc["location"], loc["country"]
                     route = f"{proto}:{port}"
 
+                    # Kept as the belt to the filter's braces above: the database can gain a
+                    # result while a long run is in progress.
                     if opts["resume"] and self.db.is_tested(node, city, country, proto, port):
                         continue
 
@@ -4104,7 +4126,10 @@ class App(ctk.CTk):
 
         self.reload_results_table()
         self._testing_starred = True
-        self.start_job(routes=routes, force_stop_on_success=True)
+        # The order IS the feature here. chaos_mode would shuffle the ranked starred routes and
+        # spend the run on a slow one, which is the opposite of "connect to the best".
+        self.start_job(routes=routes, force_stop_on_success=True,
+                       overrides={"chaos_mode": False})
         self._testing_starred = self.worker.running
 
     def sync_starred_pings(self):
@@ -4832,8 +4857,12 @@ class App(ctk.CTk):
         opts = {
             # An explicit route list is handed to the worker as-is: it must not be re-expanded into
             # locations x plan, or the run tests routes nobody asked for.
+            # is_free has to survive this rebuild. Without it every route arrived as paid, so the
+            # worker's Free-account filter dropped the whole batch and fell back to "mixed queue" -
+            # right after logging that it would test free servers only.
             "routes": [{"city": r["city"], "node": r.get("node", ""), "country": r["country"],
-                        "proto": r["proto"], "port": int(r["port"])} for r in routes] if starred_run else None,
+                        "proto": r["proto"], "port": int(r["port"]),
+                        "is_free": bool(r.get("is_free"))} for r in routes] if starred_run else None,
             "keys": (set() if starred_run else {loc_key(l) for l in self.scope_locations()}),
             "scoped": True,
             "resume": resume, "timeout": timeout, "settle": settle,

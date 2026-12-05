@@ -363,3 +363,179 @@ def test_ping_helpers_are_still_reachable_from_main():
     assert main.valid_ping_host("-f") is False
     assert main.ping_command("1.1.1.1", 3, 2000, system="Windows") == \
         ["ping", "-n", "3", "-w", "2000", "1.1.1.1"]
+
+
+# ---------------------------------------------------------------------------
+# live-testing regressions (v1.3.0)
+# ---------------------------------------------------------------------------
+
+def test_start_job_keeps_is_free_on_every_route():
+    """Real Free-account logs showed "testing free servers only" then "using the mixed queue".
+
+    start_job rebuilt every route dict and dropped is_free, so each one arrived at the worker as
+    paid, the Free filter removed the whole batch, and the fallback put the paid servers back.
+    """
+    class J:
+        def __init__(self):
+            self.started = None
+            self.worker = type("W", (), {
+                "running": False, "start": self._start,
+                "db": type("D", (), {"get_row_count": lambda _d: 0})(),
+            })()
+            self.sw_resume = type("S", (), {"get": lambda _s: False})()
+            self.sw_random_cities = type("S", (), {"get": lambda _s: False})()
+            self.sw_chaos = type("S", (), {"get": lambda _s: False})()
+            self.sw_stop_success = type("S", (), {"get": lambda _s: False})()
+            self.entry_timeout = type("E", (), {"get": lambda _s: "25"})()
+            self.entry_settle = type("E", (), {"get": lambda _s: "2"})()
+            self.entry_ping_count = type("E", (), {"get": lambda _s: "5"})()
+            self.entry_ping_host = type("E", (), {"get": lambda _s: "1.1.1.1"})()
+            self.current_profile_name = "Manual"
+            self.run = None
+
+        def _start(self, plan, opts):
+            self.started = (plan, opts)
+            return True
+
+        def log(self, *a, **k): pass
+        def toast(self, *a, **k): pass
+        def save_all_config(self): pass
+        def set_connected(self, _v): pass
+        def set_running_ui(self, *a, **k): pass
+        def show_hero(self, *a, **k): pass
+        def render_header(self): pass
+        def render_insights(self): pass
+        def view_after_start(self): return "Results"
+        def set_view(self, _n): pass
+        def reload_results_table(self): pass
+        def refresh_cli_status(self): return "cli"
+        def read_number(self, entry, key, lo, hi): return 25
+        def valid_ping_host(self, host): return True
+        def flag_invalid(self, *a): pass
+        def get_plan(self): return {"tcp": [443]}
+        def scope_summary(self): return "scope", "sub"
+        def test_count(self): return 2
+        lbl_caption = type("L", (), {"configure": lambda *a, **k: None})()
+        lbl_prog_left = type("L", (), {"configure": lambda *a, **k: None})()
+        lbl_prog_right = type("L", (), {"configure": lambda *a, **k: None})()
+        progress_bar = type("P", (), {"show": lambda *a, **k: None})()
+        step = None
+
+    src = main.App.start_job
+    J.start_job = src
+    J._end_quick_find = main.App._end_quick_find
+    J.read_run_settings = main.App.read_run_settings
+
+    app = J()
+    routes = [{"city": "F", "node": "f", "country": "KF", "proto": "tcp", "port": 443,
+               "is_free": True},
+              {"city": "P", "node": "p", "country": "KP", "proto": "tcp", "port": 443,
+               "is_free": False}]
+    app.start_job(routes=routes)
+    plan, opts = app.started
+    assert [r["is_free"] for r in opts["routes"]] == [True, False], \
+        "is_free was dropped while rebuilding the route list"
+
+
+def test_connect_best_is_not_shuffled_by_chaos_mode():
+    """The ranked order IS the feature; chaos_mode would spend the run on a slow route."""
+    app = _Starred([
+        {"city": "Paris", "node": "La Defense", "country": "France", "proto": "udp", "port": 53},
+    ])
+    app.results = []
+    app.connect_best_starred()
+    assert app.jobs[0]["overrides"] == {"chaos_mode": False}, app.jobs[0].get("overrides")
+
+
+def _drive_resume(stored_routes):
+    """Run a non-Quick-Find batch through _run with `resume` on and some routes already tested."""
+    logs = []
+    begun = []
+
+    class W(main.WindscribeWorker):
+        def __init__(self):
+            super().__init__(app_instance=None)
+            self.app = type("A", (), {
+                "post": self._post,
+                "set_ping": lambda _s, *a, **k: None,
+                "add_result_row": lambda _s, *a, **k: None,
+                "set_result_reason": lambda _s, *a, **k: None,
+                "begin_test": lambda _s, i, total, *a: begun.append((i, total)),
+                "job_finished": lambda _s, *a, **k: None,
+            })()
+
+        def _post(self, fn, *a, **k):
+            if callable(fn):
+                fn(*a, **k)
+
+        def ensure_disconnected(self):
+            return True
+
+        def run_cli(self, args, timeout=30):
+            return 0, "Disconnected"
+
+        def wait_for_connection(self, a, b):
+            return False, 0.0
+
+        def tunnel_carries_traffic(self, *a, **k):
+            return False, None, ""
+
+        def log(self, msg, tag="INFO"):
+            logs.append((msg, tag))
+
+        def phase(self, *a, **k):
+            pass
+
+    # is_tested lives on the db; route the worker's calls to our set
+    class FakeDB:
+        def is_tested(self, location, city, country, proto, port):
+            return (location, city, proto, port) in stored_routes
+
+        def record_result(self, *a, **k):
+            pass
+
+        def record_reason(self, *a, **k):
+            pass
+
+        def fetch_reasons(self):
+            return {}
+
+    w = W()
+    w.db = FakeDB()
+    locs = [{"city": "A", "location": "a", "country": "X", "is_free": False},
+            {"city": "B", "location": "b", "country": "Y", "is_free": False},
+            {"city": "C", "location": "c", "country": "Z", "is_free": False}]
+    prev = main.LocationManager.load_locations
+    main.LocationManager.load_locations = staticmethod(lambda: locs)
+    try:
+        opts = {"routes": None, "keys": {main.loc_key(l) for l in locs}, "scoped": True,
+                "resume": True, "timeout": 2, "settle": 0, "ping_count": 1,
+                "ping_host": "1.1.1.1", "random_cities": False, "chaos_mode": False,
+                "stop_on_success": False, "probe_candidates": None, "profile_name": "Manual"}
+        w._run({"tcp": [443]}, opts)
+    finally:
+        main.LocationManager.load_locations = prev
+    return logs, begun
+
+
+def test_skip_already_tested_says_how_many_it_skipped():
+    logs, begun = _drive_resume({("a", "A", "tcp", 443), ("b", "B", "tcp", 443)})
+    messages = [m for m, _t in logs]
+    assert any("Skip already tested: skipped 2 tested routes (1 remaining)" in m for m in messages), \
+        messages
+    assert begun and all(total == 1 for _i, total in begun), \
+        f"[1/M] must count the remaining route only: {begun}"
+
+
+def test_every_route_already_tested_is_reported_rather_than_silently_doing_nothing():
+    logs, begun = _drive_resume({("a", "A", "tcp", 443), ("b", "B", "tcp", 443),
+                                 ("c", "C", "tcp", 443)})
+    messages = [m for m, _t in logs]
+    assert any("nothing remaining to run" in m for m in messages), messages
+    assert begun == [], "a test was started for an already-tested route"
+
+
+def test_resume_does_not_touch_quick_find():
+    """Quick Find asks what works right now; its routes were chosen to be tried."""
+    logs, begun = _drive_resume({("a", "A", "tcp", 443)})
+    assert begun, "Quick Find must still run its own routes"
