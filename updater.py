@@ -354,11 +354,13 @@ def stage_windows_swap(staged_binary, app_dir=None, pid=None, relaunch=True):
         f'set "STAGED={staged_binary}"',
         f'set "PID={pid}"',
         ":wait",
-        'tasklist /FI "PID eq %PID%" 2>nul | find "%PID%" >nul',
-        "if not errorlevel 1 (",
-        "  timeout /t 1 /nobreak >nul",
-        "  goto wait",
-        ")",
+        # Absolute paths: on a machine with Git for Windows on PATH, `find` resolves to the
+        # MSYS one and the test fails with "find: no such file or directory". This script runs
+        # under cmd, so it asks for cmd's tools by name.
+        # find.exe exits 0 while the PID is STILL in the list, so `is_running` true means keep
+        # waiting. It used `||`, which loops when the PID is gone and falls through while it is
+        # alive - exactly backwards, and the dead-PID case would never finish.
+        "call :is_running && ( call :sleep & goto wait )",
         "rem The bootloader and some AV products hold the exe open for a moment after exit.",
         "set TRIES=0",
         ":swaploop",
@@ -366,11 +368,25 @@ def stage_windows_swap(staged_binary, app_dir=None, pid=None, relaunch=True):
         "if not errorlevel 1 goto swapped",
         "set /a TRIES+=1",
         "if %TRIES% GEQ 15 goto giveup",
-        "timeout /t 1 /nobreak >nul",
+        "call :sleep",
         "goto swaploop",
         ":giveup",
         "rem Could not replace it. Leave the staged file where it is and start anyway.",
         ":swapped",
+        "goto :after_subs",
+        "",
+        ":is_running",
+        "rem exit code 0 means the PID is still in the task list",
+        '%SystemRoot%\\System32\\tasklist.exe /FI "PID eq %PID%" /NH 2>nul | %SystemRoot%\\System32\\find.exe "%PID%" >nul',
+        "exit /b %errorlevel%",
+        "",
+        ":sleep",
+        "rem ping, not timeout: timeout refuses to run when stdin is redirected, which it is",
+        "rem here (the app launches this script with stdin=DEVNULL) and exits in 40 ms with",
+        "rem Input redirection is not supported - so the wait loop span at full speed.",
+        "%SystemRoot%\\System32\\PING.EXE -n 2 127.0.0.1 >nul 2>&1",
+        "exit /b 0",
+        ":after_subs",
     ]
     if relaunch:
         lines.append('start "" "%TARGET%"')
@@ -391,8 +407,12 @@ def launch_swap(script_path, detached=True):
         return False
     flags = 0
     if detached and os.name == "nt":
+        # CREATE_NO_WINDOW, not DETACHED_PROCESS. Detached leaves cmd.exe with no console at
+        # all, and then every console tool it starts misbehaves - the live test showed a
+        # visible window appearing and `find` sitting in it for ever. No-window still hides it
+        # from the user but keeps a console the child processes can use.
         flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | \
-            getattr(subprocess, "DETACHED_PROCESS", 0)
+            getattr(subprocess, "CREATE_NO_WINDOW", 0)
     # The script starts a NEW TunnelScout. A one-file build unpacks itself to a temp folder that
     # is deleted when this process exits, and the child would inherit that folder's Tcl/Tk paths
     # and fail to start - the same trap main.restart() already handles.

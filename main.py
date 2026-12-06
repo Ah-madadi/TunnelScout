@@ -41,7 +41,8 @@ from theme import (ACCENT, ACCENT_HOVER, ACCENT_LINE, ACCENT_SOFT, BAD, BAD_HOVE
                     GOOD, GOOD_HOVER, GOOD_LINE, GOOD_SOFT, GOOD_TEXT, HOVER, ICON_BOX,
                     ICON_LINE, INPUT, MUTED, ON_ACCENT, REC_BG, REC_LINE, ROW, ROW_ALT,
                     SCOPE_BOX, SCOPE_LINE, SEG_HOVER, SEG_SELECTED, SELECTED, SIDEBAR, TEXT,
-                    TEXT_2, WARN, WARN_SOFT, WARN_TEXT, apply_theme)
+                    TEXT_2, UPDATE_BG, UPDATE_HOVER, UPDATE_TEXT, WARN, WARN_SOFT,
+                    WARN_TEXT, apply_theme)
 import updater as _updater
 import widgets as _widgets
 import i18n
@@ -52,7 +53,7 @@ _DARK_THEME = _theme._DARK_THEME
 _HIGH_CONTRAST_THEME = _theme._HIGH_CONTRAST_THEME
 
 APP_NAME = "TunnelScout"
-APP_VERSION = "1.5.1"
+APP_VERSION = "1.5.2"
 
 # ---------------------------------------------------------------------------
 # Theme
@@ -1085,18 +1086,23 @@ class App(ctk.CTk):
         main = frame(self)
         main.grid(row=0, column=gcol(1, 2), sticky="nsew", padx=24, pady=(18, 22))
         main.grid_columnconfigure(0, weight=1)
-        main.grid_rowconfigure(3, weight=1)
+        main.grid_rowconfigure(4, weight=1)
+
+        # Its own strip above the header row, collapsed until there is an update. The header is
+        # already full at 6 columns, and a pill squeezed in beside btn_quick would overlap it at
+        # the 1100 px minimum width.
+        self.build_update_bar(main)
 
         self.build_header(main)
         self.live_card = self.build_live_card(main)
-        self.live_card.grid(row=1, column=0, sticky="ew", pady=(16, 0))
+        self.live_card.grid(row=2, column=0, sticky="ew", pady=(16, 0))
         self.rec_card = self.build_rec_card(main)
-        self.rec_card.grid(row=1, column=0, sticky="ew", pady=(16, 0))
+        self.rec_card.grid(row=2, column=0, sticky="ew", pady=(16, 0))
         self.rec_card.grid_remove()
-        self.build_stats(main).grid(row=2, column=0, sticky="ew", pady=(16, 0))
+        self.build_stats(main).grid(row=3, column=0, sticky="ew", pady=(16, 0))
 
         bottom = frame(main)
-        bottom.grid(row=3, column=0, sticky="nsew", pady=(16, 0))
+        bottom.grid(row=4, column=0, sticky="nsew", pady=(16, 0))
         bottom.grid_columnconfigure(gcol(0, 2), weight=1)
         bottom.grid_rowconfigure(0, weight=1)
         self.build_results_card(bottom).grid(row=0, column=gcol(0, 2), sticky="nsew")
@@ -1105,9 +1111,53 @@ class App(ctk.CTk):
         side.pack_propagate(False)
         self.build_insights(side)
 
+    def build_update_bar(self, parent):
+        """The strip that appears above the header when there is an update to act on.
+
+        collapsed by default: no update in the overwhelming majority of runs, and reserving a row
+        for it would cost the results table height for nothing.
+        """
+        bar = frame(parent)
+        bar.grid(row=0, column=0, sticky="ew")
+        bar.grid_columnconfigure(0, weight=1)
+        self.update_bar = bar
+        self.btn_update = ctk.CTkButton(
+            bar, text="", command=self.on_update_pill,
+            corner_radius=16, height=30, width=170, fg_color=UPDATE_BG, hover_color=UPDATE_HOVER,
+            text_color=UPDATE_TEXT, font=sans(12, True))
+        self.btn_update.grid(row=0, column=gcol(1, 2), sticky=a_end())
+        bar.grid_remove()
+
+    def show_update_pill(self, text, state="ready"):
+        """Puts the pill up with a label. `state` only decides what a click does."""
+        self._update_pill_state = state
+        try:
+            self.btn_update.configure(text=text, width=max(170, self.text_width(text, sans(12, True)) + 34))
+            self.update_bar.grid()
+        except (tk.TclError, AttributeError):
+            pass        # a stub app without the widgets
+
+    def hide_update_pill(self):
+        self._update_pill_state = None
+        try:
+            self.update_bar.grid_remove()
+        except (tk.TclError, AttributeError):
+            pass
+
+    def on_update_pill(self):
+        """One button, and it always does the next step rather than explaining itself."""
+        state = self.__dict__.get("_update_pill_state")
+        if state == "ready":
+            self.restart_to_update()
+        elif state == "release":
+            open_release_page()
+        else:
+            self.download_update(quiet=False)      # a retry the user asked for
+
     def build_header(self, parent):
         h = frame(parent)
-        h.grid(row=0, column=0, sticky="ew")
+        # Row 1: row 0 is the update strip, which is usually empty.
+        h.grid(row=1, column=0, sticky="ew")
         n = 6
         h.grid_columnconfigure(gcol(0, n), weight=1)
         left = frame(h)
@@ -1818,6 +1868,7 @@ class App(ctk.CTk):
             if reason == "unreachable" and retry_after_connect:
                 self.__dict__["_update_retry_pending"] = True
             self._set_version_indicator()          # nothing to offer: restore the plain version
+            self.hide_update_pill()
             if manual:
                 self.toast(t("update_uptodate", v=APP_VERSION) if reason in ("same", "older")
                            else t("update_unreachable"),
@@ -1827,8 +1878,17 @@ class App(ctk.CTk):
         self._pending_release = release
         version = release.get("tag_name", "")
         self._set_version_indicator(f"v{APP_VERSION} → {version}", ACCENT)
-        self.toast(t("update_available", v=version), "info", action=self.download_update,
-                   action_text=t("update_now"), ms=12000)
+
+        if not _updater.can_self_update():
+            # A source run cannot replace itself; offer the page instead of downloading 14 MB
+            # the user would then have to unpack by hand.
+            self.show_update_pill(t("update_pill_version", v=version), "release")
+            return
+
+        # Start it without being asked. The user's decision point is the restart, not the
+        # download - and a toast here would interrupt a test run to announce a byte count.
+        self.show_update_pill(t("update_pill_downloading", v=version), "retry")
+        self.download_update(quiet=True)
 
     def on_tunnel_connected(self):
         """A quiet check that could not reach GitHub gets one more try once a VPN is up."""
@@ -1837,19 +1897,25 @@ class App(ctk.CTk):
         self.__dict__["_update_retry_pending"] = False
         self._check_updates(manual=False, retry_after_connect=False)
 
-    def download_update(self):
-        """Stages the archive in the background; the banner becomes "restart to update"."""
+    def download_update(self, quiet=False):
+        """Stages the archive in the background; the pill becomes "restart to update".
+
+        `quiet` is the automatic pass: it says nothing on success and nothing on failure, because
+        the pill already shows where things stand. A user who clicked is owed an explanation, so
+        quiet=False keeps the toasts.
+        """
         release = self.__dict__.get("_pending_release")
         if not release:
             return
         if self.__dict__.get("_update_downloading"):
             return
         self._update_downloading = True
-        self.toast(t("update_downloading"), "info", ms=4000)
+        if not quiet:
+            self.toast(t("update_downloading"), "info", ms=4000)
 
         def work():
             ok = self._stage_release(release)
-            self.post(self._update_staged, ok, release)
+            self.post(self._update_staged, ok, release, quiet)
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -1879,19 +1945,23 @@ class App(ctk.CTk):
             except OSError:
                 pass
 
-    def _update_staged(self, ok, release):
+    def _update_staged(self, ok, release, quiet=False):
         """Runs on the Tk thread once staging has finished."""
         self._update_downloading = False
+        version = release.get("tag_name", "")
         if not ok:
-            self.toast(t("update_download_failed"), "error", ms=6000)
+            # The pill is the retry: one click asks again, and that click is not quiet.
+            self.show_update_pill(t("update_pill_version", v=version), "retry")
+            if not quiet:
+                self.toast(t("update_download_failed"), "error", ms=6000)
             return
         if not _updater.can_self_update():
             # Running from source: replacing main.py's folder is not this button's business.
-            self.toast(t("update_source_run"), "info", action=open_release_page,
-                       action_text=t("open_release_page"), ms=12000)
+            self.show_update_pill(t("update_pill_version", v=version), "release")
             return
         self._set_version_indicator(t("restart_to_update"), GOOD)
-        self.toast(t("update_ready", v=release.get("tag_name", "")), "success",
+        self.show_update_pill(t("restart_to_update_pill"), "ready")
+        self.toast(t("update_ready", v=version), "success",
                    action=self.restart_to_update, action_text=t("restart_to_update"), ms=0)
 
     def restart_to_update(self):

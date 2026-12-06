@@ -253,6 +253,12 @@ STRINGS = {
         "ru": "Не удалось скачать обновление"},
     "update_source_run": {"en": "Running from source: download the new version from the releases page", "fa": "اجرا از سورس: نسخهٔ تازه را از صفحهٔ انتشارات بگیرید", "ru": "Запуск из исходников: скачайте новую версию со страницы релизов"},
     "open_release_page": {"en": "Open releases", "fa": "صفحهٔ انتشارات", "ru": "Страница релизов"},
+    "restart_to_update_pill": {"en": "Restart to Update →", "fa": "← راه‌اندازی دوباره برای آپدیت",
+                               "ru": "Перезапустить для обновления →"},
+    "update_pill_downloading": {"en": "Downloading {v}...", "fa": "در حال دانلود {v}...",
+                               "ru": "Скачиваем {v}..."},
+    "update_pill_version": {"en": "Update {v} →", "fa": "‏آپدیت {v} →",
+                            "ru": "Обновить до {v} →"},
     "opt_contrast_tip": {
         "en": "Switch to a black background with brighter text. The window reloads.",
         "fa": "پس‌زمینهٔ مشکی با متن روشن‌تر. پنجره دوباره بارگذاری می‌شود.",

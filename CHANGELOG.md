@@ -5,6 +5,28 @@ All notable changes to TunnelScout, newest first. Versions follow
 app is used, a minor release adds features, a major release changes or removes something existing
 setups rely on.
 
+## 1.5.2
+
+The update stops asking and starts working.
+
+### Added
+
+- **An update pill in the top-right corner.** It only exists while there is something to do, so it
+  costs no space for the 99% of runs where there is not, and it cannot collide with the header -
+  it sits in its own strip above it. While a release downloads it says so; once staged it reads
+  "Restart to Update" and that click is the only one the user has to make; if a source run finds
+  one it offers the release page instead of downloading a binary it cannot swap.
+- The download now starts by itself. The decision point is the restart, not the byte count, and an
+  automatic staging needs no click - nor a toast, which would interrupt a test run to announce
+  itself.
+- `UPDATE_BG` / `UPDATE_HOVER` / `UPDATE_TEXT` in both palettes: indigo on the dark theme (4.7:1),
+  and on the high-contrast palette the accent blue with black text (10.8:1).
+
+### Fixed
+
+- A download that fails quietly leaves a retryable pill rather than an unsolicited error toast. A
+  user who clicked still gets told why.
+
 ## 1.5.1
 
 Makes the updater's download survivable on a busy machine, and moves the UI chrome out of main.py.

@@ -7,7 +7,11 @@ check what it would do.
 """
 import json
 import os
+import subprocess
+import sys
 import zipfile
+
+import pytest
 
 import main
 import theme
@@ -216,6 +220,8 @@ class Updatey:
         self.worker = type("W", (), {"running": running})()
         self.posts = []
         self.checks = []
+        self.pill = None
+        self.downloads = []
 
     toast = main.App.toast
     _update_checked = main.App._update_checked
@@ -223,10 +229,22 @@ class Updatey:
     restart_to_update = main.App.restart_to_update
     worker_running = main.App.worker_running
     _set_version_indicator = main.App._set_version_indicator
-    download_update = main.App.download_update
+    on_update_pill = main.App.on_update_pill
+    _update_staged = main.App._update_staged
 
     def _check_updates(self, **k):
         self.checks.append(k)
+    def show_update_pill(self, text, state="ready"):
+        # Mirrors the real one, including the attribute on_update_pill reads.
+        self._update_pill_state = state
+        self.pill = (text, state)
+
+    def hide_update_pill(self):
+        self.pill = None
+
+    def download_update(self, quiet=False):
+        self.downloads.append(quiet)
+
 
     def post(self, fn, *a, **k):
         self.posts.append((fn, a, k))
@@ -269,16 +287,22 @@ def test_an_up_to_date_manual_check_reports_the_version(monkeypatch):
     assert main.APP_VERSION in app.toasts[0][0]
 
 
-def test_a_new_release_offers_an_update_action(monkeypatch):
+def test_a_new_release_starts_staging_itself_and_shows_the_pill(monkeypatch):
+    """The download is not the decision point - the restart is, so it should not need a click.
+
+    A toast here would interrupt a test run to announce a byte count, which is why the pill exists.
+    """
     app = Updatey()
     seen = {}
     monkeypatch.setattr(app, "toast", lambda m, k="info", **kw: seen.update(msg=m, kw=kw))
+    monkeypatch.setattr(updater, "can_self_update", lambda *a, **k: True)
 
     _checked(app, {"tag_name": "v1.5.0"}, "newer", manual=False)
 
-    assert "v1.5.0" in seen["msg"]
-    assert seen["kw"].get("action") is not None, "the toast has to carry the Update button"
     assert app._pending_release["tag_name"] == "v1.5.0"
+    assert app.downloads == [True], f"it must stage quietly, by itself, got {app.downloads}"
+    assert app.pill is not None and "v1.5.0" in app.pill[0], app.pill
+    assert not seen, "no toast: the pill is the notice"
 
 
 def test_the_retry_after_connect_only_fires_when_armed(monkeypatch):
@@ -761,7 +785,10 @@ def test_stale_update_files_are_cleared_and_user_data_is_not(tmp_path):
     """Only what an interrupted update wrote. config/db/log/locations are the user's."""
     for name in ("config.json", "windscribe_results.db", "tunnelscout.log", "locations.json"):
         (tmp_path / name).write_text("user", encoding="utf-8")
-    (tmp_path / "TunnelScout.exe.new").write_text("staged", encoding="utf-8")
+    # The staged name follows the platform: TunnelScout.exe on Windows, TunnelScout elsewhere.
+    # Hardcoding the exe name made this test pass here and fail on the Linux CI runners.
+    staged = updater.binary_name() + ".new"
+    (tmp_path / staged).write_text("staged", encoding="utf-8")
     (tmp_path / "tunnelscout_update_12345.cmd").write_text("script", encoding="utf-8")
     mine = "tunnelscout_update_{}.cmd".format(os.getpid())
     (tmp_path / mine).write_text("in use", encoding="utf-8")
@@ -769,7 +796,7 @@ def test_stale_update_files_are_cleared_and_user_data_is_not(tmp_path):
     removed = updater.cleanup_stale_files(app_dir=str(tmp_path), temp_dir=str(tmp_path))
 
     names = [os.path.basename(p) for p in removed]
-    assert "TunnelScout.exe.new" in names, names
+    assert staged in names, names
     assert "tunnelscout_update_12345.cmd" in names, names
     for name in ("config.json", "windscribe_results.db", "tunnelscout.log", "locations.json"):
         assert (tmp_path / name).exists(), f"cleanup removed the user's {name}"
@@ -873,3 +900,228 @@ def test_wrapped_text_uses_the_scale_too():
     finally:
         main.SCALE = saved
         main.i18n.RTL = saved_rtl
+
+# ---------------------------------------------------------------------------
+# v1.5.2: the pill is the notice
+# ---------------------------------------------------------------------------
+
+def test_a_staged_update_turns_the_pill_into_a_restart(monkeypatch):
+    calls = []
+    app = Updatey()
+    app.restart_to_update = lambda: calls.append(1)
+    app._set_version_indicator = lambda *a, **k: None
+    app.toast = lambda *a, **k: None          # the persistent toast is covered elsewhere
+    monkeypatch.setattr(updater, "can_self_update", lambda *a, **k: True)
+
+    app._update_staged(True, {"tag_name": "v1.6.0"}, quiet=True)
+
+    assert app.pill is not None and app.pill[1] == "ready"
+    assert "Restart" in app.pill[0], app.pill
+
+    app.on_update_pill()
+    assert calls == [1], "the pill must be wired to the restart"
+
+
+def test_a_failed_quiet_download_becomes_a_silent_retry(monkeypatch):
+    """Automatic staging that fails says nothing - the pill changes into the retry instead."""
+    app = Updatey()
+    monkeypatch.setattr(app, "toast", lambda *a, **k: app.toasts.append(a))
+
+    app._update_staged(False, {"tag_name": "v1.6.0"}, quiet=True)
+
+    assert app.toasts == [], "an unsolicited error toast for a download nobody asked for"
+    assert app.pill is not None and app.pill[1] == "retry", app.pill
+
+
+def test_a_failed_manual_download_does_explain_itself(monkeypatch):
+    app = Updatey()
+    monkeypatch.setattr(app, "toast", lambda *a, **k: app.toasts.append(a))
+
+    app._update_staged(False, {"tag_name": "v1.6.0"}, quiet=False)
+
+    assert app.toasts, "the user clicked and deserves the reason"
+
+
+def test_a_source_run_is_offered_the_page_not_a_binary(monkeypatch):
+    app = Updatey()
+    app.downloads = []
+    monkeypatch.setattr(updater, "can_self_update", lambda *a, **k: False)
+    monkeypatch.setattr(app, "toast", lambda *a, **k: app.toasts.append(a))
+
+    app._update_checked({"tag_name": "v1.6.0"}, "newer", manual=False, retry_after_connect=True)
+
+    assert app.downloads == [], "python main.py has no exe to swap, so do not download one"
+    assert app.pill is not None and app.pill[1] == "release", app.pill
+
+
+def test_nothing_to_offer_hides_the_pill(monkeypatch):
+    """It is collapsed by default: reserving that row for nothing costs the table height."""
+    app = Updatey()
+    monkeypatch.setattr(app, "toast", lambda *a, **k: None)
+    app.pill = ("something", "ready")
+
+    app._update_checked(None, "same", manual=False, retry_after_connect=False)
+    assert app.pill is None
+
+
+def test_the_update_tokens_exist_in_both_palettes():
+    for name in ("UPDATE_BG", "UPDATE_HOVER", "UPDATE_TEXT"):
+        assert name in main._DARK_THEME, f"{name} missing from the dark palette"
+        assert name in main._HIGH_CONTRAST_THEME, f"{name} missing from the high-contrast palette"
+
+
+def test_the_pill_text_stays_readable_in_both_themes():
+    """A violet pill with white text is only usable if the text actually clears AA."""
+    def luminance(hex_color):
+        ch = [int(hex_color[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+        lin = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in ch]
+        return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+    def ratio(a, b):
+        la, lb = luminance(a), luminance(b)
+        return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
+
+    try:
+        for high_contrast, floor in ((False, 4.5), (True, 7.0)):
+            main.apply_theme(high_contrast)
+            got = ratio(main.UPDATE_TEXT, main.UPDATE_BG)
+            assert got >= floor, f"{'high contrast' if high_contrast else 'dark'}: {got:.1f}:1"
+    finally:
+        main.apply_theme(False)
+
+# ---------------------------------------------------------------------------
+# the swap script, as Windows actually runs it
+# ---------------------------------------------------------------------------
+
+def test_the_swap_script_does_not_use_timeout_as_a_sleep(tmp_path):
+    """Windows `timeout` refuses to run when stdin is redirected - and it always is here.
+
+    The app launches the script with stdin=DEVNULL, so `timeout /t 1` exited in 40 ms with
+    "Input redirection is not supported" and the wait loop span at full speed.
+    """
+    staged = tmp_path / "TunnelScout.exe.new"
+    staged.write_bytes(b"new")
+    script = updater.stage_windows_swap(str(staged), app_dir=str(tmp_path), pid=999999)
+    body = open(script, encoding="utf-8").read()
+
+    sleeps = [ln for ln in body.splitlines()
+              if ln.strip().lower().startswith("timeout /t")]
+    assert sleeps == [], f"the script sleeps with timeout, which cannot run here: {sleeps}"
+    assert "PING.EXE -n 2 127.0.0.1" in body, "ping is the sleep that works under DEVNULL stdin"
+
+
+def test_the_swap_script_asks_for_windows_tools_by_absolute_path(tmp_path):
+    """Git for Windows puts an MSYS `find` on PATH; cmd needs its own."""
+    staged = tmp_path / "TunnelScout.exe.new"
+    staged.write_bytes(b"new")
+    script = updater.stage_windows_swap(str(staged), app_dir=str(tmp_path), pid=999999)
+    body = open(script, encoding="utf-8").read()
+
+    assert "%SystemRoot%\\System32\\tasklist.exe" in body
+    assert "%SystemRoot%\\System32\\find.exe" in body
+    assert not any(ln.strip().startswith("tasklist ") for ln in body.splitlines()), \
+        "a bare tasklist can resolve to another platform's binary"
+
+    # A missing comma glues statements together, and the whole block silently becomes a comment:
+    # `rem exit code 0 ...%SystemRoot%\System32\tasklist.exe ... >nul exit /b %errorlevel%`.
+    # Nothing executes, and the script still *looks* fine when skimmed.
+    for line in body.splitlines():
+        stripped = line.strip()
+        if not stripped.lower().startswith("rem"):
+            continue
+        assert "%SystemRoot%" not in stripped and "tasklist" not in stripped, \
+            f"a rem line swallowed real code: {stripped[:100]}"
+        assert "exit /b" not in stripped, f"a rem line swallowed a return: {stripped[:100]}"
+
+
+def test_launching_the_swap_does_not_detach_the_console(monkeypatch, tmp_path):
+    """DETACHED_PROCESS left cmd.exe with no console: a window appeared and find hung in it."""
+    script = tmp_path / "swap.cmd"
+    script.write_text("@echo off", encoding="utf-8")
+    seen = {}
+
+    def fake_popen(args, **kw):
+        seen.update(kw)
+        return object()
+
+    monkeypatch.setattr(updater.subprocess, "Popen", fake_popen)
+    assert updater.launch_swap(str(script)) is True
+
+    flags = seen["creationflags"]
+    assert flags & getattr(updater.subprocess, "CREATE_NO_WINDOW", 0), \
+        "the child needs a console, just an invisible one"
+    assert not (flags & getattr(updater.subprocess, "DETACHED_PROCESS", 0)), \
+        "detached removes the console entirely, and then every console tool misbehaves"
+
+
+def _wait_until(predicate, seconds=12.0):
+    import time
+    end = time.time() + seconds
+    while time.time() < end:
+        if predicate():
+            return True
+        time.sleep(0.1)
+    return False
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the swap script is Windows-only")
+def test_the_swap_waits_for_a_live_pid_and_then_replaces_it(tmp_path):
+    """The reported bug, end to end: it must NOT swap while the app is still running.
+
+    `call :is_running ||` had the sense of the exit code backwards, so a live PID fell straight
+    through to the swap and a dead one looped for ever. This watches both halves.
+    """
+    target = tmp_path / "TunnelScout.exe"
+    target.write_bytes(b"OLD BUILD")
+    staged = tmp_path / "TunnelScout.exe.new"
+    staged.write_bytes(b"NEW BUILD")
+
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(1.2)"],
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    try:
+        script = updater.stage_windows_swap(str(staged), app_dir=str(tmp_path),
+                                            pid=child.pid, relaunch=False)
+        assert script and os.path.exists(script)
+        assert updater.launch_swap(script) is True
+
+        # while it lives, the script must be waiting - the exe is still the old one
+        import time
+        time.sleep(0.6)
+        assert child.poll() is None, "the child exited too early for this test to mean anything"
+        assert target.read_bytes() == b"OLD BUILD", \
+            "it swapped while the app was still running"
+
+        # and once it is gone, the swap happens
+        child.wait(timeout=10)
+        assert _wait_until(lambda: target.read_bytes() == b"NEW BUILD"), \
+            "the exe was never replaced after the app exited"
+        assert not staged.exists(), "the staged file should have been moved"
+        assert _wait_until(lambda: not os.path.exists(script)), \
+            "the helper script left itself behind"
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the swap script is Windows-only")
+def test_the_swap_does_not_wait_for_a_pid_that_is_already_gone(tmp_path):
+    """The other half: `||` made a dead PID loop for ever instead of swapping at once."""
+    target = tmp_path / "TunnelScout.exe"
+    target.write_bytes(b"OLD BUILD")
+    staged = tmp_path / "TunnelScout.exe.new"
+    staged.write_bytes(b"NEW BUILD")
+
+    script = updater.stage_windows_swap(str(staged), app_dir=str(tmp_path),
+                                        pid=999999, relaunch=False)
+    assert script and os.path.exists(script)
+    assert updater.launch_swap(script) is True
+
+    import time
+    t0 = time.time()
+    assert _wait_until(lambda: target.read_bytes() == b"NEW BUILD", seconds=8), \
+        "a PID that does not exist should be swapped immediately, not waited on"
+    assert time.time() - t0 < 6, "it waited far longer than one sleep tick"
+    assert _wait_until(lambda: not os.path.exists(script)), \
+        "the helper script left itself behind"
+

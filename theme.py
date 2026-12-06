@@ -53,6 +53,12 @@ ICON_BOX = "#16202B"
 ICON_LINE = "#27384A"
 GOOD_HOVER = "#17372B"
 
+# The update pill. Indigo on the dark palette because it has to read as "there is something to
+# do here" against a mostly grey window, without borrowing the green that means connected.
+UPDATE_BG = "#635BFF"
+UPDATE_HOVER = "#7A73FF"
+UPDATE_TEXT = "#FFFFFF"
+
 # The palette above is the default dark theme; apply_theme() can swap it for a high-contrast one.
 # Colours are module globals that the rest of the file reads at widget-build time, so the switch has
 # to happen before App() exists - hence the relaunch, exactly like changing the language.
@@ -78,6 +84,7 @@ _HIGH_CONTRAST_THEME = {
     "SEG_SELECTED": "#103A52", "SEG_HOVER": "#58C4FF",
     "ICON_BOX": "#000000", "ICON_LINE": "#58C4FF",
     "GOOD_HOVER": "#005522",
+    "UPDATE_BG": "#58C4FF", "UPDATE_HOVER": "#8FD9FF", "UPDATE_TEXT": "#000000",
 }
 
 
