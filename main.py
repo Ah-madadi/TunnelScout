@@ -57,7 +57,7 @@ _DARK_THEME = _theme._DARK_THEME
 _HIGH_CONTRAST_THEME = _theme._HIGH_CONTRAST_THEME
 
 APP_NAME = "TunnelScout"
-APP_VERSION = "1.5.4"
+APP_VERSION = "1.5.5"
 
 # ---------------------------------------------------------------------------
 # Theme

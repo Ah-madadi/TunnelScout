@@ -5,6 +5,16 @@ All notable changes to TunnelScout, newest first. Versions follow
 app is used, a minor release adds features, a major release changes or removes something existing
 setups rely on.
 
+## 1.5.5
+
+A maintenance release: it exists so the in-app updater has somewhere to go, and carries the
+`1.5.4` fixes to anyone still on an older build.
+
+### Changed
+
+- No behavioural change. Version bump so a build can tell itself apart from `1.5.4`, which is the
+  one thing an updater cannot work without.
+
 ## 1.5.4
 
 Fixes a startup crash and a theme that did nothing, both from the same misidentification.

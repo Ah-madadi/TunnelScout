@@ -1256,7 +1256,10 @@ def _run_as_main(tmp_path):
     marker = 'if __name__ == "__main__":'
     patched = src[:src.rindex(marker)] + marker + '\n    pass  # stub for this test\n'
     probe = tmp_path / "main_as_entry.py"
-    probe.write_text(patched, encoding="utf-8", newline="")
+    # open() rather than Path.write_text(newline=...): that keyword is 3.10+ and CI still runs
+    # 3.9, where it is a TypeError rather than a version check.
+    with open(probe, "w", encoding="utf-8", newline="") as handle:
+        handle.write(patched)
 
     entry = types.ModuleType("__main__")
     entry.__file__ = str(probe)
