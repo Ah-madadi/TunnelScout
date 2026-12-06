@@ -284,8 +284,10 @@ def cleanup_stale_files(app_dir=None, temp_dir=None):
     """Removes what a previous update attempt left behind. Best effort, never raises.
 
     A staged `.new` binary and a swap script both outlive the process that wrote them when the
-    user closes the app mid-update. Left alone they accumulate, and the swap scripts name PIDs
-    that may since have been reused.
+    user closes the app mid-update. Left alone they accumulate, and a *script* is worse than
+    clutter: it is still running, spinning on a PID that will never come back, so the window stays
+    up for ever. Deleting its file does not stop it - the shell has already read it. So the script
+    is killed first, then removed.
 
     It touches nothing else: config.json, windscribe_results.db, tunnelscout.log and
     locations.json are the user's, and are never candidates here.
@@ -316,12 +318,59 @@ def cleanup_stale_files(app_dir=None, temp_dir=None):
             continue
         if pid == current:
             continue        # ours, and this process is still using it
+
+        # The script for that PID is still executing, waiting for a process that is long gone.
+        kill_script_for(pid, folder)
         try:
             os.remove(os.path.join(folder, name))
             removed.append(name)
         except OSError:
             pass
     return removed
+
+
+def _script_pids(pid, folder=None):
+    """The cmd.exe processes running tunnelscout_update_<pid>.cmd. Empty when there are none.
+
+    PowerShell rather than wmic: wmic is deprecated and absent from current Windows 11 images, and
+    a probe that silently returned nothing is worse than one that fails loudly.
+    """
+    if os.name != "nt":
+        return []
+    marker = f"tunnelscout_update_{pid}.cmd"
+    ps = ("Get-CimInstance Win32_Process -Filter \"Name='cmd.exe'\" | "
+          "Where-Object { $_.CommandLine -like '*" + marker + "*' } | "
+          "Select-Object -ExpandProperty ProcessId")
+    try:
+        out = subprocess.run(["powershell", "-NoProfile", "-Command", ps],
+                             capture_output=True, text=True, timeout=25,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+    except Exception:
+        return []
+    found = []
+    for line in out.splitlines():
+        line = line.strip()
+        if line.isdigit():
+            found.append(int(line))
+    return found
+
+
+def kill_script_for(pid, folder=None):
+    """Stops the orphaned swap script for `pid` and its children. Returns how many were killed.
+
+    Never touches the app itself - only the cmd.exe that carries that script's name - so a running
+    TunnelScout with a recycled PID is not a candidate.
+    """
+    killed = 0
+    for cmd_pid in _script_pids(pid, folder):
+        try:
+            subprocess.run(["taskkill", "/PID", str(cmd_pid), "/T", "/F"],
+                           capture_output=True, timeout=15,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            killed += 1
+        except Exception:
+            pass
+    return killed
 
 
 def can_self_update(system=None):

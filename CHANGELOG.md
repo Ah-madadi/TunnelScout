@@ -5,6 +5,18 @@ All notable changes to TunnelScout, newest first. Versions follow
 app is used, a minor release adds features, a major release changes or removes something existing
 setups rely on.
 
+## 1.5.3
+
+Three small corrections to the update pill.
+
+### Fixed
+
+- **Clicking the pill while it says "Downloading..." re-started the download.** The pill carried the
+  retry state throughout, so one click could duplicate 14 MB of traffic. While a download is in
+  flight the click is now inert - the pill already says what is happening.
+- The Farsi "Update {v}" label began with a stray right-to-left mark and ended with a trailing
+  arrow, unlike its "Restart to Update" sibling. Both now lead with the arrow.
+
 ## 1.5.2
 
 The update stops asking and starts working.

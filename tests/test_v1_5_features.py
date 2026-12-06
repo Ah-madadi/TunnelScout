@@ -1048,9 +1048,15 @@ def test_launching_the_swap_does_not_detach_the_console(monkeypatch, tmp_path):
     assert updater.launch_swap(str(script)) is True
 
     flags = seen["creationflags"]
-    assert flags & getattr(updater.subprocess, "CREATE_NO_WINDOW", 0), \
+    if sys.platform != "win32":
+        # Both constants are 0 on anything else, and `0 & 0` fails an assert that is really
+        # asserting a Windows behaviour. The Linux CI runner caught exactly that.
+        assert flags == 0
+        return
+
+    assert flags & subprocess.CREATE_NO_WINDOW, \
         "the child needs a console, just an invisible one"
-    assert not (flags & getattr(updater.subprocess, "DETACHED_PROCESS", 0)), \
+    assert not (flags & getattr(subprocess, "DETACHED_PROCESS", 0)), \
         "detached removes the console entirely, and then every console tool misbehaves"
 
 
@@ -1125,3 +1131,110 @@ def test_the_swap_does_not_wait_for_a_pid_that_is_already_gone(tmp_path):
     assert _wait_until(lambda: not os.path.exists(script)), \
         "the helper script left itself behind"
 
+@pytest.mark.skipif(sys.platform != "win32", reason="the swap script is Windows-only")
+def test_the_cleanup_can_name_the_script_that_is_still_looping(tmp_path):
+    """The reported window that kept coming back: a script looping on a PID that is long gone.
+
+    Deleting the .cmd does stop cmd on its own - it re-reads its script from disk each line - so a
+    test that only watches the process die would pass with the kill removed. What is asserted
+    here is the part a delete cannot do: recognising *which* shell is running that script, and
+    killing it through `kill_script_for` without needing the file. That is what a script which
+    is not currently in its read window, or is blocked inside a child, actually needs.
+    """
+    script = tmp_path / "tunnelscout_update_777777.cmd"
+    script.write_text("@echo off\r\n:wait\r\nping -n 2 127.0.0.1 >nul\r\ngoto wait\r\n",
+                      encoding="utf-8", newline="")
+
+    child = subprocess.Popen(["cmd", "/c", str(script)],
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+    try:
+        import time
+        time.sleep(1.2)
+        assert child.poll() is None, "the fixture did not start looping"
+
+        # it can name it, which is what lets the cleanup act on a script whose file is gone
+        found = updater._script_pids(777777)
+        assert found, "a looping swap script was not found, so it can never be stopped"
+        assert child.pid in found, f"found {found}, expected the fixture's {child.pid}"
+
+        # and it can kill it directly, with no help from the file
+        assert updater.kill_script_for(777777) >= 1
+        assert _wait_until(lambda: child.poll() is not None, seconds=10), \
+            "kill_script_for did not stop it"
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the swap script is Windows-only")
+def test_the_cleanup_still_removes_the_file(tmp_path):
+    "Both halves: the shell is stopped and the leftover is gone."
+    script = tmp_path / "tunnelscout_update_888888.cmd"
+    script.write_text("@echo off\r\n:wait\r\nping -n 2 127.0.0.1 >nul\r\ngoto wait\r\n",
+                      encoding="utf-8", newline="")
+
+    child = subprocess.Popen(["cmd", "/c", str(script)],
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+    try:
+        import time
+        time.sleep(1.2)
+        removed = updater.cleanup_stale_files(app_dir=str(tmp_path), temp_dir=str(tmp_path))
+        assert any("888888" in os.path.basename(x) for x in removed), removed
+        assert not script.exists()
+        assert _wait_until(lambda: child.poll() is not None, seconds=10)
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait()
+
+
+def test_the_cleanup_never_raises_on_a_hopeless_directory():
+    assert updater.cleanup_stale_files(app_dir="/nope/never", temp_dir="/nope/never") == []
+
+def test_clicking_the_pill_while_downloading_does_nothing():
+    """A download is already in flight; a second one would be ignored or duplicate 14 MB."""
+    calls = []
+    app = Updatey()
+    app.restart_to_update = lambda: calls.append("restart")
+    app.download_update = lambda quiet=False: calls.append("download")
+    app.on_update_pill = main.App.on_update_pill.__get__(app)
+
+    app._update_pill_state = "downloading"
+    app.on_update_pill()
+    assert calls == [], f"a click during a download should be inert, got {calls}"
+
+    # and the states around it still work
+    app._update_pill_state = "ready"
+    app.on_update_pill()
+    assert calls == ["restart"]
+    app._update_pill_state = "retry"
+    app.on_update_pill()
+    assert calls == ["restart", "download"]
+
+
+def test_a_new_download_is_advertised_as_downloading():
+    """`retry` while downloading made the pill claim the download had already failed."""
+    app = Updatey()
+    app.toasts = []
+    app.toast = lambda *a, **k: None
+    app.download_update = lambda quiet=False: None
+    import unittest.mock as _m
+    with _m.patch.object(updater, "can_self_update", lambda *a, **k: True):
+        app._update_checked({"tag_name": "v9.9.9"}, "newer", manual=False, retry_after_connect=True)
+
+    assert app.pill is not None and app.pill[1] == "downloading", app.pill
+
+
+def test_the_pill_arrows_point_the_right_way_in_both_languages():
+    """The Farsi label led with a stray RLM and a trailing arrow; its sibling leads instead."""
+    import i18n
+    for key in ("restart_to_update_pill", "update_pill_version"):
+        fa = i18n.STRINGS[key]["fa"]
+        assert "\u200f" not in fa, f"{key} carries a stray right-to-left mark"
+        assert fa.count("→") == 0, f"{key} keeps a trailing arrow in Farsi: {fa!r}"
+        assert fa.startswith("←"), f"{key} should lead with the arrow in Farsi: {fa!r}"

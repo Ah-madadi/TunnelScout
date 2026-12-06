@@ -257,7 +257,7 @@ STRINGS = {
                                "ru": "Перезапустить для обновления →"},
     "update_pill_downloading": {"en": "Downloading {v}...", "fa": "در حال دانلود {v}...",
                                "ru": "Скачиваем {v}..."},
-    "update_pill_version": {"en": "Update {v} →", "fa": "‏آپدیت {v} →",
+    "update_pill_version": {"en": "Update {v} →", "fa": "← آپدیت به {v}",
                             "ru": "Обновить до {v} →"},
     "opt_contrast_tip": {
         "en": "Switch to a black background with brighter text. The window reloads.",

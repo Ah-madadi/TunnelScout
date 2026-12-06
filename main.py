@@ -53,7 +53,7 @@ _DARK_THEME = _theme._DARK_THEME
 _HIGH_CONTRAST_THEME = _theme._HIGH_CONTRAST_THEME
 
 APP_NAME = "TunnelScout"
-APP_VERSION = "1.5.2"
+APP_VERSION = "1.5.3"
 
 # ---------------------------------------------------------------------------
 # Theme
@@ -1151,6 +1151,10 @@ class App(ctk.CTk):
             self.restart_to_update()
         elif state == "release":
             open_release_page()
+        elif state == "downloading":
+            # Nothing to do: a download is already in flight, and starting a second one would
+            # either be ignored or duplicate 14 MB of traffic. The pill says so itself.
+            return
         else:
             self.download_update(quiet=False)      # a retry the user asked for
 
@@ -1887,7 +1891,7 @@ class App(ctk.CTk):
 
         # Start it without being asked. The user's decision point is the restart, not the
         # download - and a toast here would interrupt a test run to announce a byte count.
-        self.show_update_pill(t("update_pill_downloading", v=version), "retry")
+        self.show_update_pill(t("update_pill_downloading", v=version), "downloading")
         self.download_update(quiet=True)
 
     def on_tunnel_connected(self):
