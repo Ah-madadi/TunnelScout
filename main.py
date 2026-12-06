@@ -35,12 +35,24 @@ import db as _db
 import diagnostics as diag
 import network as _net
 import worker as _worker
+import theme as _theme
+from theme import (ACCENT, ACCENT_HOVER, ACCENT_LINE, ACCENT_SOFT, BAD, BAD_HOVER, BAD_LINE,
+                    BAD_SOFT, BAD_TEXT, BG, BORDER, BORDER_2, CARD, CHIP, CHIP_TEXT, DEEP, DIM,
+                    GOOD, GOOD_HOVER, GOOD_LINE, GOOD_SOFT, GOOD_TEXT, HOVER, ICON_BOX,
+                    ICON_LINE, INPUT, MUTED, ON_ACCENT, REC_BG, REC_LINE, ROW, ROW_ALT,
+                    SCOPE_BOX, SCOPE_LINE, SEG_HOVER, SEG_SELECTED, SELECTED, SIDEBAR, TEXT,
+                    TEXT_2, WARN, WARN_SOFT, WARN_TEXT, apply_theme)
+import updater as _updater
 import widgets as _widgets
 import i18n
 from i18n import num, t, vis
 
+# The palettes are exposed here because the tests and the high-contrast switch read them.
+_DARK_THEME = _theme._DARK_THEME
+_HIGH_CONTRAST_THEME = _theme._HIGH_CONTRAST_THEME
+
 APP_NAME = "TunnelScout"
-APP_VERSION = "1.4.0"
+APP_VERSION = "1.5.0"
 
 # ---------------------------------------------------------------------------
 # Theme
@@ -48,92 +60,8 @@ APP_VERSION = "1.4.0"
 ctk.set_appearance_mode("Dark")
 ctk.set_default_color_theme("blue")
 
-BG = "#0B0D10"
-SIDEBAR = "#101318"
-CARD = "#12151A"
-INPUT = "#161A20"
-DEEP = "#0E1014"
-ROW = "#141820"
-ROW_ALT = "#15191F"
-BORDER = "#1F242C"
-BORDER_2 = "#262C35"
-HOVER = "#1C222B"
-TEXT = "#E8EAED"
-TEXT_2 = "#AEB6C1"
-MUTED = "#8E97A3"
-DIM = "#5B6470"
-ACCENT = "#7CC4FF"
-ACCENT_HOVER = "#9BD2FF"
-ON_ACCENT = "#0B0D10"
-ACCENT_SOFT = "#18212C"
-ACCENT_LINE = "#2E3B4C"
-CHIP = "#1A2330"
-CHIP_TEXT = "#A9D8FF"
-SELECTED = "#1E2B3B"
-GOOD = "#6EE7A8"
-GOOD_SOFT = "#12201B"
-GOOD_LINE = "#1E3A2E"
-GOOD_TEXT = "#B7F0D2"
-WARN = "#FBBF24"
-WARN_SOFT = "#2A2312"
-WARN_TEXT = "#FCD98A"
-BAD = "#F87171"
-BAD_SOFT = "#2A1517"
-BAD_LINE = "#5A2A2E"
-BAD_TEXT = "#FFB4B4"
-BAD_HOVER = "#3A1C1F"
-REC_BG = "#111A22"
-REC_LINE = "#23364A"
-
-# Chrome that used to be a hex literal at its call site. Named so both palettes can
-# carry it, and so the high-contrast theme does not inherit dark-theme greys.
-SCOPE_BOX = "#141922"
-SCOPE_LINE = "#2A3442"
-SEG_SELECTED = "#20262F"
-SEG_HOVER = "#262D37"
-ICON_BOX = "#16202B"
-ICON_LINE = "#27384A"
-GOOD_HOVER = "#17372B"
-
-# The palette above is the default dark theme; apply_theme() can swap it for a high-contrast one.
-# Colours are module globals that the rest of the file reads at widget-build time, so the switch has
-# to happen before App() exists - hence the relaunch, exactly like changing the language.
-_DARK_THEME = {name: value for name, value in list(globals().items())
-               if name.isupper() and isinstance(value, str) and value.startswith("#")}
-
-# WCAG AAA on black: 21:1 for body text, 12:1 for the accent, and every semantic colour keeps a
-# readable contrast against the card it sits on. Bright and unambiguous, not pretty.
-_HIGH_CONTRAST_THEME = {
-    "BG": "#000000", "SIDEBAR": "#000000", "CARD": "#0A0A0A", "INPUT": "#101010",
-    "DEEP": "#000000", "ROW": "#0A0A0A", "ROW_ALT": "#141414",
-    "BORDER": "#7A7A7A", "BORDER_2": "#9A9A9A", "HOVER": "#1E1E1E",
-    "TEXT": "#FFFFFF", "TEXT_2": "#F0F0F0", "MUTED": "#D0D0D0", "DIM": "#A8A8A8",
-    "ACCENT": "#58C4FF", "ACCENT_HOVER": "#8FD9FF", "ON_ACCENT": "#000000",
-    "ACCENT_SOFT": "#00263A", "ACCENT_LINE": "#58C4FF",
-    "CHIP": "#00263A", "CHIP_TEXT": "#BFE6FF", "SELECTED": "#103A52",
-    "GOOD": "#3DFF9E", "GOOD_SOFT": "#00281A", "GOOD_LINE": "#3DFF9E", "GOOD_TEXT": "#9CFFCC",
-    "WARN": "#FFD21E", "WARN_SOFT": "#2A2200", "WARN_TEXT": "#FFE785",
-    "BAD": "#FF5C5C", "BAD_SOFT": "#2A0000", "BAD_LINE": "#FF5C5C", "BAD_TEXT": "#FFB0B0",
-    "BAD_HOVER": "#4A0000",
-    "REC_BG": "#001A26", "REC_LINE": "#58C4FF",
-    "SCOPE_BOX": "#0A0A0A", "SCOPE_LINE": "#7A7A7A",
-    "SEG_SELECTED": "#103A52", "SEG_HOVER": "#58C4FF",
-    "ICON_BOX": "#000000", "ICON_LINE": "#58C4FF",
-    "GOOD_HOVER": "#005522",
-}
-
-
-def apply_theme(high_contrast):
-    """Swaps the module palette. Must run before any widget is built, which is why it relaunches.
-
-    Nothing here touches Tk: the colours are plain module globals that label()/button()/frame()
-    read when they create a widget. Recolouring a live window would need every widget rebuilt, and
-    a relaunch already does that correctly for the language switch.
-    """
-    for name, value in (_HIGH_CONTRAST_THEME if high_contrast else _DARK_THEME).items():
-        globals()[name] = value
-    return bool(high_contrast)
-
+# The palette and apply_theme() live in theme.py. Bound before the widget helpers below, which
+# read them from this namespace - and apply_theme() writes back here, so main.BG stays live.
 IS_WINDOWS = platform.system() == "Windows"
 
 # Resolved in init_fonts() once Tk is running; these are the fallbacks.
@@ -333,6 +261,11 @@ def resolve_cli(path):
     if os.path.isfile(path):
         return path
     return shutil.which(path)
+
+
+def open_release_page():
+    """The releases page, for a source run that will not overwrite itself."""
+    open_path(_updater.RELEASES_PAGE)
 
 
 def open_path(path):
@@ -1068,7 +1001,13 @@ class App(ctk.CTk):
         head.grid_columnconfigure(gcol(1, 3), weight=1)
         self.draw_logo(head).grid(row=0, column=gcol(0, 3), rowspan=2, padx=pads(0, 10))
         label(head, APP_NAME, 16, bold=True).grid(row=0, column=gcol(1, 3), sticky=a_start())
-        label(head, t("tagline", v=APP_VERSION), 10, MUTED).grid(row=1, column=gcol(1, 3), sticky=a_start())
+        # Clickable, and the only visible affordance: a whole button for something you use
+        # once a release would be clutter next to the controls that get used every day.
+        self.lbl_version = label(head, t("tagline", v=APP_VERSION), 10, MUTED, cursor="hand2")
+        self.lbl_version.grid(row=1, column=gcol(1, 3), sticky=a_start())
+        self._version_text = t("tagline", v=APP_VERSION)
+        bind_click([self.lbl_version], self.check_updates_manual)
+        Tooltip(self.lbl_version, t("check_updates_tip"))
         btn = icon_button(head, "menu" if i18n.RTL else "collapse", self.toggle_sidebar, size=30,
                           fg_color="transparent", border_color=SIDEBAR)
         btn.grid(row=0, column=gcol(2, 3), rowspan=2)
@@ -1758,7 +1697,10 @@ class App(ctk.CTk):
         toast.lift()
         toast.bind("<Button-1>", lambda _e: close())
         self._toast = toast
-        self.after(ms, close)
+        # ms=0 (or None) means 'stay until replaced or clicked', which is what a persistent
+        # update banner needs. after(0, ...) would close it before it was ever drawn.
+        if ms:
+            self.after(int(ms), close)
 
     # ---------------- header / hero ----------------
     def render_header(self):
@@ -1901,7 +1843,212 @@ class App(ctk.CTk):
                 else:
                     text = t("estimating", elapsed=elapsed)
             self.lbl_prog_right.configure(text=text)
+        self._maybe_verify_connection()
         self.after(1000, self._tick)
+
+    CONNECTION_CHECK_SECONDS = 15
+
+    def _maybe_verify_connection(self):
+        """Clears the Connected pill when Windscribe has dropped the tunnel behind our back.
+
+        The pill used to be set once and believed for ever: a tunnel killed by the client, the
+        network or a laptop sleep still showed Connected hours later. This asks the CLI on a slow
+        timer, on a daemon thread, and only while nothing else is using the client - a status
+        call during a run would fight the worker for it.
+        """
+        if not self.connected_to or self.worker_running():
+            return
+        if self.__dict__.get("_conn_check_busy"):
+            return                      # the previous probe has not answered yet
+        now = time.time()
+        last = self.__dict__.get("_conn_check_at", 0)
+        if now - last < self.CONNECTION_CHECK_SECONDS:
+            return
+        self._conn_check_at = now
+        self._conn_check_busy = True
+
+        def probe():
+            # probe_status, not run_cli: the latter shares the worker's output file and its
+            # hang counter, so a slow poll would both corrupt a run's log and count towards
+            # HUNG_TIMEOUT_STREAK. A stub without it falls back to the old call.
+            probe_fn = getattr(self.worker, "probe_status", None)
+            if probe_fn is not None:
+                out = probe_fn(timeout=6)
+            else:
+                out = ""
+                try:
+                    _, out = self.worker.run_cli(["status"], timeout=8)
+                except Exception:
+                    out = ""
+            self.post(self._connection_check_done, out)
+
+        threading.Thread(target=probe, daemon=True).start()
+
+    def _connection_check_done(self, out):
+        """The CLI answered (or did not). Runs on the Tk thread."""
+        self._conn_check_busy = False
+        if self.worker_running():
+            # A run started while the probe was in flight. Its answer describes the state before
+            # that run and would now be wrong - the run owns the client and the pill.
+            return
+        if not out or not self.connected_to:
+            return                      # no answer is not evidence of a drop
+        if WindscribeWorker.is_disconnected_output(out):
+            self.set_connected(None)
+            self.log_message("Windscribe reports the tunnel is down; clearing the indicator.", "WARN")
+
+    # ---------------- updates ----------------
+    UPDATE_CHECK_DELAY = 3000          # ms after launch; the window comes first
+
+    def schedule_update_check(self):
+        """Quiet check, a few seconds after the window is up.
+
+        Delayed on purpose: this is a network call at the exact moment the app is drawing itself,
+        and on a filtered network the first attempt is expected to fail anyway.
+        """
+        self.after(self.UPDATE_CHECK_DELAY, lambda: self._check_updates(manual=False))
+
+    def _set_version_indicator(self, text=None, color=None):
+        """The persistent half of the update UI: the label itself says where things stand.
+
+        A toast is transient by design, so a download that finishes a minute after the user looked
+        away would be invisible. The version label never goes away.
+        """
+        if not hasattr(self, "lbl_version"):
+            return
+        try:
+            self.lbl_version.configure(text=text or self._version_text, text_color=color or MUTED)
+        except tk.TclError:
+            pass
+
+    def check_updates_manual(self):
+        """The click on the version label: it does the next thing that is actually useful."""
+        if self.__dict__.get("_staged_update"):
+            self.restart_to_update()          # already downloaded; restarting is the only step left
+        elif self.__dict__.get("_pending_release"):
+            self.download_update()           # known to be newer, not downloaded yet
+        else:
+            self._check_updates(manual=True)
+
+    def _check_updates(self, manual=False, retry_after_connect=True):
+        """Asks GitHub for the newest release. Silent unless `manual`.
+
+        `retry_after_connect` exists because of this app's own audience: on a censored network
+        api.github.com is unreachable until the VPN is up, so a failed quiet check is not an
+        error - it just has to be tried again once a tunnel works.
+        """
+        if self.__dict__.get("_update_check_busy"):
+            return
+        self._update_check_busy = True
+        if manual:
+            self.toast(t("update_checking"), "info", ms=2500)
+
+        def work():
+            release, reason = _updater.check(APP_VERSION)
+            self.post(self._update_checked, release, reason, manual, retry_after_connect)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _update_checked(self, release, reason, manual, retry_after_connect):
+        """Runs on the Tk thread."""
+        self._update_check_busy = False
+        if release is None:
+            # A quiet check that fails is not news; it will be retried after a connection.
+            if reason == "unreachable" and retry_after_connect:
+                self.__dict__["_update_retry_pending"] = True
+            self._set_version_indicator()          # nothing to offer: restore the plain version
+            if manual:
+                self.toast(t("update_uptodate", v=APP_VERSION) if reason in ("same", "older")
+                           else t("update_unreachable"),
+                           "success" if reason in ("same", "older") else "warn", ms=4200)
+            return
+        self.__dict__["_update_retry_pending"] = False
+        self._pending_release = release
+        version = release.get("tag_name", "")
+        self._set_version_indicator(f"v{APP_VERSION} → {version}", ACCENT)
+        self.toast(t("update_available", v=version), "info", action=self.download_update,
+                   action_text=t("update_now"), ms=12000)
+
+    def on_tunnel_connected(self):
+        """A quiet check that could not reach GitHub gets one more try once a VPN is up."""
+        if not self.__dict__.get("_update_retry_pending"):
+            return
+        self.__dict__["_update_retry_pending"] = False
+        self._check_updates(manual=False, retry_after_connect=False)
+
+    def download_update(self):
+        """Stages the archive in the background; the banner becomes "restart to update"."""
+        release = self.__dict__.get("_pending_release")
+        if not release:
+            return
+        if self.__dict__.get("_update_downloading"):
+            return
+        self._update_downloading = True
+        self.toast(t("update_downloading"), "info", ms=4000)
+
+        def work():
+            ok = self._stage_release(release)
+            self.post(self._update_staged, ok, release)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _stage_release(self, release):
+        """Downloads and unpacks on a worker thread. Never touches user data."""
+        name = _updater.asset_name()
+        if not name:
+            return False
+        asset = next((a for a in release.get("assets") or [] if a.get("name") == name), None)
+        if not asset:
+            return False
+        blob_url = asset.get("browser_download_url")
+        if not blob_url:
+            return False
+        fd, path = tempfile.mkstemp(prefix="ts_release_", suffix=".zip")
+        os.close(fd)
+        try:
+            if not _updater.download_asset(blob_url, path):
+                return False
+            staged, got = _updater.stage(zip_path=path)
+            self.__dict__["_staged_update"] = staged
+            self.__dict__["_staged_names"] = got
+            return bool(staged)
+        finally:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+    def _update_staged(self, ok, release):
+        """Runs on the Tk thread once staging has finished."""
+        self._update_downloading = False
+        if not ok:
+            self.toast(t("update_download_failed"), "error", ms=6000)
+            return
+        if not _updater.can_self_update():
+            # Running from source: replacing main.py's folder is not this button's business.
+            self.toast(t("update_source_run"), "info", action=open_release_page,
+                       action_text=t("open_release_page"), ms=12000)
+            return
+        self._set_version_indicator(t("restart_to_update"), GOOD)
+        self.toast(t("update_ready", v=release.get("tag_name", "")), "success",
+                   action=self.restart_to_update, action_text=t("restart_to_update"), ms=0)
+
+    def restart_to_update(self):
+        """Saves settings and hands over to the detached swap script."""
+        staged = self.__dict__.get("_staged_update")
+        if not staged:
+            return
+        if self.worker_running():
+            # The script waits for this PID; killing a run to install an update is not a trade the
+            # user asked for, and the banner stays up so the click is not lost.
+            self.toast(t("update_busy"), "warn", ms=5000)
+            return
+        script = _updater.stage_windows_swap(staged)
+        if not script or not _updater.launch_swap(script):
+            self.toast(t("update_download_failed"), "error", ms=6000)
+            return
+        self._updating = True
+        self.on_close()
 
     # ---------------- results ----------------
     def add_result_row(self, city, node, country, proto, port, status, duration, ping, loss, reason=""):
@@ -3581,6 +3728,9 @@ class App(ctk.CTk):
 
     def job_finished(self, kept_connection, ok, fail):
         stopped = self.worker.stop_event.is_set()
+        if ok:
+            # Whatever blocked GitHub is likely gone now that a tunnel works.
+            self.on_tunnel_connected()
         if self.run:
             self.run.update(finished=datetime.datetime.now(), stopped=stopped, kept=kept_connection)
         self.title(APP_NAME)
@@ -3687,6 +3837,7 @@ class App(ctk.CTk):
             self.update_scope_preview()
         if connected:
             self.set_connected(f"{where} · {route}")
+            self.on_tunnel_connected()
             self.toast(t("connected_via", w=where, r=route), "success")
             self.refresh_locations_quietly()
         else:
@@ -3742,8 +3893,18 @@ class App(ctk.CTk):
         if not fresh:
             return
         self.locations = fresh
+        # The quiet refresh used to swap the list and stop there, so every key, the selection and
+        # the scope count still described the previous list - a server added by the download was
+        # untickable until the next restart, and a removed one stayed in the selection.
+        old_keys = self.all_keys
+        self.all_keys = {loc_key(l) for l in fresh}
+        self.selected_keys &= self.all_keys
+        self.refresh_locations_info()
         self.render_header()
+        self.update_scope_preview()
         self.log_message(t("locations_refreshed", n=num(len(fresh))), "INFO")
+        if old_keys != self.all_keys:
+            self.save_all_config()
 
     def export_csv(self):
         count, path = self.worker.db.export_to_csv(self.current_profile_name)
@@ -3833,6 +3994,7 @@ def restart():
 
 def main():
     app = App()
+    app.schedule_update_check()
     app.mainloop()
     if app.relaunch:
         # The new language changes the whole layout direction, so the window is rebuilt from scratch.

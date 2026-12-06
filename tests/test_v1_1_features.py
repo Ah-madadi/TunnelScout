@@ -949,6 +949,7 @@ def test_manual_connect_and_sweep_update_and_persist_starred():
         sync_starred_pings = main.App.sync_starred_pings
         manual_connect_finished = main.App.manual_connect_finished
         update_scope_preview = main.App.update_scope_preview
+        on_tunnel_connected = main.App.on_tunnel_connected
 
         def __init__(self):
             self.results = []

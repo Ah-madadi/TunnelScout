@@ -1,0 +1,331 @@
+"""Checking for and staging a newer TunnelScout release.
+
+Deliberately free of Tk: everything here is a pure function or a small class that a test can drive
+with a fake fetcher, so the safety-critical half (what gets written where) is verifiable offline.
+
+Nothing in this module ever touches config.json, windscribe_results.db or tunnelscout.log. The only
+file it writes is the staged binary, and on Windows the swap happens in a detached script after the
+app has exited - see `stage_windows_swap`.
+"""
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.error
+import urllib.request
+import zipfile
+
+RELEASES_LATEST = "https://api.github.com/repos/Ah-madadi/TunnelScout/releases/latest"
+RELEASES_PAGE = "https://github.com/Ah-madadi/TunnelScout/releases/latest"
+USER_AGENT = "TunnelScout-updater"
+MAX_DOWNLOAD_BYTES = 200 * 1024 * 1024      # a real archive is ~14 MB; far larger is not ours
+
+# Asset name -> (system, machine) as platform reports them. build.yml names its artifacts by
+# platform, so this table is the only place that mapping exists.
+_ASSETS = {
+    "TunnelScout-windows-x64.zip": ("Windows", ("AMD64", "x86_64", "X86_64")),
+    "TunnelScout-linux-x64.zip": ("Linux", ("x86_64", "AMD64")),
+    "TunnelScout-linux-arm64.zip": ("Linux", ("aarch64", "arm64")),
+    "TunnelScout-macos-x64.zip": ("Darwin", ("x86_64", "AMD64")),
+    "TunnelScout-macos-arm64.zip": ("Darwin", ("arm64", "aarch64")),
+}
+
+_VERSION_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
+
+
+def parse_version(tag):
+    """'v1.5.0' or '1.5.0' -> (1, 5, 0), or None when it is not a release version.
+
+    Returns None rather than raising: a tag like `v1.5.0-rc1` is not something to offer a user, and
+    the caller wants to treat that as "no update" instead of as an error.
+    """
+    if not isinstance(tag, str):
+        return None
+    m = _VERSION_RE.match(tag.strip())
+    return tuple(int(x) for x in m.groups()) if m else None
+
+
+def is_newer(remote, current):
+    """True only when `remote` is strictly newer. An unparseable tag is never an update."""
+    r, c = parse_version(remote), parse_version(current)
+    return bool(r and c and r > c)
+
+
+def asset_name(system=None, machine=None):
+    """The build.yml artifact for this machine, or None when we do not build for it."""
+    system = system or platform.system()
+    machine = machine or platform.machine()
+    for name, (want_system, want_machines) in _ASSETS.items():
+        if system == want_system and machine in want_machines:
+            return name
+    return None
+
+
+def binary_name(system=None):
+    """What the executable is called inside the archive."""
+    return "TunnelScout.exe" if (system or platform.system()) == "Windows" else "TunnelScout"
+
+
+def fetch_latest(timeout=8, url=RELEASES_LATEST, fetcher=None):
+    """The newest release as a dict, or None. Never raises: a censored network is the normal case.
+
+    On the networks this app exists for, api.github.com is often unreachable until the VPN is up,
+    so "could not check" has to be an ordinary answer rather than an exception.
+    """
+    fetch = fetcher or _http_get
+    try:
+        raw = fetch(url, timeout)
+    except Exception:
+        return None
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw)
+    except Exception:
+        return None
+    if not isinstance(data, dict) or not data.get("tag_name"):
+        return None
+    return data
+
+
+def _http_get(url, timeout):
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT,
+                                              "Accept": "application/vnd.github+json"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read()
+
+
+def check(current_version, timeout=8, url=RELEASES_LATEST, fetcher=None):
+    """(release dict or None, reason).
+
+    `release` is only returned when it is strictly newer than `current_version`. `reason` is one of
+    "newer", "same", "older", "unreachable" - the caller decides what to show, and a quiet check
+    shows nothing at all for anything but "newer".
+    """
+    data = fetch_latest(timeout=timeout, url=url, fetcher=fetcher)
+    if data is None:
+        return None, "unreachable"
+    remote, current = parse_version(data.get("tag_name")), parse_version(current_version)
+    if remote is None or current is None:
+        return None, "unreachable"
+    if remote > current:
+        return data, "newer"
+    return None, "same" if remote == current else "older"
+
+
+def release_notes(data, limit=1200):
+    """A short, plain-text summary for the confirmation dialog."""
+    body = (data or {}).get("body") or ""
+    body = body.strip()
+    if len(body) > limit:
+        body = body[:limit].rstrip() + "..."
+    return body
+
+
+# ---------------------------------------------------------------------------
+# Downloading and unpacking
+# ---------------------------------------------------------------------------
+
+def _is_safe_member(name):
+    """False for a zip member that would escape the extraction directory.
+
+    Zip slip: a member named `..\\..\\Windows\\System32\\x.dll`, or one with an absolute path, can
+    write anywhere the process can. The archives are ours, but the code that trusts an archive
+    because "we made it" is the code that gets exploited.
+    """
+    if not name or name.startswith(("/", "\\")):
+        return False
+    if re.match(r"^[A-Za-z]:", name):
+        return False
+    parts = re.split(r"[\\/]+", name)
+    return not any(p == ".." for p in parts)
+
+
+def download_asset(url, target_path, timeout=60, fetcher=None, limit=MAX_DOWNLOAD_BYTES):
+    """Downloads to `target_path`. True on success, False otherwise. Never raises.
+
+    `limit` is a guard against a wrong URL returning something enormous; a release archive is
+    around 14 MB.
+    """
+    fetch = fetcher or _http_get
+    try:
+        blob = fetch(url, timeout)
+    except Exception:
+        return False
+    if not blob or len(blob) > limit:
+        return False
+    tmp = target_path + ".part"
+    try:
+        with open(tmp, "wb") as f:
+            f.write(blob)
+        os.replace(tmp, target_path)
+        return True
+    except OSError:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        return False
+
+
+def extract_binary(zip_path, dest_path, system=None, extra_names=("locations.json",)):
+    """Pulls the executable (and optionally the server list) out of the archive.
+
+    Returns (ok, extracted: list of names). Rejects an archive where any member is unsafe, rather
+    than extracting the safe part of it: a tampered archive is not a thing to partially trust.
+    """
+    want = binary_name(system)
+    wanted = {want} | set(extra_names or ())
+    try:
+        with zipfile.ZipFile(zip_path) as zf:
+            bad = zf.testzip()
+            if bad is not None:
+                return False, []
+            names = zf.namelist()
+            if not names or not all(_is_safe_member(n) for n in names):
+                return False, []
+            members = {os.path.basename(n): n for n in names}
+            if want not in members:
+                return False, []
+
+            got = []
+            for name in wanted:
+                if name not in members:
+                    continue
+                out_path = os.path.join(os.path.dirname(dest_path) or ".", name)
+                if name == want:
+                    out_path = dest_path
+                with zf.open(members[name]) as src, open(out_path, "wb") as dst:
+                    shutil.copyfileobj(src, dst)
+                if os.path.getsize(out_path) == 0:
+                    os.remove(out_path)
+                    return False, []
+                got.append(name)
+            return True, got
+    except (zipfile.BadZipFile, OSError, RuntimeError):
+        return False, []
+
+
+def stage(zip_bytes=None, zip_path=None, app_dir=None, system=None):
+    """Downloads+unpacks in one step, or unpacks an archive already on disk.
+
+    Returns (staged_binary_path, extracted_names) or (None, []). Everything lands next to a `.new`
+    suffix so a half-finished update can never be mistaken for the running app.
+    """
+    system = system or platform.system()
+    app_dir = app_dir or os.path.dirname(sys.executable if getattr(sys, "frozen", False)
+                                        else os.path.abspath(__file__))
+    staged = os.path.join(app_dir, binary_name(system) + ".new")
+    archive = zip_path
+    temp_archive = None
+    try:
+        if archive is None:
+            if not zip_bytes:
+                return None, []
+            fd, temp_archive = tempfile.mkstemp(prefix="ts_update_", suffix=".zip")
+            os.close(fd)
+            with open(temp_archive, "wb") as f:
+                f.write(zip_bytes)
+            archive = temp_archive
+        ok, got = extract_binary(archive, staged, system=system)
+        return (staged, got) if ok else (None, [])
+    finally:
+        if temp_archive:
+            try:
+                os.remove(temp_archive)
+            except OSError:
+                pass
+
+
+# ---------------------------------------------------------------------------
+# Applying the update
+# ---------------------------------------------------------------------------
+
+def can_self_update(system=None):
+    """A frozen build can replace itself; a source run must not overwrite main.py's folder."""
+    return bool(getattr(sys, "frozen", False)) and (system or platform.system()) == "Windows"
+
+
+def stage_windows_swap(staged_binary, app_dir=None, pid=None, relaunch=True):
+    """Writes the detached script that swaps the exe once this process has exited.
+
+    Windows will not let a running executable be replaced, so the swap cannot happen in-process.
+    The script waits for our PID to disappear, moves the staged file over the old one, and starts
+    the new build. It deletes itself at the end.
+
+    Returns the script path, or None when it could not be written.
+    """
+    app_dir = app_dir or os.path.dirname(sys.executable)
+    pid = os.getpid() if pid is None else int(pid)
+    target = os.path.join(app_dir, "TunnelScout.exe")
+    if not os.path.exists(staged_binary):
+        return None
+
+    script = os.path.join(tempfile.gettempdir(), f"tunnelscout_update_{pid}.cmd")
+    lines = [
+        "@echo off",
+        "chcp 65001 >nul",
+        "setlocal",
+        "rem Written by TunnelScout. Waits for the running app to exit, then swaps the exe.",
+        f'set "TARGET={target}"',
+        f'set "STAGED={staged_binary}"',
+        f'set "PID={pid}"',
+        ":wait",
+        'tasklist /FI "PID eq %PID%" 2>nul | find "%PID%" >nul',
+        "if not errorlevel 1 (",
+        "  timeout /t 1 /nobreak >nul",
+        "  goto wait",
+        ")",
+        "rem The bootloader and some AV products hold the exe open for a moment after exit.",
+        "set TRIES=0",
+        ":swaploop",
+        'move /Y "%STAGED%" "%TARGET%" >nul 2>&1',
+        "if not errorlevel 1 goto swapped",
+        "set /a TRIES+=1",
+        "if %TRIES% GEQ 15 goto giveup",
+        "timeout /t 1 /nobreak >nul",
+        "goto swaploop",
+        ":giveup",
+        "rem Could not replace it. Leave the staged file where it is and start anyway.",
+        ":swapped",
+    ]
+    if relaunch:
+        lines.append('start "" "%TARGET%"')
+    lines += [
+        '(goto) 2>nul & del "%~f0"',
+    ]
+    try:
+        with open(script, "w", encoding="utf-8", newline="\r\n") as f:
+            f.write("\n".join(lines) + "\n")
+        return script
+    except OSError:
+        return None
+
+
+def launch_swap(script_path, detached=True):
+    """Starts the swap script. False when it could not be started."""
+    if not script_path or not os.path.exists(script_path):
+        return False
+    flags = 0
+    if detached and os.name == "nt":
+        flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | \
+            getattr(subprocess, "DETACHED_PROCESS", 0)
+    # The script starts a NEW TunnelScout. A one-file build unpacks itself to a temp folder that
+    # is deleted when this process exits, and the child would inherit that folder's Tcl/Tk paths
+    # and fail to start - the same trap main.restart() already handles.
+    env = os.environ.copy()
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    for var in ("TCL_LIBRARY", "TK_LIBRARY", "_MEIPASS2", "_PYI_APPLICATION_HOME_DIR",
+                "_PYI_ARCHIVE_FILE", "_PYI_PARENT_PROCESS_LEVEL"):
+        env.pop(var, None)
+    try:
+        subprocess.Popen(["cmd", "/c", script_path], creationflags=flags, env=env,
+                         close_fds=True, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return True
+    except Exception:
+        return False

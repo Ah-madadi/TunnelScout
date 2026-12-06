@@ -5,6 +5,39 @@ All notable changes to TunnelScout, newest first. Versions follow
 app is used, a minor release adds features, a major release changes or removes something existing
 setups rely on.
 
+## 1.5.0
+
+Adds an in-app updater, and fixes three things that had been quietly wrong.
+
+### Added
+
+- **Updates without leaving the app.** The version in the sidebar is now a button: it checks
+  GitHub, and when there is a newer release it offers to download it in the background and then
+  restart into it. The check also runs silently a few seconds after launch and - this is the part
+  that matters on a filtered network - once more after the first successful connection, because
+  api.github.com is usually unreachable until a tunnel is up. A failed quiet check shows nothing;
+  a failed manual check says so.
+- The archive is verified before it is trusted: it must be a readable zip, and every member must
+  stay inside the archive. The swap itself happens in a detached script after the app has exited,
+  because Windows will not let a running executable be replaced.
+
+### Fixed
+
+- **The `Connected` pill could stay up for hours after the tunnel died.** It was set once and
+  believed for ever, so a tunnel killed by the client or a laptop sleep still read as connected.
+  It is now re-checked against the client every ~15 s while nothing else is running.
+- **`Stop` during a single `Connect` recorded a `FAILURE`.** Nothing was tested - the user left -
+  but the run wrote a red row and an error toast. It now logs that the test was not recorded and
+  disconnects cleanly, which is what actually happened.
+- **A quiet server-list refresh left the key set stale.** The list was swapped but `all_keys`, the
+  selection and the scope count still described the old one, so a server the download had just
+  added could not be ticked until the next restart.
+
+### Changed
+
+- The colour palettes and `apply_theme` moved to `theme.py`. `main.BG` and the rest stay live -
+  `apply_theme` writes to both namespaces - so nothing that reads the palette had to change.
+
 ## 1.4.0
 
 Splits the file into three modules, makes the Start button tell the truth, and closes two of the

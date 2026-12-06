@@ -84,6 +84,22 @@ class WindscribeWorker:
             self.log(f"CLI Error: {e}", "FAILURE")
             return -1, ""
 
+    def probe_status(self, timeout=6):
+        """A read-only `status` call for callers outside the run loop.
+
+        run_cli() is the run loop's runner: it reuses this worker's output file and moves
+        consecutive_timeouts. A background poll that used it would corrupt both - a hung probe
+        would count towards HUNG_TIMEOUT_STREAK and could truncate a sweep's own output. This
+        answers one question and leaves no trace.
+        """
+        try:
+            result = host.subprocess.run(
+                [self.cli_cmd, "status"], capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=timeout, **host.hidden_process_kwargs())
+            return result.stdout or ""
+        except Exception:
+            return ""
+
     def cleanup(self):
         """Removes the CLI output file this worker kept open. Safe to call at any point.
 
@@ -587,6 +603,16 @@ class WindscribeWorker:
             connected, duration = self.wait_for_connection(start_ts, timeout)
             expected = host.cli_server_name(r["city"], r.get("node", ""))
 
+            # Stop pressed while the handshake was in flight: the user abandoned this route, so
+            # there is no verdict to record. Without this it fell through to the failure branch,
+            # wrote a FAILURE row and showed a red toast for something nobody asked to finish.
+            if not connected and self.stop_event.is_set():
+                self.log("Stopped while connecting; this test was not recorded.", "WARN")
+                self.phase(self.CONNECT, "skip")
+                self.run_cli(["disconnect"])
+                attempted = False
+                return
+
             if not connected:
                 reason = host.diag.classify_failure(
                     host.diag.read_client_log_since(client_log_off), status_str, err or "")
@@ -600,6 +626,13 @@ class WindscribeWorker:
             self.log(f"Connected to {r['city']} via {route} in {duration:.2f}s", "SUCCESS")
 
             carried, ping_res, err = self.settle_and_ping(ping_host, ping_count, settle, expected)
+
+            if not carried and self.stop_event.is_set():
+                # Same reasoning: Stop during the ping is the user leaving, not a dropped tunnel.
+                self.log("Stopped while pinging; this test was not recorded.", "WARN")
+                self.run_cli(["disconnect"])
+                attempted = False
+                return
 
             # "Connected" with no reply is the flapping case: the tunnel is up while the handshake
             # keeps dying. Ping already carries the fail phase, so Connect is not touched again.

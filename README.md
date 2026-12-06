@@ -19,7 +19,7 @@ server, protocol and port you pick, connects to each one, measures ping and pack
 tunnel, and ranks the combinations that work best. It is built for networks where VPNs are filtered or
 throttled and you would otherwise have to test routes by hand.
 
-> **Attribution:** TunnelScout v1 builds upon [AutoScribe](https://github.com/rasool-mrr/AutoScribe) by Russell, expanded with Starred route management, Windscribe favourites sync, free-server filtering, multi-select actions, layout-independent shortcuts, smarter tunnel-check probing, and automated tests.
+> **Attribution:** TunnelScout v1 builds upon [AutoScribe](https://github.com/rasool-mrr/AutoScribe) by Russell, expanded with Starred route management, Windscribe favourites sync, automatic Free/Pro handling, multi-select actions, layout-independent shortcuts, smarter tunnel-check probing, and automated tests.
 
 ## Features
 
@@ -40,6 +40,10 @@ throttled and you would otherwise have to test routes by hand.
 - **Best routes & ★ Starred tab** – live leaderboard of fastest working routes plus a dedicated **★ Starred** tab to save routes (`server + proto:port`), re-check them with **Test Starred**, sort by status/ping/recency, or **Export / Import** JSON backups.
 - **Automatic Free/Pro handling** – the client reports which servers the signed-in account can use, so a Free account skips paid-only nodes instead of recording them as unavailable. Nothing to toggle. Favourites can still be filtered, and synced from the client with **Sync with Windscribe**.
 - **Multi-select & dynamic context menu** – `Shift`/`Ctrl`-click or `Ctrl+A` (layout-independent, works on Persian/Russian keyboards too) to test, star/unstar, or copy multiple routes at once.
+
+- **In-app updates** – the version in the sidebar checks GitHub, downloads a newer release
+  in the background, and offers to restart into it. The check also retries once a tunnel is
+  up, because GitHub is usually unreachable until then.
 - **Up-to-date server list** – one click on **Update list** downloads the current server list from windscribe.com.
 - **Protocol priority, Resume & Stop on first success** – reorder protocols, choose ports, skip already tested routes, or stay connected on the first working route.
 - **Profiles & live insights** – save/load settings, see per-protocol success rates, and export CSV reports to `reports/`.
