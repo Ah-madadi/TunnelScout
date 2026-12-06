@@ -37,7 +37,11 @@ import network as _net
 import worker as _worker
 import theme as _theme
 from theme import (ACCENT, ACCENT_HOVER, ACCENT_LINE, ACCENT_SOFT, BAD, BAD_HOVER, BAD_LINE,
-                    BAD_SOFT, BAD_TEXT, BG, BORDER, BORDER_2, CARD, DEEP, DIM,
+                    # CHIP / CHIP_TEXT are not used in this file: widgets.py reads them through
+                    # host, and that host is this module. Without the import the entrypoint
+                    # namespace never has them: AttributeError on 'CHIP' at startup.
+                    BAD_SOFT, BAD_TEXT, BG, BORDER, BORDER_2, CARD, CHIP, CHIP_TEXT,  # noqa: F401
+                    DEEP,                    DIM,
                     GOOD, GOOD_HOVER, GOOD_LINE, GOOD_SOFT, GOOD_TEXT, HOVER, ICON_BOX,
                     ICON_LINE, INPUT, MUTED, ON_ACCENT, REC_BG, REC_LINE, ROW, ROW_ALT,
                     SCOPE_BOX, SCOPE_LINE, SEG_HOVER, SEG_SELECTED, SELECTED, SIDEBAR, TEXT,
@@ -53,7 +57,7 @@ _DARK_THEME = _theme._DARK_THEME
 _HIGH_CONTRAST_THEME = _theme._HIGH_CONTRAST_THEME
 
 APP_NAME = "TunnelScout"
-APP_VERSION = "1.5.3"
+APP_VERSION = "1.5.4"
 
 # ---------------------------------------------------------------------------
 # Theme
@@ -136,6 +140,7 @@ LOG_MAX_BYTES = 2 * 1024 * 1024   # one rotated copy is kept; a run's log is a f
 
 _worker.host = sys.modules[__name__]
 _widgets.host = sys.modules[__name__]
+_theme.host = sys.modules[__name__]
 
 # Every text a CustomTkinter widget displays goes through display_text(); installing it here
 # rather than inside widgets.py keeps that module importable before `host` exists.

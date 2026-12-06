@@ -1238,3 +1238,75 @@ def test_the_pill_arrows_point_the_right_way_in_both_languages():
         assert "\u200f" not in fa, f"{key} carries a stray right-to-left mark"
         assert fa.count("→") == 0, f"{key} keeps a trailing arrow in Farsi: {fa!r}"
         assert fa.startswith("←"), f"{key} should lead with the arrow in Farsi: {fa!r}"
+
+# ---------------------------------------------------------------------------
+# v1.5.4: the entrypoint namespace
+# ---------------------------------------------------------------------------
+
+def _run_as_main(tmp_path):
+    """Executes main.py in a namespace named __main__, without opening a window.
+
+    Not runpy.run_path: that re-executes the file and then calls main(), which builds a real Tk
+    window. The point here is the module body - what the entrypoint namespace ends up holding -
+    so main() is stubbed at the source level and the body is executed directly.
+    """
+    import types
+    src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                            "main.py"), encoding="utf-8", newline="").read()
+    marker = 'if __name__ == "__main__":'
+    patched = src[:src.rindex(marker)] + marker + '\n    pass  # stub for this test\n'
+    probe = tmp_path / "main_as_entry.py"
+    probe.write_text(patched, encoding="utf-8", newline="")
+
+    entry = types.ModuleType("__main__")
+    entry.__file__ = str(probe)
+    sys.modules["__main__"] = entry
+    exec(compile(probe.read_text(encoding="utf-8"), str(probe), "exec"), entry.__dict__)
+    return entry
+
+
+def test_the_entrypoint_namespace_can_see_the_whole_palette(tmp_path, monkeypatch):
+    """`python main.py` and the frozen exe import the file as __main__, not as `main`.
+
+    theme.apply_theme only synced the module called `main`, so under the exe the swap went to a
+    namespace nothing reads - high contrast did nothing in a build - and widgets.chip() raised
+    AttributeError: module 'main' has no attribute 'CHIP' on startup.
+    """
+    if sys.modules.get("customtkinter") is None or not hasattr(sys.modules.get("customtkinter"), "CTk"):
+        pytest.skip("this test imports the module body, which needs the customtkinter stub")
+
+    entry = _run_as_main(tmp_path)
+    theme_module = entry._theme
+
+    assert theme_module.host is entry, "theme.host points at the wrong namespace"
+
+    missing = [k for k in theme_module._DARK_THEME if not hasattr(entry, k)]
+    assert missing == [], f"the palette is not visible from the entrypoint: {missing}"
+
+    # the two that were actually missing, named so the failure is readable
+    for key in ("CHIP", "CHIP_TEXT", "UPDATE_BG"):
+        assert hasattr(entry, key), key
+
+
+def test_high_contrast_reaches_the_entrypoint_namespace(tmp_path):
+    if sys.modules.get("customtkinter") is None or not hasattr(sys.modules.get("customtkinter"), "CTk"):
+        pytest.skip("this test imports the module body, which needs the customtkinter stub")
+    entry = _run_as_main(tmp_path)
+    theme_module = entry._theme
+    try:
+        theme_module.apply_theme(True)
+        assert entry.BG == "#000000", f"high contrast did not reach __main__: {entry.BG}"
+        assert entry.UPDATE_BG == "#58C4FF"
+        theme_module.apply_theme(False)
+        assert entry.BG == "#0B0D10"
+    finally:
+        theme_module.apply_theme(False)
+
+
+def test_the_widgets_can_see_the_palette_through_their_host(tmp_path):
+    """widgets.chip() reads host.CHIP; before the fix that host had no CHIP at all."""
+    if sys.modules.get("customtkinter") is None or not hasattr(sys.modules.get("customtkinter"), "CTk"):
+        pytest.skip("this test imports the module body, which needs the customtkinter stub")
+    entry = _run_as_main(tmp_path)
+    assert hasattr(entry._widgets.host, "CHIP")
+    assert hasattr(entry._widgets.host, "CHIP_TEXT")

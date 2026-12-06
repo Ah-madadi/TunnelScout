@@ -5,6 +5,22 @@ All notable changes to TunnelScout, newest first. Versions follow
 app is used, a minor release adds features, a major release changes or removes something existing
 setups rely on.
 
+## 1.5.4
+
+Fixes a startup crash and a theme that did nothing, both from the same misidentification.
+
+### Fixed
+
+- **`AttributeError: module '__main__' has no attribute 'CHIP'` on launch.** Started as a script or
+  as the frozen exe, the app's own module is `__main__`, not `main` - and the widgets read the
+  palette through a handle that pointed at `main`. The two chips were simply absent, so building the
+  sidebar raised before the window appeared.
+- **High contrast did nothing in a built exe.** `apply_theme` wrote the new palette to the module
+  named `main` only, so under the exe it recoloured a namespace nothing reads. It now writes to
+  every namespace that has the palette: `theme.host` (the entrypoint, whatever it is called) and
+  `main` for the tests.
+- `CHIP` and `CHIP_TEXT` are imported again, so `main.CHIP` exists for anything reading it directly.
+
 ## 1.5.3
 
 Three small corrections to the update pill.

@@ -6,6 +6,10 @@ not tidiness: `main.BG`, `main.TEXT` and `main._HIGH_CONTRAST_THEME` are read di
 and by any code that builds a widget from main's namespace.
 """
 
+# Set by main.py to its own module object. Under `python main.py` or the frozen exe that
+# module is __main__, not `main`, and only this handle reaches it.
+host = None
+
 BG = "#0B0D10"
 SIDEBAR = "#101318"
 CARD = "#12151A"
@@ -99,12 +103,15 @@ def apply_theme(high_contrast, sync_main=True):
     for name, value in palette.items():
         globals()[name] = value
     if sync_main:
-        # main.py reads these too, and so do the tests; one namespace drifting from the
-        # other means a palette change that only half applies.
+        # Every namespace that reads the palette: main.py as imported by the tests, and __main__
+        # when the app is started as a script or a frozen exe. Only `main` was handled before, so
+        # under the exe the swap went to a module nothing reads - which is why high contrast did
+        # nothing in a build, and why widgets.chip() crashed on a missing CHIP.
         import sys as _sys
-        _main = _sys.modules.get("main")
-        if _main is not None:
+        for module in (host, _sys.modules.get("main")):
+            if module is None:
+                continue
             for name, value in palette.items():
-                setattr(_main, name, value)
+                setattr(module, name, value)
     return bool(high_contrast)
 
