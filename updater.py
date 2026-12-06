@@ -145,31 +145,66 @@ def _is_safe_member(name):
     return not any(p == ".." for p in parts)
 
 
+CHUNK = 65536
+
+
 def download_asset(url, target_path, timeout=60, fetcher=None, limit=MAX_DOWNLOAD_BYTES):
     """Downloads to `target_path`. True on success, False otherwise. Never raises.
 
     `limit` is a guard against a wrong URL returning something enormous; a release archive is
     around 14 MB.
+
+    The real network path streams in chunks instead of `resp.read()`: the whole archive in RAM is
+    14 MB of a machine that is busy running a VPN client, and the oversized guard then works
+    while the download is in progress rather than after it has already been paid for.
+    `fetcher` (the tests) still returns the body in one piece - a fake response has nothing to
+    stream.
     """
-    fetch = fetcher or _http_get
-    try:
-        blob = fetch(url, timeout)
-    except Exception:
-        return False
-    if not blob or len(blob) > limit:
-        return False
     tmp = target_path + ".part"
     try:
-        with open(tmp, "wb") as f:
-            f.write(blob)
-        os.replace(tmp, target_path)
-        return True
-    except OSError:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
+        if fetcher is not None:
+            return _write_atomically(fetcher(url, timeout), tmp, target_path, limit)
+        return _stream_atomically(url, tmp, target_path, timeout, limit)
+    except Exception:
+        _discard(tmp)
         return False
+
+
+def _write_atomically(blob, tmp, target_path, limit):
+    """The whole body in hand, as a fake fetcher gives it."""
+    if not blob or len(blob) > limit:
+        return False
+    with open(tmp, "wb") as f:
+        f.write(blob)
+    os.replace(tmp, target_path)
+    return True
+
+
+def _stream_atomically(url, tmp, target_path, timeout, limit):
+    """64 KB at a time, aborting the moment the size stops looking like our release."""
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    total = 0
+    with urllib.request.urlopen(req, timeout=timeout) as resp, open(tmp, "wb") as f:
+        while True:
+            chunk = resp.read(CHUNK)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > limit:
+                raise ValueError(f"download exceeded {limit} bytes")
+            f.write(chunk)
+    if total == 0:
+        raise ValueError("empty download")
+    os.replace(tmp, target_path)
+    return True
+
+
+def _discard(path):
+    """A failed download must not leave a .part file behind."""
+    try:
+        os.remove(path)
+    except OSError:
+        pass
 
 
 def extract_binary(zip_path, dest_path, system=None, extra_names=("locations.json",)):
@@ -244,6 +279,50 @@ def stage(zip_bytes=None, zip_path=None, app_dir=None, system=None):
 # ---------------------------------------------------------------------------
 # Applying the update
 # ---------------------------------------------------------------------------
+
+def cleanup_stale_files(app_dir=None, temp_dir=None):
+    """Removes what a previous update attempt left behind. Best effort, never raises.
+
+    A staged `.new` binary and a swap script both outlive the process that wrote them when the
+    user closes the app mid-update. Left alone they accumulate, and the swap scripts name PIDs
+    that may since have been reused.
+
+    It touches nothing else: config.json, windscribe_results.db, tunnelscout.log and
+    locations.json are the user's, and are never candidates here.
+    """
+    removed = []
+    if app_dir is None and getattr(sys, "frozen", False):
+        app_dir = os.path.dirname(sys.executable)
+    if app_dir:
+        staged = os.path.join(app_dir, binary_name() + ".new")
+        try:
+            os.remove(staged)
+            removed.append(staged)
+        except OSError:
+            pass            # not there, or still held open: both are fine
+
+    folder = temp_dir or tempfile.gettempdir()
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        names = []
+    current = os.getpid()
+    for name in names:
+        if not (name.startswith("tunnelscout_update_") and name.endswith(".cmd")):
+            continue
+        try:
+            pid = int(name[len("tunnelscout_update_"):-len(".cmd")])
+        except ValueError:
+            continue
+        if pid == current:
+            continue        # ours, and this process is still using it
+        try:
+            os.remove(os.path.join(folder, name))
+            removed.append(name)
+        except OSError:
+            pass
+    return removed
+
 
 def can_self_update(system=None):
     """A frozen build can replace itself; a source run must not overwrite main.py's folder."""

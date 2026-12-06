@@ -675,3 +675,201 @@ def test_a_late_probe_answer_is_ignored_once_a_run_started():
     app._connection_check_done("Connection:  Disconnected")
     assert app.cleared == 0, "a run owns the client and the pill now"
     assert app._conn_check_busy is False, "the flag still has to be released"
+
+# ---------------------------------------------------------------------------
+# v1.5.1: streaming, stale-file cleanup, and the moved UI chrome
+# ---------------------------------------------------------------------------
+
+class _Resp:
+    """A urlopen() stand-in that hands back its body in chunks."""
+    def __init__(self, chunks):
+        self.chunks, self.i = list(chunks), 0
+
+    def read(self, _n):
+        if self.i >= len(self.chunks):
+            return b""
+        c = self.chunks[self.i]
+        self.i += 1
+        return c
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_a):
+        return False
+
+
+def test_the_download_streams_instead_of_buffering(monkeypatch, tmp_path):
+    """14 MB in RAM on a machine already running a VPN client is the thing being avoided."""
+
+    def fake(req, timeout=None):
+        return _Resp([b"a" * 100, b"b" * 100, b"c" * 50])
+
+    monkeypatch.setattr(updater.urllib.request, "urlopen", fake)
+    target = tmp_path / "out.zip"
+    assert updater.download_asset("https://example.com/x.zip", str(target)) is True
+    assert target.stat().st_size == 250
+    assert not (tmp_path / "out.zip.part").exists()
+
+
+def test_an_oversized_download_stops_before_it_finishes(monkeypatch, tmp_path):
+    """The guard has to fire mid-stream: a body read in one go has already paid for the whole
+    download by the time the size is known. Measured by how many chunks were pulled.
+    """
+    reads = []
+
+    class Counting(_Resp):
+        def read(self, n):
+            reads.append(n)
+            return _Resp.read(self, n)
+
+    monkeypatch.setattr(updater.urllib.request, "urlopen",
+                        lambda req, timeout=None: Counting([b"a" * 100] * 5))
+    target = tmp_path / "big.zip"
+    assert updater.download_asset("https://example.com/x.zip", str(target), limit=200) is False
+    assert not target.exists()
+    assert not (tmp_path / "big.zip.part").exists(), "a refused download must leave nothing"
+
+    # five 100-byte chunks against a 200-byte limit: it must give up on the third, not the fifth
+    assert len(reads) == 3, f"read {len(reads)} chunks of a body it had already refused"
+
+
+def test_a_stream_that_dies_midway_leaves_no_partial_file(monkeypatch, tmp_path):
+    class Boom:
+        def __init__(self):
+            self.n = 0
+
+        def read(self, _n):
+            self.n += 1
+            if self.n > 1:
+                raise OSError("connection reset")
+            return b"x" * 10
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+    monkeypatch.setattr(updater.urllib.request, "urlopen", lambda req, timeout=None: Boom())
+    target = tmp_path / "dead.zip"
+    assert updater.download_asset("https://example.com/x.zip", str(target)) is False
+    assert not target.exists() and not (tmp_path / "dead.zip.part").exists()
+
+
+def test_stale_update_files_are_cleared_and_user_data_is_not(tmp_path):
+    """Only what an interrupted update wrote. config/db/log/locations are the user's."""
+    for name in ("config.json", "windscribe_results.db", "tunnelscout.log", "locations.json"):
+        (tmp_path / name).write_text("user", encoding="utf-8")
+    (tmp_path / "TunnelScout.exe.new").write_text("staged", encoding="utf-8")
+    (tmp_path / "tunnelscout_update_12345.cmd").write_text("script", encoding="utf-8")
+    mine = "tunnelscout_update_{}.cmd".format(os.getpid())
+    (tmp_path / mine).write_text("in use", encoding="utf-8")
+
+    removed = updater.cleanup_stale_files(app_dir=str(tmp_path), temp_dir=str(tmp_path))
+
+    names = [os.path.basename(p) for p in removed]
+    assert "TunnelScout.exe.new" in names, names
+    assert "tunnelscout_update_12345.cmd" in names, names
+    for name in ("config.json", "windscribe_results.db", "tunnelscout.log", "locations.json"):
+        assert (tmp_path / name).exists(), f"cleanup removed the user's {name}"
+    assert (tmp_path / mine).exists(), "a script this process may still be using"
+
+
+def test_cleanup_never_raises_on_a_hopeless_directory():
+    assert updater.cleanup_stale_files(app_dir="/nope/never", temp_dir="/nope/never") == []
+
+
+def test_the_ui_chrome_is_reachable_on_main():
+    """Every test that builds a widget patches these on main; they have to be there."""
+    moved = ("frame", "card", "label", "caps", "divider", "chip", "entry", "make_dot",
+             "ghost_button", "icon_button", "primary_button", "bind_click", "ask_yes_no",
+             "place_dialog", "tree_heading", "measure", "display_text", "start", "end",
+             "a_start", "a_end", "pads", "gcol", "justify")
+    for name in moved:
+        assert hasattr(main._widgets, name), f"{name} is not actually in widgets.py"
+        assert hasattr(main, name), f"{name} is not re-exported on main"
+
+    # The font helpers stay in main: they own SANS/MONO, and test_fonts.py writes main.SANS and
+    # asserts on it, so main has to be the module that holds the resolved name.
+    for name in ("sans", "mono", "icon", "icon_font", "init_fonts", "SANS", "MONO"):
+        assert hasattr(main, name), name
+
+
+def test_the_label_default_colour_follows_the_palette():
+    """`color=TEXT` in a def bound once at import, so high contrast could never reach it."""
+    import inspect
+    for fn in (main.label, main.caps):
+        assert "color is None" in inspect.getsource(fn), f"{fn.__name__} still captures its colour"
+
+
+def test_the_palette_reaches_the_widgets_module():
+    try:
+        main.apply_theme(True)
+        assert main._widgets.host.BG == main.BG == "#000000"
+        main.apply_theme(False)
+        assert main._widgets.host.BG == main.BG == "#0B0D10"
+    finally:
+        main.apply_theme(False)
+
+def test_measurements_follow_the_scale_the_window_actually_has():
+    """App.__init__ writes main.SCALE; widgets.measure read its own 1.0 and ignored DPI entirely."""
+    made = []
+
+    class FakeFont:
+        def __init__(self, family=None, size=None, weight=None):
+            made.append(size)
+
+        def measure(self, _text):
+            return 10
+
+    real = main._widgets.host.tkfont
+    saved_scale = main.SCALE
+    saved_cache = dict(main._widgets._FONT_CACHE)
+    try:
+        main._widgets.host.tkfont = type("T", (), {"Font": FakeFont})
+        main.SCALE = 1.0
+        main._widgets._FONT_CACHE.clear()
+        main.measure(("Segoe UI", 12), "hello")
+        assert made == [-12], f"unscaled: expected -12, got {made}"
+
+        main.SCALE = 1.5
+        made.clear()
+        main.measure(("Segoe UI", 12), "hello")
+        assert made == [-18], f"at 1.5 the font must be 18 px, got {made}"
+
+        # the cache key includes the scale: asking again at 1.5 must be a cache HIT of the 1.5
+        # font, not the 1.0 one it would otherwise still be holding
+        made.clear()
+        main.measure(("Segoe UI", 12), "hello")
+        assert made == [], "same scale, same font: this must be cached"
+
+        main.SCALE = 2.0
+        made.clear()
+        main.measure(("Segoe UI", 12), "hello")
+        assert made == [-24], f"a new scale is a new Font, got {made}"
+    finally:
+        main._widgets.host.tkfont = real
+        main.SCALE = saved_scale
+        main._widgets._FONT_CACHE.clear()
+        main._widgets._FONT_CACHE.update(saved_cache)
+
+
+def test_wrapped_text_uses_the_scale_too():
+    """display_text multiplies wraplength by the scale; that multiplication was using 1.0."""
+    seen = []
+    saved = main.SCALE
+    saved_rtl = main.i18n.RTL
+    try:
+        main.i18n.RTL = True      # display_text is a mirroring no-op in Latin layouts
+        main.SCALE = 2.0
+        monkey = main._widgets.host.i18n.wrap
+        main._widgets.host.i18n.wrap = lambda text, w, width: seen.append(width) or text
+        try:
+            main.display_text("x" * 40, wraplength=100)
+        finally:
+            main._widgets.host.i18n.wrap = monkey
+        assert seen == [200.0], f"100 px at scale 2 is 200, got {seen}"
+    finally:
+        main.SCALE = saved
+        main.i18n.RTL = saved_rtl

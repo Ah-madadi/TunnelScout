@@ -26,7 +26,7 @@ import tkinter as tk
 # network.py does the fetching now, but the tests redirect it through main.urllib.request,
 # so the name has to stay importable from here.
 import urllib.request  # noqa: F401
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, ttk
 from tkinter import font as tkfont
 
 import customtkinter as ctk
@@ -37,7 +37,7 @@ import network as _net
 import worker as _worker
 import theme as _theme
 from theme import (ACCENT, ACCENT_HOVER, ACCENT_LINE, ACCENT_SOFT, BAD, BAD_HOVER, BAD_LINE,
-                    BAD_SOFT, BAD_TEXT, BG, BORDER, BORDER_2, CARD, CHIP, CHIP_TEXT, DEEP, DIM,
+                    BAD_SOFT, BAD_TEXT, BG, BORDER, BORDER_2, CARD, DEEP, DIM,
                     GOOD, GOOD_HOVER, GOOD_LINE, GOOD_SOFT, GOOD_TEXT, HOVER, ICON_BOX,
                     ICON_LINE, INPUT, MUTED, ON_ACCENT, REC_BG, REC_LINE, ROW, ROW_ALT,
                     SCOPE_BOX, SCOPE_LINE, SEG_HOVER, SEG_SELECTED, SELECTED, SIDEBAR, TEXT,
@@ -52,7 +52,7 @@ _DARK_THEME = _theme._DARK_THEME
 _HIGH_CONTRAST_THEME = _theme._HIGH_CONTRAST_THEME
 
 APP_NAME = "TunnelScout"
-APP_VERSION = "1.5.0"
+APP_VERSION = "1.5.1"
 
 # ---------------------------------------------------------------------------
 # Theme
@@ -135,6 +135,12 @@ LOG_MAX_BYTES = 2 * 1024 * 1024   # one rotated copy is kept; a run's log is a f
 
 _worker.host = sys.modules[__name__]
 _widgets.host = sys.modules[__name__]
+
+# Every text a CustomTkinter widget displays goes through display_text(); installing it here
+# rather than inside widgets.py keeps that module importable before `host` exists.
+_widgets._hook_text(ctk.CTkLabel)
+_widgets._hook_text(ctk.CTkButton)
+_widgets._hook_text(ctk.CTkEntry, keys=("placeholder_text",))
 
 # The widgets theme themselves through `host`, so the classes are re-exported rather than
 # aliased: `main.LocationPicker` has to be the exact object the tests read the source of.
@@ -527,186 +533,41 @@ class WindscribeWorker(_worker.WindscribeWorker):
 # ---------------------------------------------------------------------------
 # UI helpers
 # ---------------------------------------------------------------------------
-SCALE = 1.0  # CustomTkinter's window scaling, set once the window exists
-_FONT_CACHE = {}
 
 
-def measure(font, text):
-    """Pixel width of text in a CustomTkinter font tuple (CustomTkinter sizes fonts in scaled pixels)."""
-    font = tuple(font or (SANS, 13))
-    f = _FONT_CACHE.get(font)
-    if f is None:
-        f = tkfont.Font(family=font[0], size=-round(font[1] * SCALE),
-                        weight="bold" if "bold" in font[2:] else "normal")
-        _FONT_CACHE[font] = f
-    return f.measure(text)
-
-
-def display_text(text, wraplength=0, font=None, px_width=None):
-    """Text as it should be handed to Tk: Farsi is wrapped in reading order, then put in display order."""
-    if not i18n.RTL or not isinstance(text, str) or not text:
-        return text
-    width = px_width or (wraplength * SCALE if wraplength else 0)
-    if width:
-        text = i18n.wrap(text, lambda s: measure(font, s), width)
-    return vis(text)
-
-
-def _hook_text(cls, keys=("text",)):
-    """Runs every text a widget class displays through display_text(), so call sites pass plain strings."""
-    original_init, original_configure = cls.__init__, cls.configure
-
-    def __init__(self, *args, **kw):
-        wrap_len = kw.get("wraplength", 0)
-        if i18n.RTL:
-            for key in keys:
-                if key in kw:
-                    kw[key] = display_text(kw[key], wrap_len, kw.get("font"))
-            if wrap_len:
-                kw["wraplength"] = 0  # already wrapped; Tk would re-wrap the display-order text from the wrong end
-        original_init(self, *args, **kw)
-        self._i18n_wrap, self._i18n_font = wrap_len, kw.get("font")
-
-    def configure(self, require_redraw=False, **kw):
-        if i18n.RTL:
-            if "font" in kw:
-                self._i18n_font = kw["font"]
-            for key in keys:
-                if key in kw:
-                    kw[key] = display_text(kw[key], getattr(self, "_i18n_wrap", 0), getattr(self, "_i18n_font", None))
-        return original_configure(self, require_redraw=require_redraw, **kw)
-
-    cls.__init__, cls.configure = __init__, configure
-
-
-_hook_text(ctk.CTkLabel)
-_hook_text(ctk.CTkButton)
-_hook_text(ctk.CTkEntry, keys=("placeholder_text",))
-
-
-# Layout direction. Farsi mirrors the whole window, so every "left"/"right" goes through these.
-def start():
-    return "right" if i18n.RTL else "left"
-
-
-def end():
-    return "left" if i18n.RTL else "right"
-
-
-def a_start():
-    return "e" if i18n.RTL else "w"
-
-
-def a_end():
-    return "w" if i18n.RTL else "e"
-
-
-def pads(first, second):
-    """(start, end) padding, mirrored for RTL."""
-    return (second, first) if i18n.RTL else (first, second)
-
-
-def gcol(i, n):
-    return n - 1 - i if i18n.RTL else i
-
-
-def justify():
-    return "right" if i18n.RTL else "left"
-
-
-def frame(parent, **kw):
-    kw.setdefault("fg_color", "transparent")
-    return ctk.CTkFrame(parent, corner_radius=kw.pop("corner_radius", 0), **kw)
-
-
-def card(parent, **kw):
-    return ctk.CTkFrame(parent, fg_color=kw.pop("fg_color", CARD), corner_radius=kw.pop("corner_radius", 14),
-                        border_width=1, border_color=kw.pop("border_color", BORDER), **kw)
-
-
-def caps(parent, text, color=MUTED):
-    return ctk.CTkLabel(parent, text=text.upper(), font=sans(10, True), text_color=color, anchor=a_start())
-
-
-def label(parent, text="", size=12, color=TEXT, bold=False, font=None, **kw):
-    kw.setdefault("justify", justify())
-    return ctk.CTkLabel(parent, text=text, font=font or sans(size, bold), text_color=kw.pop("text_color", color),
-                        anchor=kw.pop("anchor", a_start()), **kw)
-
-
-def divider(parent):
-    return ctk.CTkFrame(parent, fg_color=BORDER, height=1, corner_radius=0)
-
-
-def ghost_button(parent, text, command, width=70, height=32, font=None, **kw):
-    return ctk.CTkButton(parent, text=text, command=command, width=width, height=height,
-                         corner_radius=kw.pop("corner_radius", 8), fg_color=kw.pop("fg_color", CARD),
-                         border_width=1, border_color=kw.pop("border_color", BORDER_2), hover_color=HOVER,
-                         text_color=kw.pop("text_color", TEXT), text_color_disabled=DIM,
-                         font=font or sans(12), **kw)
-
-
-def icon_button(parent, name, command, size=32, icon_size=13, **kw):
-    return ghost_button(parent, icon(name), command, width=size, height=size, font=icon_font(icon_size), **kw)
-
-
-def primary_button(parent, text, command, width=140, height=40, **kw):
-    return ctk.CTkButton(parent, text=text, command=command, width=width, height=height, corner_radius=9,
-                         fg_color=ACCENT, hover_color=ACCENT_HOVER, text_color=ON_ACCENT,
-                         text_color_disabled="#3B5870", font=sans(13, True), **kw)
-
-
-def chip(parent, text=""):
-    return ctk.CTkLabel(parent, text=f" {text} ", font=mono(11), fg_color=CHIP, text_color=CHIP_TEXT,
-                        corner_radius=6, height=22)
-
-
-def entry(parent, height=34, size=12, rtl_text=True, **kw):
-    """Entry box; text the user types in their language is right-aligned in Farsi, paths and numbers are not."""
-    return ctk.CTkEntry(parent, height=height, fg_color=kw.pop("fg_color", INPUT), border_color=BORDER_2,
-                        font=sans(size), justify="right" if i18n.RTL and rtl_text else "left", **kw)
-
-
-def make_dot(color, size=14, radius=4.0):
-    img = tk.PhotoImage(width=size, height=size)
-    c = (size - 1) / 2
-    for y in range(size):
-        for x in range(size):
-            if (x - c) ** 2 + (y - c) ** 2 <= radius ** 2:
-                img.put(color, (x, y))
-    return img
-
-
-def bind_click(widgets, command):
-    for w in widgets:
-        w.bind("<Button-1>", lambda _e: command(), add="+")
-
-
-def ask_yes_no(parent, title, message):
-    message = display_text(message, px_width=380, font=(SANS, 12)) if i18n.RTL else message
-    return messagebox.askyesno(vis(title), message, parent=parent)
-
-
-def place_dialog(dialog, app, w, h, top=80):
-    x = app.winfo_rootx() + max(0, (app.winfo_width() - w) // 2)
-    y = app.winfo_rooty() + top
-    dialog.geometry(f"{w}x{h}+{x}+{y}")
-    dialog.configure(fg_color=BG)
-    dialog.transient(app)
-
-    def grab():
-        try:
-            dialog.focus()
-            dialog.grab_set()
-        except tk.TclError:
-            pass
-
-    dialog.after(150, grab)
-
-
-def tree_heading(tree, key, text, anchor):
-    tree.heading(key, text=vis(text), anchor=anchor)
-
+# ---------------------------------------------------------------------------
+# UI helpers - implemented in widgets.py, re-exported under these names
+# ---------------------------------------------------------------------------
+# Re-exported rather than imported at each call site, for two reasons: the whole test suite
+# patches main.frame / main.label / main.bind_click to substitute Tk widgets, and the RTL text
+# hooks are installed against the Tk classes from here.
+_hook_text = _widgets._hook_text
+SCALE = _widgets.SCALE
+_FONT_CACHE = _widgets._FONT_CACHE
+measure = _widgets.measure
+display_text = _widgets.display_text
+start = _widgets.start
+end = _widgets.end
+a_start = _widgets.a_start
+a_end = _widgets.a_end
+pads = _widgets.pads
+gcol = _widgets.gcol
+justify = _widgets.justify
+frame = _widgets.frame
+card = _widgets.card
+caps = _widgets.caps
+label = _widgets.label
+divider = _widgets.divider
+ghost_button = _widgets.ghost_button
+icon_button = _widgets.icon_button
+primary_button = _widgets.primary_button
+chip = _widgets.chip
+entry = _widgets.entry
+make_dot = _widgets.make_dot
+bind_click = _widgets.bind_click
+ask_yes_no = _widgets.ask_yes_no
+place_dialog = _widgets.place_dialog
+tree_heading = _widgets.tree_heading
 
 # ---------------------------------------------------------------------------
 # App
@@ -3993,6 +3854,12 @@ def restart():
 
 
 def main():
+    # Before the window exists: a previous update that was interrupted leaves a .new binary and a
+    # swap script behind, and this is the only moment nothing is using them.
+    try:
+        _updater.cleanup_stale_files()
+    except Exception:
+        pass            # tidying must never be the reason the app fails to start
     app = App()
     app.schedule_update_check()
     app.mainloop()

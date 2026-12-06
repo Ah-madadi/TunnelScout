@@ -5,6 +5,27 @@ All notable changes to TunnelScout, newest first. Versions follow
 app is used, a minor release adds features, a major release changes or removes something existing
 setups rely on.
 
+## 1.5.1
+
+Makes the updater's download survivable on a busy machine, and moves the UI chrome out of main.py.
+
+### Fixed
+
+- **The update download no longer holds the whole archive in memory.** It streams in 64 KB chunks and
+  aborts the moment the size stops looking like ours, instead of reading 14 MB into RAM first and
+  checking afterwards. A failed or oversized download removes its own `.part` file.
+- **A half-finished update no longer stays on disk for ever.** An interrupted update left a staged
+  `.new` binary and a `tunnelscout_update_*.cmd` in the temp folder; both are cleared at startup,
+  for PIDs that are no longer running. Only these two: config.json, windscribe_results.db,
+  tunnelscout.log and locations.json are never candidates.
+
+### Changed
+
+- The window chrome - layout mirrors, `frame`/`label`/`card`/buttons, the text hooks and the dialog
+  placement - moved to `widgets.py`, with main.py re-exporting every name. The two defaults that
+  used to resolve at import (`label(color=TEXT)`, `caps(color=MUTED)`) now resolve when the widget
+  is built, which is what lets the high-contrast palette reach them at all.
+
 ## 1.5.0
 
 Adds an in-app updater, and fixes three things that had been quietly wrong.

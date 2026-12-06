@@ -13,6 +13,196 @@ import customtkinter as ctk
 
 host = None     # set by main.py to the main module itself
 
+# Chrome helpers. Every palette entry and font helper is read through `host` at CALL time, not
+# captured in a default argument: `color=TEXT` in a def binds once, so the high-contrast theme
+# could never reach it. main.py owns those names and re-exports these functions.
+
+SCALE = 1.0  # CustomTkinter's window scaling, set once the window exists
+_FONT_CACHE = {}
+
+
+def measure(font, text):
+    """Pixel width of text in a CustomTkinter font tuple (CustomTkinter sizes fonts in scaled pixels)."""
+    font = tuple(font or (host.SANS, 13))
+    # host.SCALE, not this module's copy: App.__init__ writes main.SCALE once the window exists,
+    # and the local default of 1.0 meant every measurement ignored display scaling entirely.
+    scale = host.SCALE
+    key = font + (scale,)      # part of the key: the same font at another scale is a new Font
+    f = _FONT_CACHE.get(key)
+    if f is None:
+        f = host.tkfont.Font(family=font[0], size=-round(font[1] * scale),
+                        weight="bold" if "bold" in font[2:] else "normal")
+        _FONT_CACHE[key] = f
+    return f.measure(text)
+
+
+def display_text(text, wraplength=0, font=None, px_width=None):
+    """Text as it should be handed to Tk: Farsi is wrapped in reading order, then put in display order."""
+    if not host.i18n.RTL or not isinstance(text, str) or not text:
+        return text
+    width = px_width or (wraplength * host.SCALE if wraplength else 0)
+    if width:
+        text = host.i18n.wrap(text, lambda s: measure(font, s), width)
+    return host.vis(text)
+
+
+def _hook_text(cls, keys=("text",)):
+    """Runs every text a widget class displays through display_text(), so call sites pass plain strings."""
+    original_init, original_configure = cls.__init__, cls.configure
+
+    def __init__(self, *args, **kw):
+        wrap_len = kw.get("wraplength", 0)
+        if host.i18n.RTL:
+            for key in keys:
+                if key in kw:
+                    kw[key] = display_text(kw[key], wrap_len, kw.get("font"))
+            if wrap_len:
+                kw["wraplength"] = 0  # already wrapped; Tk would re-wrap the display-order text from the wrong end
+        original_init(self, *args, **kw)
+        self._i18n_wrap, self._i18n_font = wrap_len, kw.get("font")
+
+    def configure(self, require_redraw=False, **kw):
+        if host.i18n.RTL:
+            if "font" in kw:
+                self._i18n_font = kw["font"]
+            for key in keys:
+                if key in kw:
+                    kw[key] = display_text(kw[key], getattr(self, "_i18n_wrap", 0), getattr(self, "_i18n_font", None))
+        return original_configure(self, require_redraw=require_redraw, **kw)
+
+    cls.__init__, cls.configure = __init__, configure
+
+
+
+# The hooks are installed by main.py, not here: this module is imported before `host` is set,
+# and the classes it would wrap live on host.ctk.
+
+
+# Layout direction. Farsi mirrors the whole window, so every "left"/"right" goes through these.
+def start():
+    return "right" if host.i18n.RTL else "left"
+
+
+def end():
+    return "left" if host.i18n.RTL else "right"
+
+
+def a_start():
+    return "e" if host.i18n.RTL else "w"
+
+
+def a_end():
+    return "w" if host.i18n.RTL else "e"
+
+
+def pads(first, second):
+    """(start, end) padding, mirrored for RTL."""
+    return (second, first) if host.i18n.RTL else (first, second)
+
+
+def gcol(i, n):
+    return n - 1 - i if host.i18n.RTL else i
+
+
+def justify():
+    return "right" if host.i18n.RTL else "left"
+
+
+def frame(parent, **kw):
+    kw.setdefault("fg_color", "transparent")
+    return host.ctk.CTkFrame(parent, corner_radius=kw.pop("corner_radius", 0), **kw)
+
+
+def card(parent, **kw):
+    return host.ctk.CTkFrame(parent, fg_color=kw.pop("fg_color", host.CARD), corner_radius=kw.pop("corner_radius", 14),
+                        border_width=1, border_color=kw.pop("border_color", host.BORDER), **kw)
+
+
+def caps(parent, text, color=None):
+    return host.ctk.CTkLabel(parent, text=text.upper(), font=host.sans(10, True),
+                        text_color=host.MUTED if color is None else color, anchor=a_start())
+
+
+def label(parent, text="", size=12, color=None, bold=False, font=None, **kw):
+    kw.setdefault("justify", justify())
+    return host.ctk.CTkLabel(parent, text=text, font=font or host.sans(size, bold),
+                        text_color=kw.pop("text_color", host.TEXT if color is None else color),
+                        anchor=kw.pop("anchor", a_start()), **kw)
+
+
+def divider(parent):
+    return host.ctk.CTkFrame(parent, fg_color=host.BORDER, height=1, corner_radius=0)
+
+
+def ghost_button(parent, text, command, width=70, height=32, font=None, **kw):
+    return host.ctk.CTkButton(parent, text=text, command=command, width=width, height=height,
+                         corner_radius=kw.pop("corner_radius", 8), fg_color=kw.pop("fg_color", host.CARD),
+                         border_width=1, border_color=kw.pop("border_color", host.BORDER_2), hover_color=host.HOVER,
+                         text_color=kw.pop("text_color", host.TEXT), text_color_disabled=host.DIM,
+                         font=font or host.sans(12), **kw)
+
+
+def icon_button(parent, name, command, size=32, icon_size=13, **kw):
+    return ghost_button(parent, host.icon(name), command, width=size, height=size, font=host.icon_font(icon_size), **kw)
+
+
+def primary_button(parent, text, command, width=140, height=40, **kw):
+    return host.ctk.CTkButton(parent, text=text, command=command, width=width, height=height, corner_radius=9,
+                         fg_color=host.ACCENT, hover_color=host.ACCENT_HOVER, text_color=host.ON_ACCENT,
+                         text_color_disabled="#3B5870", font=host.sans(13, True), **kw)
+
+
+def chip(parent, text=""):
+    return host.ctk.CTkLabel(parent, text=f" {text} ", font=host.mono(11), fg_color=host.CHIP, text_color=host.CHIP_TEXT,
+                        corner_radius=6, height=22)
+
+
+def entry(parent, height=34, size=12, rtl_text=True, **kw):
+    """Entry box; text the user types in their language is right-aligned in Farsi, paths and numbers are not."""
+    return host.ctk.CTkEntry(parent, height=height, fg_color=kw.pop("fg_color", host.INPUT), border_color=host.BORDER_2,
+                        font=host.sans(size), justify="right" if host.i18n.RTL and rtl_text else "left", **kw)
+
+
+def make_dot(color, size=14, radius=4.0):
+    img = host.tk.PhotoImage(width=size, height=size)
+    c = (size - 1) / 2
+    for y in range(size):
+        for x in range(size):
+            if (x - c) ** 2 + (y - c) ** 2 <= radius ** 2:
+                img.put(color, (x, y))
+    return img
+
+
+def bind_click(widgets, command):
+    for w in widgets:
+        w.bind("<Button-1>", lambda _e: command(), add="+")
+
+
+def ask_yes_no(parent, title, message):
+    message = display_text(message, px_width=380, font=(host.SANS, 12)) if host.i18n.RTL else message
+    return host.messagebox.askyesno(host.vis(title), message, parent=parent)
+
+
+def place_dialog(dialog, app, w, h, top=80):
+    x = app.winfo_rootx() + max(0, (app.winfo_width() - w) // 2)
+    y = app.winfo_rooty() + top
+    dialog.geometry(f"{w}x{h}+{x}+{y}")
+    dialog.configure(fg_color=host.BG)
+    dialog.transient(app)
+
+    def grab():
+        try:
+            dialog.focus()
+            dialog.grab_set()
+        except host.tk.TclError:
+            pass
+
+    dialog.after(150, grab)
+
+
+def tree_heading(tree, key, text, anchor):
+    tree.heading(key, text=host.vis(text), anchor=anchor)
+
 
 class Bar(ctk.CTkProgressBar):
     """Progress bar that fills from the right in Farsi (by swapping the fill and track colours)."""
