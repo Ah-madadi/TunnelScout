@@ -42,7 +42,7 @@ def test_apply_window_icon_sets_icon_and_ignores_errors(monkeypatch):
             calls.append(("png", default, photo))
 
     monkeypatch.setattr(main, "IS_WINDOWS", True)
-    monkeypatch.setattr(main.tk, "PhotoImage", lambda master=None, file=None: ("photo", master, file))
+    monkeypatch.setattr(main.tk, "PhotoImage", lambda master=None, file=None: ("photo", master, file), raising=False)
     app = FakeApp()
     main.App.apply_window_icon(app)
     assert app._icon_applied is True
@@ -62,13 +62,47 @@ def test_apply_window_icon_sets_icon_and_ignores_errors(monkeypatch):
     assert broken._icon_applied is False
 
 
-def test_draw_logo_builds_portal_and_scout_mark():
+def test_draw_logo_builds_portal_and_scout_mark(monkeypatch):
+    shapes = []
+
+    class FakeBox:
+        def __init__(self, *args, **kwargs):
+            self.propagated = None
+
+        def grid_propagate(self, flag):
+            self.propagated = flag
+
+    class FakeCanvas:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def place(self, **kwargs):
+            pass
+
+        def create_arc(self, *args, **kwargs):
+            shapes.append("arc")
+
+        def create_line(self, *args, **kwargs):
+            shapes.append("line")
+
+        def create_oval(self, *args, **kwargs):
+            shapes.append("oval")
+
+        def create_polygon(self, *args, **kwargs):
+            shapes.append("polygon")
+
     class FakeApp:
         scale = 1.0
 
-    fake = FakeApp()
-    box = main.App.draw_logo(fake, None)
-    assert box is not None
+    monkeypatch.setattr(main.ctk, "CTkFrame", FakeBox, raising=False)
+    monkeypatch.setattr(main.tk, "Canvas", FakeCanvas, raising=False)
+    box = main.App.draw_logo(FakeApp(), None)
+    assert isinstance(box, FakeBox)
+    assert box.propagated is False
+    assert shapes.count("arc") == 2
+    assert shapes.count("line") == 4
+    assert shapes.count("oval") == 1
+    assert shapes.count("polygon") == 1
 
 
 def test_smoke_test_flag_isolates_paths_and_restores_globals(monkeypatch):
