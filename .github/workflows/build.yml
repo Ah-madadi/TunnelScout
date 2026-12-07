@@ -47,16 +47,41 @@ jobs:
         run: python -c "import main; main.LocationManager.download()"
 
       - name: Build application
-        run: >
-          pyinstaller --noconfirm --clean --onefile
-          --noconsole
-          --name TunnelScout
-          --collect-data customtkinter
-          --add-data "assets/fonts:assets/fonts"
-          main.py
+        shell: bash
+        run: |
+          ICON_FLAG=""
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            ICON_FLAG="--icon assets/icons/tunnelscout.ico"
+          elif [ "$RUNNER_OS" = "macOS" ]; then
+            ICON_FLAG="--icon assets/icons/tunnelscout.icns"
+          fi
+          pyinstaller --noconfirm --clean --onefile \
+            --noconsole \
+            --name TunnelScout \
+            --collect-data customtkinter \
+            --add-data "assets/fonts:assets/fonts" \
+            --add-data "assets/icons:assets/icons" \
+            $ICON_FLAG \
+            main.py
 
       - name: Copy runtime data
         run: python -c "import shutil; shutil.copy2('locations.json', 'dist/locations.json')"
+
+      - name: Smoke test built binary
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            ./dist/TunnelScout.exe --smoke-test </dev/null
+          elif [ "$RUNNER_OS" = "Linux" ]; then
+            chmod +x ./dist/TunnelScout
+            if ! command -v xvfb-run >/dev/null 2>&1; then
+              sudo apt-get update && sudo apt-get install -y xvfb
+            fi
+            xvfb-run -a ./dist/TunnelScout --smoke-test </dev/null
+          else
+            chmod +x ./dist/TunnelScout
+            ./dist/TunnelScout --smoke-test </dev/null
+          fi
 
       - name: Package application
         shell: bash

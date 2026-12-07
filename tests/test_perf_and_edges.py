@@ -145,6 +145,9 @@ def test_rendering_does_not_recompute_star_keys_per_row(real_app, monkeypatch):
 
     monkeypatch.setattr(m, "route_key", counting)
     real_app.set_view("Results")
+    # One render, not two: set_view now draws the tab on the way in when it is stale, so an
+    # explicit render_results() here would measure the pass twice and double the count.
+    calls.clear()
     real_app.render_results()
     real_app.update()
 

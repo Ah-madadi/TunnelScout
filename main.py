@@ -57,7 +57,7 @@ _DARK_THEME = _theme._DARK_THEME
 _HIGH_CONTRAST_THEME = _theme._HIGH_CONTRAST_THEME
 
 APP_NAME = "TunnelScout"
-APP_VERSION = "1.5.6"
+APP_VERSION = "1.6.0"
 
 # ---------------------------------------------------------------------------
 # Theme
@@ -176,13 +176,39 @@ LOCATIONS_MAX_BYTES = 10 * 1024 * 1024  # a real list is around 1 MB; anything f
 # ones (WireGuard, IKEv2, UDP) are addressed by the client itself. Kept for reference by the tests.
 TCP_PROTOCOLS = ("tcp", "stealth", "wstunnel")
 
-def _font_dir():
-    """Where the bundled fonts live, in source and in a frozen build."""
+def _set_data_dir(folder):
+    """Redirect mutable app paths into *folder* so smoke tests never touch user files."""
+    global APP_PATH, DB_FILE, CONFIG_FILE, LOCATIONS_FILE, REPORTS_DIR, LOG_FILE
+    APP_PATH = folder
+    DB_FILE = os.path.join(folder, "windscribe_results.db")
+    CONFIG_FILE = os.path.join(folder, "config.json")
+    LOCATIONS_FILE = os.path.join(folder, "locations.json")
+    REPORTS_DIR = os.path.join(folder, "reports")
+    LOG_FILE = os.path.join(folder, "tunnelscout.log")
+
+
+def _asset_dir(subfolder):
+    """Where bundled assets live, in source and in a frozen build."""
     if getattr(sys, "frozen", False):
         base = getattr(sys, "_MEIPASS", os.path.dirname(sys.executable))
     else:
         base = os.path.dirname(os.path.abspath(__file__))
-    return os.path.join(base, "assets", "fonts")
+    return os.path.join(base, "assets", subfolder)
+
+
+def _font_dir():
+    """Where the bundled fonts live, in source and in a frozen build."""
+    return _asset_dir("fonts")
+
+
+def _icon_dir():
+    """Where the bundled application icons live, in source and in a frozen build."""
+    return _asset_dir("icons")
+
+
+def _icon_path(name):
+    """Return the full path to a bundled icon file by filename."""
+    return os.path.join(_icon_dir(), name)
 
 
 def _register_bundled_fonts():
@@ -639,6 +665,7 @@ class App(ctk.CTk):
         SCALE = self.scale
         self.relaunch = False
         self.title(APP_NAME)
+        self.apply_window_icon()
         self.geometry("1280x860")
         self.minsize(1100, 720)
         self.configure(fg_color=BG)
@@ -656,6 +683,10 @@ class App(ctk.CTk):
         self.sort_desc = False
         self.result_filter = "All"
         self.view = "Results"
+        # Tables that were changed while hidden. Rebuilding a Treeview nobody is looking at costs
+        # the same as rebuilding one they are, and during a 7,000-route sweep that is most of the
+        # work: only the visible table is redrawn, the rest are marked and drawn on the way in.
+        self._dirty_views = set()
         self.step = None
         self.run = None
         self.connected_to = None
@@ -831,21 +862,59 @@ class App(ctk.CTk):
         style.map("AS.Treeview.Heading", background=[("active", HOVER)], foreground=[("active", TEXT)])
         style.configure("Treeitem.indicator", foreground=MUTED)
 
+    def apply_window_icon(self):
+        """Apply the bundled TunnelScout icon to the window titlebar and taskbar."""
+        self._icon_applied = False
+        if IS_WINDOWS:
+            try:
+                ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("AhMadadi.TunnelScout")
+            except Exception:
+                pass
+            ico = _icon_path("tunnelscout.ico")
+            if os.path.isfile(ico):
+                try:
+                    self.iconbitmap(ico)
+                    self._icon_applied = True
+                except Exception:
+                    pass
+        png = _icon_path("tunnelscout.png")
+        if os.path.isfile(png):
+            try:
+                photo = tk.PhotoImage(master=self, file=png)
+                self._icon_photo = photo
+                self.wm_iconphoto(True, photo)
+                self._icon_applied = True
+            except Exception:
+                pass
+
     def draw_logo(self, parent):
         box = ctk.CTkFrame(parent, width=34, height=34, corner_radius=9, fg_color=ICON_BOX, border_width=1,
                            border_color=ICON_LINE)
         box.grid_propagate(False)
         s = self.scale
-        size = int(20 * s)
+        size = int(22 * s)
         c = tk.Canvas(box, width=size, height=size, bg=ICON_BOX, highlightthickness=0, bd=0)
         c.place(relx=0.5, rely=0.5, anchor="center")
-        cx, cy = size / 2, size * 0.85
-        for r in (4.5, 9, 13.5):
-            r *= s
-            c.create_arc(cx - r, cy - r, cx + r, cy + r, start=45, extent=90, style="arc", outline=ACCENT,
-                         width=max(2, int(2 * s)))
-        d = 1.4 * s
-        c.create_oval(cx - d, cy - d, cx + d, cy + d, fill=ACCENT, outline=ACCENT)
+        cx, cy = size * 0.50, size * 0.45
+        arch_stroke = max(1, round(1.5 * s))
+        for r, leg_bottom, color in (
+            (size * 0.40, size * 0.84, TEXT_2),
+            (size * 0.24, size * 0.76, ICON_LINE),
+        ):
+            c.create_arc(cx - r, cy - r, cx + r, cy + r, start=0, extent=180,
+                         style="arc", outline=color, width=arch_stroke)
+            c.create_line(cx - r, cy, cx - r, leg_bottom, fill=color, width=arch_stroke, capstyle="round")
+            c.create_line(cx + r, cy, cx + r, leg_bottom, fill=color, width=arch_stroke, capstyle="round")
+        d = 1.7 * s
+        dot_y = size * 0.43
+        c.create_oval(cx - d, dot_y - d, cx + d, dot_y + d, fill=GOOD, outline=GOOD)
+        c.create_polygon(
+            size * 0.24, size * 0.87,
+            size * 0.50, size * 0.57,
+            size * 0.76, size * 0.87,
+            size * 0.50, size * 0.74,
+            fill=ACCENT, outline=ACCENT,
+        )
         return box
 
     def edge_line(self, panel):
@@ -1568,7 +1637,15 @@ class App(ctk.CTk):
             self.log_tools.pack(side=start(), fill="x", expand=True, padx=pads(10, 0))
         elif name == "Starred":
             self.starred_tools.pack(side=start(), fill="x", expand=True, padx=pads(10, 0))
-            self.render_starred()
+
+        # Draw the table being opened if something changed while it was hidden. Starred also
+        # redraws on every switch: its rows carry live pings, and the tab is small.
+        dirty = self.__dict__.setdefault("_dirty_views", set())
+        # Only when there is something to redraw. Starred is included because its rows carry live
+        # pings, and that tab is small; the other two are pure tables and are skipped when clean.
+        if name in self.VIEW_RENDERERS and (name in dirty or name == "Starred"):
+            getattr(self, self.VIEW_RENDERERS[name])()
+            dirty.discard(name)
 
     def set_result_filter(self, name):
         self.result_filter = name
@@ -2014,7 +2091,7 @@ class App(ctk.CTk):
             if (r["city"] == city and r["node"] == node and r["country"] == country
                     and r["proto"] == proto and r["port"] == port):
                 r["reason"] = reason or ""
-                self.render_results()
+                self._refresh_view("Results")
                 return
 
     def apply_live_starred(self, city, node, country, proto, port, status, ping):
@@ -2047,10 +2124,43 @@ class App(ctk.CTk):
                                  "reason": reasons.get((city, node_s, country, proto, port), "")})
         self.render_data()
 
+    #: view name -> the method that draws it. Only tables are lazy; stats and insights are a
+    #: handful of labels and stay up to date regardless of which tab is open.
+    VIEW_RENDERERS = {
+        "Results": "render_results",
+        "Best routes": "render_best",
+        "Starred": "render_starred",
+    }
+
+    def _refresh_view(self, name):
+        """Draws `name` if it is on screen, otherwise marks it for the next visit.
+
+        `view` is read through __dict__ on purpose: a test stub subclassing App without building a
+        window has no `view`, and plain attribute access would fall through to Tk's __getattr__,
+        which recurses on a widget that was never initialised.
+        """
+        view = self.__dict__.get("view")
+        if name == view:
+            getattr(self, self.VIEW_RENDERERS[name])()
+            self.__dict__.setdefault("_dirty_views", set()).discard(name)
+        else:
+            self.__dict__.setdefault("_dirty_views", set()).add(name)
+
     def render_data(self):
-        self.render_results()
-        self.render_best()
-        self.render_starred()
+        """Refreshes the shared panels and whichever table is actually visible.
+
+        The hidden tables are marked dirty instead of rebuilt. `set_view` draws a dirty table when
+        the user switches to it, so the cost lands on the switch rather than on every finished
+        route - and a route finishing never pays for three Treeviews nobody can see.
+        """
+        view = self.__dict__.get("view")
+        dirty = self.__dict__.setdefault("_dirty_views", set())
+        for name, method in self.VIEW_RENDERERS.items():
+            if name == view:
+                getattr(self, method)()
+                dirty.discard(name)
+            else:
+                dirty.add(name)
         self.render_stats()
         self.render_insights()
         if not self.worker_running():
@@ -2062,6 +2172,7 @@ class App(ctk.CTk):
     def toggle_best_per_country(self):
         self.best_per_country = bool(self.sw_best_country.get())
         self.save_all_config()
+        # The switch lives on this tab, so the table is redrawn now: the user is watching it.
         self.render_best()
 
     def best_result(self):
@@ -2237,29 +2348,94 @@ class App(ctk.CTk):
                            if ok_rows else "–")
 
     def render_insights(self):
-        for w in self.works_rows.winfo_children():
-            w.destroy()
+        """Per-protocol success rates, updating the rows in place.
+
+        This used to destroy and recreate every row on each finished test. During a sweep that is
+        thousands of widget creations, all to change one percentage - so the rows are built once per
+        protocol and only their text, colour and bar width move afterwards.
+        """
         stats = {}
         for r in self.results:
             s = stats.setdefault(r["proto"], [0, 0])
             s[1] += 1
             if r["status"] == "SUCCESS":
                 s[0] += 1
-        if not stats:
-            label(self.works_rows, t("works_empty"), 11, MUTED, wraplength=250).pack(anchor=a_start(), fill="x")
-        for proto, (ok, total) in sorted(stats.items(), key=lambda kv: -kv[1][0] / kv[1][1]):
-            rate = ok / total
-            row = frame(self.works_rows, fg_color=CARD)
-            row.pack(fill="x", pady=(0, 10))
-            top = frame(row, fg_color=CARD)
-            top.pack(fill="x")
-            label(top, PROTO_NAMES.get(proto, proto), 12).pack(side=start())
-            label(top, f"{rate:.0%}", font=mono(11)).pack(side=end())
-            label(top, f"{ok}/{total}", font=mono(11), text_color=MUTED).pack(side=end(), padx=pads(0, 10))
-            bar = Bar(row, BORDER, rate_color(rate), height=6, corner_radius=3)
-            bar.show(rate)
-            bar.pack(fill="x", pady=(4, 0))
 
+        rows = self.__dict__.setdefault("_insight_rows", {})
+        empty = rows.get(None)
+
+        if not stats:
+            for key, widgets in list(rows.items()):
+                if key is not None:
+                    widgets["row"].pack_forget()
+            if empty is None:
+                empty = label(self.works_rows, t("works_empty"), 11, MUTED, wraplength=250)
+                rows[None] = empty
+            empty.pack(anchor=a_start(), fill="x")
+            self._render_tip(stats)
+            return
+
+        if empty is not None:
+            empty.pack_forget()
+
+        ordered = sorted(stats.items(), key=lambda kv: -kv[1][0] / kv[1][1])
+        for proto, (ok, total) in ordered:
+            rate = ok / total
+            entry = rows.get(proto)
+            if entry is None:
+                row = frame(self.works_rows, fg_color=CARD)
+                top = frame(row, fg_color=CARD)
+                top.pack(fill="x")
+                name_lbl = label(top, PROTO_NAMES.get(proto, proto), 12)
+                name_lbl.pack(side=start())
+                rate_lbl = label(top, "", font=mono(11))
+                rate_lbl.pack(side=end())
+                count_lbl = label(top, "", font=mono(11), text_color=MUTED)
+                count_lbl.pack(side=end(), padx=pads(0, 10))
+                bar = Bar(row, BORDER, rate_color(rate), height=6, corner_radius=3)
+                bar.show(rate)
+                bar.pack(fill="x", pady=(4, 0))
+                entry = {"row": row, "rate": rate_lbl, "count": count_lbl, "bar": bar}
+                rows[proto] = entry
+
+            entry["rate"].configure(text=f"{rate:.0%}")
+            entry["count"].configure(text=f"{ok}/{total}")
+            # The colour is the tier, and the bar carries it; only touch it when the tier moves.
+            colour = rate_color(rate)
+            if entry.get("colour") != colour:
+                entry["colour"] = colour
+                try:
+                    entry["bar"].configure(fg_color=colour)
+                except (tk.TclError, AttributeError):
+                    pass
+            try:
+                entry["bar"].show(rate)
+            except (tk.TclError, AttributeError):
+                pass
+
+        # Anything no longer in the data (a cleared run) is parked, not rebuilt later.
+        for proto, entry in list(rows.items()):
+            if proto is not None and proto not in stats:
+                entry["row"].pack_forget()
+                del rows[proto]
+
+        # Keep the visible order matching the ranking without churning unchanged slots.
+        desired = [rows[p]["row"] for p, _ in ordered]
+        try:
+            current = list(self.works_rows.pack_slaves())
+        except Exception:
+            current = None
+        if current != desired:
+            if current is not None:
+                for w in current:
+                    w.pack_forget()
+            for w in desired:
+                w.pack(fill="x", pady=(0, 10))
+
+        self._render_tip(stats)
+
+    def _render_tip(self, stats):
+        """The "these protocols are struggling" hint, shown only when it has something to say."""
         weak = [p for p, (ok, total) in stats.items() if total >= 4 and ok / total < 0.4]
         if weak and len(weak) < len(stats) and not self.worker_running():
             names = t("and").join(PROTO_NAMES.get(p, p) for p in weak)
@@ -2409,6 +2585,8 @@ class App(ctk.CTk):
         if not self.worker_running():
             self.update_scope_preview()
         self.render_hero()
+        # The user acted on the starred list itself, so its table is redrawn now rather
+        # than waiting for a switch - that is the feedback the click is supposed to give.
         self.render_results()
         self.render_starred()
 
@@ -2434,8 +2612,8 @@ class App(ctk.CTk):
         if not self.worker_running():
             self.update_scope_preview()
         self.render_hero()
-        self.render_results()
-        self.render_starred()
+        self._refresh_view("Results")
+        self._refresh_view("Starred")
 
     def build_row_menu(self, connect_label, connect_ok, test_label, star_label):
         """Rebuild the row menu so it contains exactly the entries that apply to this selection.
@@ -2769,6 +2947,8 @@ class App(ctk.CTk):
         if not self.worker_running():
             self.update_scope_preview()
         self.render_hero()
+        # The user acted on the starred list itself, so its table is redrawn now rather
+        # than waiting for a switch - that is the feedback the click is supposed to give.
         self.render_results()
         self.render_starred()
 
@@ -2890,7 +3070,7 @@ class App(ctk.CTk):
         self._starred_dirty = False
         if self.starred:
             self.save_all_config()
-            self.render_starred()
+            self._refresh_view("Starred")
 
     def export_starred(self):
         """Writes the starred routes to a JSON file the user picks."""
@@ -2933,8 +3113,8 @@ class App(ctk.CTk):
             self.starred.extend(added)
             self.save_all_config()
             self.update_scope_preview()
-            self.render_starred()
-            self.render_results()
+            self._refresh_view("Starred")
+            self._refresh_view("Results")
         self.toast(t("starred_imported", n=num(len(added))), "success", ms=3000)
 
     def starred_keys(self):
@@ -3927,7 +4107,54 @@ def restart():
     subprocess.Popen(cmd, cwd=APP_PATH, env=env)
 
 
-def main():
+def _restore_data_paths(paths):
+    """Restore mutable data path globals saved before temporary redirection."""
+    global APP_PATH, DB_FILE, CONFIG_FILE, LOCATIONS_FILE, REPORTS_DIR, LOG_FILE
+    APP_PATH, DB_FILE, CONFIG_FILE, LOCATIONS_FILE, REPORTS_DIR, LOG_FILE = paths
+
+
+def _run_smoke_test():
+    """Boot App cleanly inside an isolated temporary directory and exit 0 on success."""
+    prev_paths = (APP_PATH, DB_FILE, CONFIG_FILE, LOCATIONS_FILE, REPORTS_DIR, LOG_FILE)
+    with tempfile.TemporaryDirectory(prefix="tunnelscout_smoke_") as tmp:
+        _set_data_dir(tmp)
+        app = None
+        try:
+            app = App()
+            app.update_idletasks()
+            app.update()
+            if hasattr(app, "title") and callable(app.title) and app.title() != APP_NAME:
+                raise RuntimeError(f"Unexpected window title: {app.title()!r}")
+            if getattr(sys, "frozen", False) and not getattr(app, "_icon_applied", False):
+                raise RuntimeError("Bundled window icon failed to apply")
+        finally:
+            if app is not None:
+                log_handle = getattr(app, "log_file", None)
+                if log_handle is not None:
+                    try:
+                        log_handle.close()
+                    except Exception:
+                        pass
+                worker = getattr(app, "worker", None)
+                db_mgr = getattr(worker, "db", None) or getattr(app, "db", None)
+                conn = getattr(db_mgr, "conn", None)
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+                try:
+                    app.destroy()
+                except Exception:
+                    pass
+            _restore_data_paths(prev_paths)
+    return 0
+
+
+def main(argv=None):
+    args = sys.argv[1:] if argv is None else list(argv)
+    if "--smoke-test" in args:
+        return _run_smoke_test()
     # Before the window exists: a previous update that was interrupted leaves a .new binary and a
     # swap script behind, and this is the only moment nothing is using them.
     try:
@@ -3940,7 +4167,8 @@ def main():
     if app.relaunch:
         # The new language changes the whole layout direction, so the window is rebuilt from scratch.
         restart()
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

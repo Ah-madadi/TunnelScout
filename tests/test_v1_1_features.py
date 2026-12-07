@@ -950,6 +950,7 @@ def test_manual_connect_and_sweep_update_and_persist_starred():
         manual_connect_finished = main.App.manual_connect_finished
         update_scope_preview = main.App.update_scope_preview
         on_tunnel_connected = main.App.on_tunnel_connected
+        _refresh_view = main.App._refresh_view
 
         def __init__(self):
             self.results = []
@@ -999,7 +1000,11 @@ def test_manual_connect_and_sweep_update_and_persist_starred():
     assert app.starred[0]["ping"] == 89
     assert app.starred[0]["tested_at"] is not None
     assert app.saved == 1
-    assert app.rendered_starred == 1
+    # This stub is on the Results tab, so the Starred table is marked dirty instead of rebuilt;
+    # set_view draws it when the user switches over. set_view itself needs real widgets, so the
+    # mark is what this test can check - tests/test_v1_6_views.py covers the switch.
+    assert app.rendered_starred == 0
+    assert "Starred" in app._dirty_views
 
     # Normal sweep updating a starred route also persists when sync_starred_pings runs.
     app.add_result_row("Frankfurt", "Castle", "Germany", "stealth", 443, "DROPPED", 4.0, None, None)

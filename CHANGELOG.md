@@ -5,6 +5,29 @@ All notable changes to TunnelScout, newest first. Versions follow
 app is used, a minor release adds features, a major release changes or removes something existing
 setups rely on.
 
+## 1.6.0
+
+First step of the TunnelScout rebrand paired with lower CPU/UI overhead during long runs.
+
+### Added
+
+- **Custom Portal & Scout app icon** bundled across PNG, ICO, and ICNS (`assets/icons/`), applied
+  to the window titlebar, Windows taskbar, packaged binaries, and mirrored in the sidebar brand mark.
+- **Cross-platform `--smoke-test` flag** wired into release builds so Windows, Linux, and macOS
+  binaries boot cleanly into an isolated temporary directory before packaging.
+
+### Changed
+
+- **Only the visible table is redrawn.** A finished route used to rebuild all three Treeviews -
+  Results, Best routes and Starred - every time. Hidden tabs are now marked stale and rendered on
+  demand when switched to.
+- **The protocol insight rows update in place.** Rows in "What works here" are created once per
+  protocol and update text, colour, and bar width in place instead of recreating widgets each tick.
+
+### Fixed
+
+- Clicking a Starred action or toggling Best-per-country still redraws the active table immediately.
+
 ## 1.5.6
 
 Moves the update pill right under the logo/version in the sidebar and matches the app palette.
