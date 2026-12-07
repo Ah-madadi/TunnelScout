@@ -40,6 +40,8 @@ class DatabaseManager:
                     profile_name TEXT,
                     timestamp TEXT,
                     reason TEXT DEFAULT '',
+                    net_fp TEXT DEFAULT '',
+                    speed_mbps REAL,
                     UNIQUE(location, city, country, protocol, port)
                 )
             ''')
@@ -51,19 +53,25 @@ class DatabaseManager:
             if "reason" not in cols:
                 self.cursor.execute("ALTER TABLE tests ADD COLUMN reason TEXT DEFAULT ''")
                 self.conn.commit()
+            if "net_fp" not in cols:
+                self.cursor.execute("ALTER TABLE tests ADD COLUMN net_fp TEXT DEFAULT ''")
+                self.conn.commit()
+            if "speed_mbps" not in cols:
+                self.cursor.execute("ALTER TABLE tests ADD COLUMN speed_mbps REAL")
+                self.conn.commit()
 
     def record_result(self, location, city, country, proto, port, status, duration,
-                      ping, loss, profile_name, reason=""):
+                      ping, loss, profile_name, reason="", net_fp="", speed_mbps=None):
         timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         with self.lock:
             try:
                 self.cursor.execute('''
                     INSERT OR REPLACE INTO tests
                     (location, city, country, protocol, port, status, duration, ping,
-                     packet_loss, profile_name, timestamp, reason)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     packet_loss, profile_name, timestamp, reason, net_fp, speed_mbps)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ''', (location, city, country, proto, port, status, round(duration, 2), ping, loss,
-                      profile_name, timestamp, reason or ""))
+                      profile_name, timestamp, reason or "", net_fp or "", speed_mbps))
                 self.conn.commit()
                 return True
             except Exception as e:
@@ -123,6 +131,23 @@ class DatabaseManager:
                 return {
                     (city, loc or "", country, proto, port): reason
                     for city, loc, country, proto, port, reason in self.cursor.fetchall()
+                }
+            except Exception:
+                return {}
+
+    def fetch_extras(self):
+        """Returns {(city, location, country, protocol, port): {'reason', 'net_fp', 'speed_mbps'}}."""
+        with self.lock:
+            try:
+                self.cursor.execute(
+                    "SELECT city, location, country, protocol, port, reason, net_fp, speed_mbps FROM tests")
+                return {
+                    (city, loc or "", country, proto, port): {
+                        "reason": reason or "",
+                        "net_fp": net_fp or "",
+                        "speed_mbps": speed_mbps,
+                    }
+                    for city, loc, country, proto, port, reason, net_fp, speed_mbps in self.cursor.fetchall()
                 }
             except Exception:
                 return {}

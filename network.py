@@ -16,11 +16,14 @@ For the same reason the methods dispatch through `paths.LocationManager` rather 
 here would resolve to this module's base class and quietly ignore the patch.
 """
 import datetime
+import hashlib
 import json
 import os
 import platform
 import re
+import socket
 import subprocess
+import time
 import urllib.error
 import urllib.request
 
@@ -67,6 +70,7 @@ class ConfigManager:
             "random_cities": False,
             "chaos_mode": False,
             "stop_on_success": False,
+            "quality_check": True,
             "high_contrast": False,
             "show_free": False,
             "show_favourites": False,
@@ -346,4 +350,93 @@ class PingRunner:
             "max": max(times),
             "loss": max(0.0, (count - len(times)) / count * 100),  # duplicate replies (DUP!) can exceed count
         }, None
+
+
+def _default_gateway(timeout=1.0):
+    """Best-effort local default gateway IP, empty string if unavailable."""
+    try:
+        sys_name = platform.system()
+        if sys_name == "Windows":
+            res = subprocess.run(
+                ["route", "print", "0.0.0.0"], capture_output=True, text=True,
+                encoding="utf-8", errors="replace", timeout=timeout, **hidden_process_kwargs())
+            m = re.search(r"0\.0\.0\.0\s+0\.0\.0\.0\s+(\d+\.\d+\.\d+\.\d+)", res.stdout or "")
+            return m.group(1) if m else ""
+        if sys_name == "Linux":
+            res = subprocess.run(
+                ["ip", "route", "show", "default"], capture_output=True, text=True,
+                encoding="utf-8", errors="replace", timeout=timeout)
+            m = re.search(r"\bvia\s+(\d+\.\d+\.\d+\.\d+)", res.stdout or "")
+            return m.group(1) if m else ""
+        if sys_name == "Darwin":
+            res = subprocess.run(
+                ["route", "-n", "get", "default"], capture_output=True, text=True,
+                encoding="utf-8", errors="replace", timeout=timeout)
+            m = re.search(r"gateway:\s*(\d+\.\d+\.\d+\.\d+)", res.stdout or "")
+            return m.group(1) if m else ""
+    except Exception:
+        pass
+    return ""
+
+
+def network_fingerprint():
+    """Return a short privacy-preserving hash + display label for the current physical network."""
+    local_ip = ""
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.connect(("1.1.1.1", 80))
+            local_ip = sock.getsockname()[0]
+        finally:
+            sock.close()
+    except OSError:
+        pass
+    gateway = _default_gateway()
+    raw = f"{local_ip}|{gateway}".strip("|")
+    if not raw:
+        return "", ""
+    fp = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
+    label = f"{local_ip} ({gateway})" if (local_ip and gateway) else (local_ip or gateway)
+    return fp, label
+
+
+def measure_tunnel_quality(
+    speed_url="https://speed.cloudflare.com/__down?bytes=200000",
+    probe_url="https://www.gstatic.com/generate_204",
+    timeout=5.0,
+):
+    """Measure real HTTPS connectivity and download throughput (Mbps) through the active tunnel."""
+    headers = {"User-Agent": "TunnelScout/1.7"}
+    t0 = time.monotonic()
+    try:
+        req = urllib.request.Request(speed_url, headers=headers)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            ttfb_ms = (time.monotonic() - t0) * 1000.0
+            total = 0
+            while total < 250000:
+                chunk = resp.read(32768)
+                if not chunk:
+                    break
+                total += len(chunk)
+        elapsed = max(0.01, time.monotonic() - t0)
+        mbps = (total * 8.0) / (elapsed * 1_000_000.0)
+        if total > 0:
+            return {"ok": True, "mbps": round(mbps, 2), "ttfb_ms": round(ttfb_ms, 1), "error": ""}
+    except Exception as primary_err:
+        err_msg = str(primary_err)
+    else:
+        err_msg = "empty response"
+
+    # Fallback lightweight 204 check so a blocked speedtest CDN alone does not condemn a working route.
+    t1 = time.monotonic()
+    try:
+        req2 = urllib.request.Request(probe_url, headers=headers)
+        with urllib.request.urlopen(req2, timeout=min(4.0, timeout)) as resp2:
+            code = getattr(resp2, "status", 204)
+            ttfb_ms = (time.monotonic() - t1) * 1000.0
+            if 200 <= code < 400:
+                return {"ok": True, "mbps": None, "ttfb_ms": round(ttfb_ms, 1), "error": ""}
+    except Exception as fallback_err:
+        return {"ok": False, "mbps": None, "ttfb_ms": None, "error": str(fallback_err)}
+    return {"ok": False, "mbps": None, "ttfb_ms": None, "error": err_msg}
 

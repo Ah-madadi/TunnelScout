@@ -63,7 +63,7 @@ _DARK_THEME = _theme._DARK_THEME
 _HIGH_CONTRAST_THEME = _theme._HIGH_CONTRAST_THEME
 
 APP_NAME = "TunnelScout"
-APP_VERSION = "1.6.3"
+APP_VERSION = "1.7.0"
 
 # ---------------------------------------------------------------------------
 # Theme
@@ -290,6 +290,7 @@ SWITCH_SETTINGS = (
     ("sw_random_cities", "random_cities"),
     ("sw_chaos", "chaos_mode"),
     ("sw_stop_success", "stop_on_success"),
+    ("sw_quality_check", "quality_check"),
 )
 
 
@@ -697,6 +698,8 @@ class App(ctk.CTk):
         # work: only the visible table is redrawn, the rest are marked and drawn on the way in.
         self._dirty_views = set()
         self._search_after = None   # pending debounced search redraw
+        self._ws_refreshing = False   # a status read is in flight
+        self._firewall_on = None      # None = the CLI has not told us yet
         self.step = None
         self.run = None
         self.connected_to = None
@@ -761,6 +764,9 @@ class App(ctk.CTk):
         self.apply_config_to_ui(self.last_settings)
         self.reload_results_table()
         self.refresh_cli_status()
+        # Delayed so the window is on screen first: the read is on a thread, but the CLI's cold
+        # start would still compete with the first paint.
+        self.refresh_windscribe_state(delay_ms=1200)
         self.refresh_locations_info()
         self.restore_window()
         self.bind_shortcuts()
@@ -769,6 +775,111 @@ class App(ctk.CTk):
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.after(60, self._drain_ui_queue)
         self.after(1000, self._tick)
+
+    # ---------------- Windscribe state (never on the Tk thread) ----------------
+    def refresh_windscribe_state(self, delay_ms=0):
+        """Reads status on a daemon thread and paints whatever came back.
+
+        Every CLI call here is seconds of blocking on a cold engine. Doing it inline is what made
+        the window stop responding on startup, so this never touches the CLI from the Tk thread:
+        the read happens on a thread and the result is handed back through post(), which drains
+        on the main loop.
+        """
+        if self.worker.running:
+            return
+        if self.__dict__.get("_ws_refreshing"):
+            return                      # one read in flight is enough
+        self._ws_refreshing = True
+
+        def work():
+            try:
+                state = self.worker.read_full_status()
+            except Exception:
+                state = {}
+            self.post(self._apply_windscribe_state, state)
+
+        def start():
+            threading.Thread(target=work, daemon=True).start()
+
+        if delay_ms:
+            self.after(delay_ms, start)
+        else:
+            start()
+
+    def _apply_windscribe_state(self, state):
+        """Paints a parsed status dict. Runs on the Tk thread."""
+        self._ws_refreshing = False
+        if not hasattr(self, "btn_firewall"):
+            return
+        connected = bool(state.get("connected"))
+        firewall = state.get("firewall")
+
+        if firewall is None:
+            self.btn_firewall.configure(text=t("firewall_off"), text_color=TEXT_2)
+        else:
+            self.btn_firewall.configure(
+                text=t("firewall_on") if firewall else t("firewall_off"),
+                text_color=GOOD if firewall else TEXT_2)
+        self._firewall_on = firewall
+
+        self.btn_rotate_ip.configure(state="normal" if connected else "disabled")
+
+        parts = []
+        if state.get("ip"):
+            parts.append(t("vpn_ip", ip=state["ip"]))
+        if state.get("data_usage"):
+            parts.append(t("data_used", v=state["data_usage"]))
+        self.lbl_ws_state.configure(text="   ".join(parts) if parts else t("status_unknown"))
+
+    def toggle_firewall(self):
+        """Flips the firewall in a thread; the button only reports what came back."""
+        if self.worker.running:
+            return
+        wanted = not bool(self.__dict__.get("_firewall_on"))
+        self.btn_firewall.configure(state="disabled")
+
+        def work():
+            try:
+                ok, _out = self.worker.set_firewall(wanted)
+            except Exception:
+                ok = False
+            self.post(self._firewall_done, ok, wanted)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _firewall_done(self, ok, wanted):
+        self.btn_firewall.configure(state="normal")
+        if not ok:
+            self.toast(t("firewall_failed"), "error", ms=3600)
+            return
+        self._firewall_on = wanted
+        self.btn_firewall.configure(
+            text=t("firewall_on") if wanted else t("firewall_off"),
+            text_color=GOOD if wanted else TEXT_2)
+
+    def rotate_vpn_ip(self):
+        """Asks for a new IP on the current server, off the UI thread."""
+        if self.worker.running:
+            return
+        self.btn_rotate_ip.configure(state="disabled")
+
+        def work():
+            try:
+                ok, msg = self.worker.rotate_ip()
+            except Exception:
+                ok, msg = False, ""
+            self.post(self._rotate_done, ok, msg)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _rotate_done(self, ok, msg):
+        self.btn_rotate_ip.configure(state="normal")
+        if not ok:
+            self.toast(t("rotate_ip_failed"), "error", ms=3600)
+            return
+        self.toast(t("rotate_ip_done"), "success", ms=3000)
+        # The IP in the sidebar is now stale, so re-read it rather than guessing.
+        self.after(1500, self.refresh_windscribe_state)
 
     # ---------------- thread-safe UI bridge ----------------
     def post(self, fn, *args, **kwargs):
@@ -1058,6 +1169,11 @@ class App(ctk.CTk):
         self.protocol_container = ctk.CTkFrame(scroll, fg_color=BORDER, corner_radius=10)
         self.protocol_container.pack(fill="x", padx=px)
         self.refresh_protocol_list()
+        self.btn_amneziawg = ctk.CTkButton(
+            scroll, text=t("awg_title"), anchor=a_start(), height=26, fg_color="transparent",
+            hover_color=HOVER, text_color=TEXT_2, font=sans(11), command=self.open_amneziawg_dialog)
+        self.btn_amneziawg.pack(fill="x", padx=px - 4, pady=(4, 0))
+        Tooltip(self.btn_amneziawg, t("awg_tip"))
 
         # --- Options ---
         caps(scroll, t("options")).pack(fill="x", padx=px, pady=(20, 4))
@@ -1066,6 +1182,7 @@ class App(ctk.CTk):
         self.sw_random_cities = self.make_switch(scroll, t("opt_shuffle"), t("opt_shuffle_tip"))
         self.sw_chaos = self.make_switch(scroll, t("opt_chaos"), t("opt_chaos_tip"))
         self.sw_stop_success = self.make_switch(scroll, t("opt_stop"), t("opt_stop_tip"))
+        self.sw_quality_check = self.make_switch(scroll, t("opt_quality"), t("opt_quality_tip"))
 
         self.btn_timing = ctk.CTkButton(scroll, text="", anchor=a_start(), height=30, fg_color="transparent",
                                         hover_color=HOVER, text_color=TEXT_2, font=sans(12),
@@ -1125,6 +1242,28 @@ class App(ctk.CTk):
         self.cli_text = label(self.cli_pill, "", 12)
         self.cli_text.pack(side=start(), pady=8)
         bind_click([self.cli_pill, self.cli_dot, self.cli_text], self.focus_cli_entry)
+
+        # --- Windscribe control: firewall, IP rotation, and the two readings that answer
+        # "is this actually working". Compact and packed, so the sidebar layout is unchanged. ---
+        ctl = frame(side)
+        ctl.grid(row=5, column=0, sticky="ew", padx=16, pady=(0, 6))
+        self.btn_firewall = ctk.CTkButton(
+            ctl, text=t("firewall_off"), height=28, corner_radius=8, font=sans(12),
+            fg_color=DEEP, hover_color=HOVER, border_width=1, border_color=BORDER_2,
+            text_color=TEXT_2, command=self.toggle_firewall)
+        self.btn_firewall.pack(side=start(), fill="x", expand=True)
+        Tooltip(self.btn_firewall, t("firewall_tip"))
+        self.btn_rotate_ip = ctk.CTkButton(
+            ctl, text=t("rotate_ip"), height=28, corner_radius=8, font=sans(12), width=84,
+            fg_color=DEEP, hover_color=HOVER, border_width=1, border_color=BORDER_2,
+            text_color=TEXT_2, command=self.rotate_vpn_ip)
+        self.btn_rotate_ip.pack(side=end(), padx=pads(6, 0))
+        Tooltip(self.btn_rotate_ip, t("rotate_ip_tip"))
+        self.btn_rotate_ip.configure(state="disabled")
+
+        self.lbl_ws_state = label(side, "", 11, MUTED)
+        self.lbl_ws_state.grid(row=6, column=0, sticky=a_start(), padx=18, pady=(0, 12))
+
 
     def build_rail(self):
         rail = ctk.CTkFrame(self, fg_color=SIDEBAR, corner_radius=0, width=64)
@@ -1848,6 +1987,9 @@ class App(ctk.CTk):
             self.lbl_conn.grid()
         else:
             self.lbl_conn.grid_remove()
+        # The IP, the firewall and the data reading all change at exactly this moment, and the
+        # rotate-IP button is only useful while connected. One read here covers all three.
+        self.refresh_windscribe_state()
 
     def _tick(self):
         run = self.run
@@ -2148,13 +2290,23 @@ class App(ctk.CTk):
 
     def reload_results_table(self):
         self.results = []
-        reasons = self.worker.db.fetch_reasons() if hasattr(self.worker.db, "fetch_reasons") else {}
-        for city, node, country, proto, port, status, duration, ping, loss in self.worker.db.fetch_results():
+        db_mgr = self.worker.db
+        if hasattr(db_mgr, "fetch_extras"):
+            extras = db_mgr.fetch_extras()
+            reasons = {k: v.get("reason", "") for k, v in extras.items()}
+        else:
+            extras = {}
+            reasons = db_mgr.fetch_reasons() if hasattr(db_mgr, "fetch_reasons") else {}
+        for city, node, country, proto, port, status, duration, ping, loss in db_mgr.fetch_results():
             node_s = node or ""
+            key = (city, node_s, country, proto, port)
+            extra = extras.get(key, {})
             self.results.append({"id": len(self.results), "city": city, "node": node_s, "country": country,
                                  "proto": proto, "port": port, "status": status, "duration": duration or 0,
                                  "ping": ping, "loss": loss,
-                                 "reason": reasons.get((city, node_s, country, proto, port), "")})
+                                 "reason": reasons.get(key, ""),
+                                 "net_fp": extra.get("net_fp", ""),
+                                 "speed_mbps": extra.get("speed_mbps")})
         self.render_data()
 
     #: view name -> the method that draws it. Only tables are lazy; stats and insights are a
@@ -3099,6 +3251,9 @@ class App(ctk.CTk):
     def ask_profile_name(self):
         _dialogs.ask_profile_name(self)
 
+    def open_amneziawg_dialog(self):
+        _dialogs.open_amneziawg_dialog(self)
+
     def save_profile(self, name):
         self.saved_profiles[name] = self.gather_config_data()
         self.config_data["saved_profiles"] = self.saved_profiles
@@ -3340,6 +3495,8 @@ class App(ctk.CTk):
             "random_cities": (bool(o["random_cities"]) if "random_cities" in o
                              else bool(self.sw_random_cities.get())),
             "quick_find": bool(o.get("quick_find")),
+            "quality_check": bool(o.get("quality_check", False)),
+            "min_speed_mbps": float(o.get("min_speed_mbps", 0.5)),
             "chaos_mode": (bool(o["chaos_mode"]) if "chaos_mode" in o
                            else bool(self.sw_chaos.get())),
             # The switch is honoured for a starred run too. It was forced off with the argument that a

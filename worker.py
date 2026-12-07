@@ -281,6 +281,28 @@ class WindscribeWorker:
             return out
         return ""
 
+    def read_full_status(self, retries=1):
+        """Return structured Windscribe status fields via `diagnostics.parse_cli_status`."""
+        return host.diag.parse_cli_status(self.read_status(retries=retries))
+
+    def set_firewall(self, on):
+        """Toggle Windscribe firewall on or off; returns (ok, output)."""
+        arg = "on" if on else "off"
+        code, out = self.run_cli(["firewall", arg], timeout=15)
+        return code == 0, out
+
+    def rotate_ip(self):
+        """Request a VPN IP rotation on the active server; returns (ok, message)."""
+        code, out = self.run_cli(["ip", "rotate"], timeout=20)
+        return code == 0, (out or "").strip()
+
+    def read_amneziawg_presets(self):
+        """Return clean list of AmneziaWG anti-censorship presets supported by the client."""
+        code, out = self.run_cli(["amneziawg"], timeout=10)
+        if code != 0 and not out:
+            return []
+        return host.diag.parse_amneziawg_presets(out)
+
     def engine_is_dead(self, status_out):
         """Either the Error-6 text or a CLI that stopped answering: both end at the same restart."""
         return self.engine_is_stuck(status_out) or self.engine_is_hung()
@@ -701,6 +723,15 @@ class WindscribeWorker:
         kept_connection = None
         ok = fail = executed = 0
         stuck_recoveries = 0
+        net_mod = getattr(host, "_net", None)
+        net_fp = ""
+        if net_mod is not None and hasattr(net_mod, "network_fingerprint"):
+            try:
+                net_fp, _ = net_mod.network_fingerprint()
+            except Exception:
+                net_fp = ""
+        quality_gate_active = bool(opts.get("quality_check"))
+        slow_rejects = 0
         try:
             locations, tasks = self._build_tasks(work_plan, opts)
             if not locations:
@@ -955,6 +986,8 @@ class WindscribeWorker:
                         break
 
                     ping_avg = loss = None
+                    speed_mbps = None
+                    quality_ok = True
                     carried = False
                     status_str = "FAILURE"
                     err = ""
@@ -979,6 +1012,34 @@ class WindscribeWorker:
                             ok += 1
                             cand_ok += 1
                             cand_protos.add(proto)
+                            if (
+                                opts.get("stop_on_success")
+                                and quality_gate_active
+                                and host.diag.route_health(loss) <= 1
+                                and net_mod is not None
+                                and hasattr(net_mod, "measure_tunnel_quality")
+                            ):
+                                try:
+                                    q = net_mod.measure_tunnel_quality()
+                                except Exception:
+                                    q = None
+                                if isinstance(q, dict):
+                                    speed_mbps = q.get("mbps")
+                                    ttfb_ms = q.get("ttfb_ms")
+                                    min_mbps = float(opts.get("min_speed_mbps", 0.5))
+                                    if not q.get("ok") or (speed_mbps is not None and speed_mbps < min_mbps):
+                                        quality_ok = False
+                                        slow_rejects += 1
+                                        detail = (f"{speed_mbps:.2f} Mbps < {min_mbps} Mbps"
+                                                  if speed_mbps is not None else (q.get("error") or "no HTTPS"))
+                                        self.log(f"Route {route} failed quality check ({detail}); "
+                                                 f"keeping search going.", "WARN")
+                                        if slow_rejects >= 3 and q.get("ok"):
+                                            quality_gate_active = False
+                                            self.log("Quality speed gate paused for this run (slow base ISP).", "WARN")
+                                    elif speed_mbps is not None:
+                                        self.log(f"Quality check: {speed_mbps:.2f} Mbps "
+                                                 f"(TTFB {ttfb_ms:.0f} ms)", "INFO")
                         else:
                             fail += 1
                             # The client said Connected and then the tunnel died. Recording this as
@@ -998,10 +1059,15 @@ class WindscribeWorker:
 
                     try:
                         self.db.record_result(node, city, country, proto, port, status_str, duration,
-                                              ping_avg, loss, opts["profile_name"], reason=reason)
+                                              ping_avg, loss, opts["profile_name"], reason=reason,
+                                              net_fp=net_fp, speed_mbps=speed_mbps)
                     except TypeError:
-                        self.db.record_result(node, city, country, proto, port, status_str, duration,
-                                              ping_avg, loss, opts["profile_name"])
+                        try:
+                            self.db.record_result(node, city, country, proto, port, status_str, duration,
+                                                  ping_avg, loss, opts["profile_name"], reason=reason)
+                        except TypeError:
+                            self.db.record_result(node, city, country, proto, port, status_str, duration,
+                                                  ping_avg, loss, opts["profile_name"])
                     self.app.post(self.app.add_result_row, city, node, country, proto, port, status_str,
                                   duration, ping_avg, loss)
                     if reason and getattr(self.app, "set_result_reason", None):
@@ -1024,6 +1090,8 @@ class WindscribeWorker:
                             if not loss_ok:
                                 self.log(f"Route {route} had {loss:.0f}% packet loss (>35%); "
                                          f"keeping search going.", "WARN")
+                            elif not quality_ok:
+                                pass
                             else:
                                 kept_connection = f"{host.loc_name(city, node)} · {route}"
                                 self.log(f"Stop on success: staying connected to {kept_connection}.",

@@ -470,7 +470,7 @@ def route_score(ping, loss):
     return (ping or 0) + (loss or 0) * 10
 
 
-def rank_history_for_quick_find(results, starred, locations, history_limit=6):
+def rank_history_for_quick_find(results, starred, locations, history_limit=6, current_net_fp=""):
     """Routes proven to work before, best-first, ready for Quick Find.
 
     "Proven" means status SUCCESS with a recorded route. A starred entry is NOT automatically a good
@@ -488,8 +488,9 @@ def rank_history_for_quick_find(results, starred, locations, history_limit=6):
     `is_free` comes from that list, not the stored row, so a Free account still filters paid
     entries out downstream.
 
-    Country-diverse first, then the remaining winners, so six picks do not all land in one country
-    and all fail together when that one server is having a bad day.
+    When `current_net_fp` is provided, routes proven on that exact network come first (so mobile
+    hotspot and home ISP results do not overwrite each other's top pick), while still keeping other
+    proven winners as fallback. Country-diverse first, then remaining winners.
     """
     by_key = {}
     for loc in locations or []:
@@ -523,10 +524,16 @@ def rank_history_for_quick_find(results, starred, locations, history_limit=6):
     for row in rank_best_routes(list(proven.values())):
         loc = by_key.get((row.get("city", ""), row.get("node", "")))
         if loc is not None:
-            ranked.append(route_from(row, loc))
+            entry = route_from(row, loc)
+            entry["_same_net"] = bool(current_net_fp and row.get("net_fp") == current_net_fp)
+            ranked.append(entry)
+
+    if current_net_fp:
+        ranked.sort(key=lambda r: (not r.get("_same_net", False),))
 
     diverse, rest, countries = [], [], set()
     for r in ranked:
+        r.pop("_same_net", None)
         if r["country"] not in countries:
             countries.add(r["country"])
             diverse.append(r)
@@ -629,3 +636,76 @@ def build_support_report(app_name, app_version, log_path, tail_lines=150):
     lines.append(f"=== Recent Log ({len(tail)} lines) ===")
     lines.extend(tail)
     return "\n".join(lines) + "\n"
+
+
+def parse_cli_status(out):
+    """Parse `windscribe-cli status` output across 2.x releases into structured fields."""
+    info = {
+        "raw": out or "",
+        "logged_in": False,
+        "connection": "",
+        "connected": False,
+        "server": "",
+        "protocol": "",
+        "ip": "",
+        "firewall": None,
+        "data_usage": "",
+        "internet": "",
+    }
+    for raw_line in (out or "").splitlines():
+        line = raw_line.strip()
+        if not line or line.lower().startswith("spdlog init failed:"):
+            continue
+        if ":" not in line:
+            continue
+        key, val = [part.strip() for part in line.split(":", 1)]
+        kl = key.lower()
+        vl = val.lower()
+        if kl == "login":
+            info["logged_in"] = ("logged in" in vl) and ("not logged in" not in vl)
+        elif kl in ("connection", "connect state"):
+            info["connection"] = val
+            if (
+                "disconnected" not in vl
+                and "connecting" not in vl
+                and "checking the connection" not in vl
+                and "network interference" not in vl
+                and "connected" in vl
+            ):
+                info["connected"] = True
+            if vl.startswith("connected to "):
+                srv = val[len("Connected to "):]
+                for suffix in (" (checking the connection)", " (network interference detected)"):
+                    srv = srv.replace(suffix, "")
+                info["server"] = srv.strip()
+        elif kl == "protocol":
+            info["protocol"] = val
+        elif kl == "ip":
+            info["ip"] = val
+        elif kl == "firewall":
+            if vl == "on":
+                info["firewall"] = True
+            elif vl == "off":
+                info["firewall"] = False
+        elif kl in ("data usage", "data"):
+            info["data_usage"] = val
+        elif kl == "internet":
+            info["internet"] = val
+    return info
+
+
+_AWG_PRESET_LINE = re.compile(r"^[A-Z0-9]+\s+-\s+.+$")
+
+
+def parse_amneziawg_presets(out):
+    """Extract clean AmneziaWG preset names from `windscribe-cli amneziawg` output."""
+    presets = []
+    seen = set()
+    for raw_line in (out or "").splitlines():
+        line = raw_line.strip()
+        if not line or line.lower().startswith("spdlog init failed:"):
+            continue
+        if _AWG_PRESET_LINE.match(line) and line not in seen:
+            seen.add(line)
+            presets.append(line)
+    return presets

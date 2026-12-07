@@ -45,7 +45,18 @@ def start_quick_find(app):
     # used before, yesterday's working tunnel beats a diagonal guess. History only reorders
     # the budget; it never bypasses the account check, because is_free comes from the
     # current server list.
-    history = diag.rank_history_for_quick_find(app.results, app.starred, app.locations)
+    net_fp = ""
+    net_mod = getattr(host, "_net", None)
+    if net_mod is not None and hasattr(net_mod, "network_fingerprint"):
+        try:
+            net_fp, _ = net_mod.network_fingerprint()
+        except Exception:
+            net_fp = ""
+    try:
+        history = diag.rank_history_for_quick_find(
+            app.results, app.starred, app.locations, current_net_fp=net_fp)
+    except TypeError:
+        history = diag.rank_history_for_quick_find(app.results, app.starred, app.locations)
     routes = diag.build_diagonal_quick_routes(app.locations, app.locations, combos,
                                               mix_tiers=True, history_routes=history)
     if not routes:
@@ -53,11 +64,13 @@ def start_quick_find(app):
         return
     app._probing_routes = None
     app._quick_find = {"routes": routes}
+    last_cfg = getattr(app, "last_settings", None)
+    quality_on = bool(last_cfg.get("quality_check", True)) if isinstance(last_cfg, dict) else True
     app.start_job(
         routes=routes,
         force_stop_on_success=True,
         overrides={"timeout": 15, "settle": 1, "ping_count": 4, "chaos_mode": False,
-                   "keep_quick_find": True, "quick_find": True},
+                   "keep_quick_find": True, "quick_find": True, "quality_check": quality_on},
     )
 
 

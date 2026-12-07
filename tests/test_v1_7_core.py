@@ -1,0 +1,315 @@
+"""Core tests for v1.7.0: Windscribe 2.25+ CLI parsing, AmneziaWG presets,
+network fingerprinting, DB migration, and Quick Find quality gate.
+"""
+import io
+import sqlite3
+
+import db as _db
+import diagnostics as diag
+import main  # noqa: F401  (binds worker.host)
+import network as net
+import worker as _worker
+
+
+REAL_STATUS_225 = """\
+spdlog init failed: rotating_file_sink: failed renaming cli.log
+Login:       Logged in
+Connection:  Connected to Detroit - Coney Dog
+Protocol:    UDP:54783
+IP:          104.244.210.61 (VPN)
+Firewall:    Off
+Data usage:  252.35 GB / Unlimited
+Internet:    Available
+"""
+
+REAL_AWG_OUTPUT = """\
+spdlog init failed: rotating_file_sink: permission denied
+A - No Junk Russia Primary
+H - Iran 6 Nov 2026
+I - Iran Legacy
+J - Iran Junk Packets
+K - UAE
+
+To use a preset, open Preferences > Connection > Anti-Censorship Settings in the app,
+set Protocol Tweaks to Enabled, and choose the preset under Amnezia Config.
+"""
+
+
+def test_parse_cli_status_reads_windscribe_225_fields():
+    info = diag.parse_cli_status(REAL_STATUS_225)
+    assert info["logged_in"] is True
+    assert info["connected"] is True
+    assert info["server"] == "Detroit - Coney Dog"
+    assert info["protocol"] == "UDP:54783"
+    assert info["ip"] == "104.244.210.61 (VPN)"
+    assert info["firewall"] is False
+    assert info["data_usage"] == "252.35 GB / Unlimited"
+    assert info["internet"] == "Available"
+
+
+def test_parse_cli_status_rejects_checking_and_disconnected():
+    checking = "Login: Logged in\nConnection: Connected to London - Crumpets (checking the connection)\nFirewall: On\n"
+    info_chk = diag.parse_cli_status(checking)
+    assert info_chk["connected"] is False
+    assert info_chk["firewall"] is True
+    assert info_chk["server"] == "London - Crumpets"
+
+    disc = "Login: Not logged in\nConnect state: Disconnected\n"
+    info_disc = diag.parse_cli_status(disc)
+    assert info_disc["logged_in"] is False
+    assert info_disc["connected"] is False
+    assert info_disc["server"] == ""
+
+
+def test_parse_amneziawg_presets_ignores_spdlog_and_help_footer():
+    presets = diag.parse_amneziawg_presets(REAL_AWG_OUTPUT)
+    assert presets == [
+        "A - No Junk Russia Primary",
+        "H - Iran 6 Nov 2026",
+        "I - Iran Legacy",
+        "J - Iran Junk Packets",
+        "K - UAE",
+    ]
+
+
+def test_history_ranking_prefers_current_network_fingerprint():
+    locs = [
+        {"city": "London", "location": "Crumpets", "country": "United Kingdom", "is_free": False},
+        {"city": "Frankfurt", "location": "Castle", "country": "Germany", "is_free": True},
+    ]
+    results = [
+        {"city": "London", "node": "Crumpets", "country": "United Kingdom",
+         "proto": "wireguard", "port": 443, "status": "SUCCESS", "ping": 80, "loss": 0, "net_fp": "other_isp"},
+        {"city": "Frankfurt", "node": "Castle", "country": "Germany",
+         "proto": "stealth", "port": 443, "status": "SUCCESS", "ping": 150, "loss": 0, "net_fp": "my_isp"},
+    ]
+    ranked = diag.rank_history_for_quick_find(results, [], locs, history_limit=2, current_net_fp="my_isp")
+    assert ranked[0]["city"] == "Frankfurt"
+    assert ranked[1]["city"] == "London"
+
+
+def test_network_fingerprint_hashes_local_and_gateway(monkeypatch):
+    class FakeSock:
+        def connect(self, addr):
+            pass
+
+        def getsockname(self):
+            return ("192.168.1.44", 54321)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(net.socket, "socket", lambda *a, **kw: FakeSock())
+    monkeypatch.setattr(net, "_default_gateway", lambda: "192.168.1.1")
+    fp1, lbl1 = net.network_fingerprint()
+    assert len(fp1) == 12
+    assert "192.168.1.44" in lbl1 and "192.168.1.1" in lbl1
+
+    monkeypatch.setattr(net, "_default_gateway", lambda: "10.0.0.1")
+    fp2, _ = net.network_fingerprint()
+    assert fp1 != fp2
+
+
+def test_measure_tunnel_quality_primary_and_fallback(monkeypatch):
+    class FakeResp:
+        def __init__(self, body, status=200):
+            self._stream = io.BytesIO(body)
+            self.status = status
+
+        def read(self, n=-1):
+            return self._stream.read(n)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(net.urllib.request, "urlopen", lambda req, timeout=5.0: FakeResp(b"x" * 100000))
+    res = net.measure_tunnel_quality(timeout=2.0)
+    assert res["ok"] is True and res["mbps"] is not None and res["mbps"] > 0
+
+    def cdn_blocked_fallback(req, timeout=5.0):
+        if "cloudflare" in req.full_url:
+            raise OSError("CDN blocked")
+        return FakeResp(b"", status=204)
+
+    monkeypatch.setattr(net.urllib.request, "urlopen", cdn_blocked_fallback)
+    res2 = net.measure_tunnel_quality(timeout=2.0)
+    assert res2["ok"] is True and res2["mbps"] is None
+
+
+def test_db_migrates_legacy_table_and_preserves_9tuple_fetch(tmp_path):
+    db_file = str(tmp_path / "legacy.db")
+    conn = sqlite3.connect(db_file)
+    conn.execute("""
+        CREATE TABLE tests (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            location TEXT, city TEXT, country TEXT, protocol TEXT, port INTEGER,
+            status TEXT, duration REAL, ping REAL, packet_loss REAL,
+            profile_name TEXT, timestamp TEXT, reason TEXT DEFAULT '',
+            UNIQUE(location, city, country, protocol, port)
+        )
+    """)
+    conn.commit()
+    conn.close()
+
+    mgr = _db.DatabaseManager(db_file=db_file, reports_dir=str(tmp_path / "reports"))
+    cols = {r[1] for r in mgr.cursor.execute("PRAGMA table_info(tests)").fetchall()}
+    assert {"net_fp", "speed_mbps"} <= cols
+
+    assert mgr.record_result("Castle", "Frankfurt", "Germany", "stealth", 443,
+                             "SUCCESS", 4.5, 110.0, 0.0, "Manual",
+                             reason="", net_fp="fp123", speed_mbps=12.4)
+    rows = mgr.fetch_results()
+    assert len(rows) == 1 and len(rows[0]) == 9
+    extras = mgr.fetch_extras()
+    assert extras[("Frankfurt", "Castle", "Germany", "stealth", 443)]["net_fp"] == "fp123"
+    assert extras[("Frankfurt", "Castle", "Germany", "stealth", 443)]["speed_mbps"] == 12.4
+    mgr.conn.close()
+
+
+def test_worker_cli_225_helpers():
+    w = _worker.WindscribeWorker(None, "windscribe-cli")
+    calls = []
+
+    def fake_cli(args, timeout=30):
+        calls.append(args)
+        if args == ["status"]:
+            return 0, REAL_STATUS_225
+        if args[0] == "firewall":
+            return 0, ""
+        if args == ["ip", "rotate"]:
+            return 2, "Rotation in progress"
+        if args == ["amneziawg"]:
+            return 0, REAL_AWG_OUTPUT
+        return 1, ""
+
+    w.run_cli = fake_cli
+    st = w.read_full_status()
+    assert st["connected"] is True and st["ip"] == "104.244.210.61 (VPN)"
+    assert w.set_firewall(True) == (True, "")
+    assert w.rotate_ip() == (False, "Rotation in progress")
+    assert "H - Iran 6 Nov 2026" in w.read_amneziawg_presets()
+    assert ["firewall", "on"] in calls
+
+
+def test_worker_quality_gate_rejects_crawling_route_and_keeps_searching(monkeypatch, tmp_path):
+    finished = []
+
+    class StubApp:
+        def post(self, fn, *args, **kwargs):
+            fn(*args, **kwargs)
+
+        def job_finished(self, kept, ok, fail):
+            finished.append((kept, ok, fail))
+
+        def __getattr__(self, name):
+            return lambda *a, **kw: None
+
+    verdicts = [
+        {"ok": True, "mbps": 0.1, "ttfb_ms": 900.0, "error": ""},  # too slow -> reject
+        {"ok": True, "mbps": 8.5, "ttfb_ms": 120.0, "error": ""},  # fast -> keep!
+    ]
+    fake_net = type("NetStub", (), {
+        "network_fingerprint": staticmethod(lambda: ("fp_abc", "192.168.1.2")),
+        "measure_tunnel_quality": staticmethod(lambda: verdicts.pop(0)),
+    })
+    monkeypatch.setattr(_worker.host, "_net", fake_net, raising=False)
+    monkeypatch.setattr(_worker.host.diag, "client_log_offset", lambda: 0)
+
+    class FakeDB:
+        def __init__(self):
+            self.recorded = []
+
+        def tested_route_keys(self):
+            return set()
+
+        def record_result(self, *args, **kw):
+            self.recorded.append((args, kw))
+
+    w = _worker.WindscribeWorker(StubApp(), "windscribe-cli")
+    w.db = FakeDB()
+    w.pinger = type("P", (), {"run": staticmethod(lambda h, c: ({"avg": 120, "min": 110, "max": 130, "loss": 0}, None))})()
+    w.run_cli = lambda args, timeout=30: (0, "Connection: Connected to Frankfurt - Castle\n")
+    w.wait_for_connection = lambda start, timeout: (True, 2.0)
+    w.status_reads_connected = lambda retries=1: True
+    w.is_connected_output = lambda out: True
+    w.read_status = lambda retries=1: "Connection: Connected to SlowCity - S1\n"
+    w.connected_server = lambda out: ""
+    w.ensure_disconnected = lambda: True
+
+    routes = [
+        {"city": "SlowCity", "node": "S1", "country": "A", "proto": "tcp", "port": 443, "is_free": True},
+        {"city": "FastCity", "node": "F1", "country": "B", "proto": "stealth", "port": 443, "is_free": True},
+    ]
+    opts = {
+        "routes": routes, "keys": set(), "scoped": False, "resume": False,
+        "timeout": 10, "settle": 0, "ping_count": 2, "ping_host": "1.1.1.1",
+        "random_cities": False, "quick_find": True, "chaos_mode": False,
+        "stop_on_success": True, "quality_check": True, "min_speed_mbps": 0.5,
+        "profile_name": "Manual",
+    }
+    w._run({}, opts)
+    assert len(w.db.recorded) == 2
+    assert w.db.recorded[0][1]["speed_mbps"] == 0.1
+    assert w.db.recorded[0][1]["net_fp"] == "fp_abc"
+    assert w.db.recorded[1][1]["speed_mbps"] == 8.5
+    assert finished and finished[0][0] == "FastCity – F1 · stealth:443"
+
+
+def test_worker_quality_gate_auto_pauses_on_slow_base_isp(monkeypatch):
+    finished = []
+
+    class StubApp:
+        def post(self, fn, *args, **kwargs):
+            fn(*args, **kwargs)
+
+        def job_finished(self, kept, ok, fail):
+            finished.append((kept, ok, fail))
+
+        def __getattr__(self, name):
+            return lambda *a, **kw: None
+
+    fake_net = type("NetStub", (), {
+        "network_fingerprint": staticmethod(lambda: ("fp_slow", "192.168.1.3")),
+        "measure_tunnel_quality": staticmethod(
+            lambda: {"ok": True, "mbps": 0.2, "ttfb_ms": 200.0, "error": ""}
+        ),
+    })
+    monkeypatch.setattr(_worker.host, "_net", fake_net, raising=False)
+    monkeypatch.setattr(_worker.host.diag, "client_log_offset", lambda: 0)
+
+    class FakeDB:
+        def tested_route_keys(self):
+            return set()
+
+        def record_result(self, *args, **kw):
+            pass
+
+    w = _worker.WindscribeWorker(StubApp(), "windscribe-cli")
+    w.db = FakeDB()
+    w.stop_event.wait = lambda _t=None: False
+    w.pinger = type("P", (), {"run": staticmethod(lambda h, c: ({"avg": 120, "min": 110, "max": 130, "loss": 0}, None))})()
+    w.run_cli = lambda args, timeout=30: (0, "Connection: Connected to C1\n")
+    w.wait_for_connection = lambda start, timeout: (True, 1.0)
+    w.status_reads_connected = lambda retries=1: True
+    w.is_connected_output = lambda out: True
+    w.read_status = lambda retries=1: "Connection: Connected to C1\n"
+    w.connected_server = lambda out: ""
+    w.ensure_disconnected = lambda: True
+
+    routes = [
+        {"city": f"C{i}", "node": "", "country": "X", "proto": "tcp", "port": 443, "is_free": True}
+        for i in range(4)
+    ]
+    opts = {
+        "routes": routes, "keys": set(), "scoped": False, "resume": False,
+        "timeout": 10, "settle": 0, "ping_count": 2, "ping_host": "1.1.1.1",
+        "random_cities": False, "quick_find": True, "chaos_mode": False,
+        "stop_on_success": True, "quality_check": True, "min_speed_mbps": 0.5,
+        "profile_name": "Manual",
+    }
+    w._run({}, opts)
+    # 3 slow rejections auto-disable the speed gate, so route #4 latches cleanly.
+    assert finished and finished[0][0] == "C3 · tcp:443" and finished[0][1] == 4

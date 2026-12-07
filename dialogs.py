@@ -10,6 +10,7 @@ and signatures, so callers and tests that bind `main.App.open_port_dialog` keep 
 """
 
 import os
+import threading
 
 import customtkinter as ctk
 from tkinter import filedialog
@@ -131,3 +132,56 @@ def ask_profile_name(app):
     e.bind("<Return>", lambda _e: ok())
     d.bind("<Escape>", lambda _e: d.destroy())
     d.after(200, e.focus_set)
+
+def open_amneziawg_dialog(app):
+    """Shows the anti-censorship presets the client reports, read off the UI thread.
+
+    The CLI call can take seconds on a cold engine, so the window opens first with a placeholder
+    and the list is filled in when the read comes back. Building it the other way round froze the
+    window before it was ever drawn.
+    """
+    dialog = ctk.CTkToplevel(app)
+    dialog.title(host.vis(host.t("awg_title")))
+    host.place_dialog(dialog, app, 420, 440, top=120)
+    dialog.resizable(False, True)
+
+    host.label(dialog, host.t("awg_title"), 16, bold=True).pack(fill="x", padx=18, pady=(16, 0))
+    host.label(dialog, host.t("awg_tip"), 11, host.MUTED,
+               wraplength=380).pack(fill="x", padx=18, pady=(4, 0))
+
+    body = ctk.CTkScrollableFrame(dialog, fg_color=host.CARD, corner_radius=10,
+                                  border_width=1, border_color=host.BORDER)
+    body.pack(fill="both", expand=True, padx=18, pady=10)
+    placeholder = host.label(body, host.t("awg_loading"), 11, host.MUTED)
+    placeholder.pack(anchor=host.a_start(), padx=10, pady=8)
+
+    def show(presets):
+        """Runs on the Tk thread, via app.post, once the CLI has answered."""
+        if not dialog.winfo_exists():
+            return
+        placeholder.destroy()
+        if not presets:
+            host.label(body, host.t("awg_empty"), 11, host.MUTED,
+                       wraplength=340).pack(anchor=host.a_start(), padx=10, pady=8)
+            return
+        for line in presets:
+            row = host.frame(body, fg_color=host.CARD)
+            row.pack(fill="x", padx=6, pady=2)
+            host.label(row, line, 12).pack(anchor=host.a_start(), padx=4)
+
+    def work():
+        try:
+            presets = app.worker.read_amneziawg_presets()
+        except Exception:
+            presets = []
+        app.post(show, presets)
+
+    threading.Thread(target=work, daemon=True).start()
+
+    def close():
+        dialog.grab_release()
+        dialog.destroy()
+
+    dialog.protocol("WM_DELETE_WINDOW", close)
+    dialog.bind("<Escape>", lambda _e: close())
+    host.primary_button(dialog, host.t("close"), close, height=36).pack(fill="x", padx=18, pady=(0, 16))

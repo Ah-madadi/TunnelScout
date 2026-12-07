@@ -44,7 +44,9 @@ def _stub_gui():
     sys.modules["tkinter.font"].families = lambda root=None: ()
 
     ctk = sys.modules["customtkinter"]
-    for cls in ("CTk", "CTkToplevel", "CTkLabel", "CTkButton", "CTkEntry", "CTkFrame", "CTkProgressBar"):
+    for cls in ("CTk", "CTkToplevel", "CTkLabel", "CTkButton", "CTkEntry", "CTkFrame",
+                "CTkProgressBar", "CTkScrollableFrame", "CTkCheckBox", "CTkSwitch",
+                "CTkSegmentedButton", "CTkComboBox"):
         setattr(ctk, cls, type(cls, (Widget,), {}))
     ctk.set_appearance_mode = ctk.set_default_color_theme = lambda *args, **kwargs: None
 

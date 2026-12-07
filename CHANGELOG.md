@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.7.0
+
+The Windscribe client grew controls, and the app now uses them instead of guessing.
+
+### Added
+
+- **AmneziaWG preset viewer.** A link in the Protocols header lists the anti-censorship presets the
+  installed client offers, read from the CLI. The tip about enabling Protocol Tweaks in Windscribe
+  Preferences is in the window, because the presets do nothing until that switch is on.
+- **Firewall toggle.** A pill showing Firewall On/Off that flips the Windscribe firewall, read from
+  the client rather than remembered: a state this app cannot see is a state it must not claim.
+- **Rotate IP.** Enabled only while connected, because rotating an IP on a dead tunnel is a no-op
+  that looks like a success.
+- **VPN IP and data usage readout** in the sidebar, refreshed when the connection changes.
+- **Quality check** option: after a tunnel works, measure HTTPS speed and keep only the routes that
+  are actually fast.
+- **Per-network Quick Find ranking** and an **HTTPS speed/quality gate** in the backend.
+
+### Changed
+
+- Every Windscribe CLI call runs on a worker thread and paints its result through the UI queue. The
+  status read happens once at startup, delayed past the first paint, and again whenever the
+  connection changes. Reading it inline is what froze the window on a cold engine.
+
+# Changelog
+
 All notable changes to TunnelScout, newest first. Versions follow
 [Semantic Versioning](https://semver.org/): a patch release fixes behaviour without changing how the
 app is used, a minor release adds features, a major release changes or removes something existing

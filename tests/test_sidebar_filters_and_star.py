@@ -57,7 +57,9 @@ class BareApp(main.App):
         for name, value in (("entry_timeout", "25"), ("entry_settle", "2"),
                              ("entry_ping_host", "1.1.1.1"), ("entry_ping_count", "5")):
             setattr(self, name, _Stub(value))
-        for name in ("sw_resume", "sw_random_cities", "sw_chaos", "sw_stop_success"):
+        # Driven by SWITCH_SETTINGS, not a copy of the names: a new option added to the tuple
+        # must not need this stub edited too, which is exactly how this broke.
+        for name, _key in main.SWITCH_SETTINGS:
             setattr(self, name, _Stub(False))
 
 
