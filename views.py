@@ -1,0 +1,388 @@
+"""Table and insight rendering, and the row context menu.
+
+Lifted out of main.py with the same mechanical change as worker.py and widgets.py: theme colours,
+i18n helpers and widget constructors are read through `host` at call time instead of being bare
+globals, so a test that patches main.t or main.BG still affects these functions and the
+high-contrast palette still reaches them.
+
+Every function takes the App instance as its first argument. main.App keeps one-line forwarding
+methods with the same names and signatures, so `app.render_results()` and code that binds
+`main.App.render_results` onto a stub keep working unchanged.
+"""
+
+import tkinter as tk
+
+import i18n
+
+
+host = None     # set by main.py to the main module itself
+
+# Colours are NOT imported from theme: the palette is swapped at runtime by apply_theme(), so a
+# from-import here would freeze the dark values and high contrast would never reach the tables.
+# Every one of these is read as `host.<NAME>` at call time, the same rule widgets.py follows.
+
+
+def render_results(app):
+    """The Results table: filter buttons, the search query, then the rows."""
+    if not hasattr(app, "tree"):
+        return
+    query = app.entry_search.get().strip().lower()
+    ok = sum(1 for r in app.results if r["status"] == "SUCCESS")
+    counts = {"All": len(app.results), "Connected": ok, "Failed": len(app.results) - ok}
+    for name, b in app.filter_buttons.items():
+        active = name == app.result_filter
+        b.configure(text=f"{host.t(app.FILTER_KEYS[name])}  {host.num(counts[name])}",
+                    fg_color=host.ACCENT_SOFT if active else "transparent",
+                    border_color=host.ACCENT_LINE if active else host.BORDER_2,
+                    text_color=host.TEXT if active else host.TEXT_2)
+
+    rows = []
+    for r in app.results:
+        if app.result_filter == "Connected" and r["status"] != "SUCCESS":
+            continue
+        if app.result_filter == "Failed" and r["status"] == "SUCCESS":
+            continue
+        if query and not search_matches(app, r, query):
+            continue
+        rows.append(r)
+    if app.sort_col:
+        rows.sort(key=app.SORT_KEYS[app.sort_col], reverse=app.sort_desc)
+    else:
+        rows.reverse()  # newest first
+
+    app.tree.delete(*app.tree.get_children())
+    # One key set for the whole render. is_starred() rebuilds the row key and scans every starred
+    # entry per call, so a full table was rows x stars key builds on every render - including each
+    # keystroke in the search box. Measured 6.6 ms against 0.4 ms on 1091 rows.
+    starred_keys = {host.route_key(s) for s in app.starred}
+    for n, r in enumerate(rows):
+        tags = ["odd" if n % 2 else "even"]
+        if r["status"] != "SUCCESS":
+            tags.append("muted")
+        name = host.loc_name(r["city"], r["node"])
+        row_route = host.route_from_result(r)
+        if row_route and host.route_key(row_route) in starred_keys:
+            name = f"★  {name}"
+        app.tree_insert(app.tree, str(r["id"]), name,
+                        app.dots.get(r["status"], app.dots["FAILURE"]),
+                        app.result_values(r), tags)
+
+    if not app.results:
+        app.lbl_empty.configure(text=host.t("empty_results"))
+        app.lbl_empty.place(relx=0.5, rely=0.5, anchor="center")
+    elif not rows:
+        app.lbl_empty.configure(text=host.t("empty_filter"))
+        app.lbl_empty.place(relx=0.5, rely=0.5, anchor="center")
+    else:
+        app.lbl_empty.place_forget()
+
+
+def search_haystack(app, r):
+    """The lowercase string a row is searched by, built once and kept next to it.
+
+    Cached on the row dict itself, not in a side table: the cache then lives exactly as long as the
+    row it describes, and a cleared run cannot leave stale entries behind under a reused id.
+    Rebuilt only when the status text it was built from changed, because that text is part of what
+    the query is matched against.
+    """
+    status = app.status_text(r)
+    cached = r.get("_search_haystack")
+    if cached is not None and cached[0] == status:
+        return cached[1]
+    hay = " ".join((host.loc_name(r["city"], r["node"]), r["country"],
+                    f"{r['proto']}:{r['port']}", status)).lower()
+    r["_search_haystack"] = (status, hay)
+    return hay
+
+
+def search_matches(app, r, query):
+    """Every whitespace-separated token has to appear, in any order."""
+    hay = search_haystack(app, r)
+    return all(tok in hay for tok in query.split())
+
+
+def render_starred(app):
+    """Fills the Starred view: server, country, the route, its last result, and the ping."""
+    if not hasattr(app, "starred_tree"):
+        return
+    app.starred_tree.delete(*app.starred_tree.get_children())
+    if not app.starred:
+        app.lbl_starred_empty.configure(text=host.t("starred_empty"))
+        app.lbl_starred_empty.place(relx=0.5, rely=0.5, anchor="center")
+        return
+    app.lbl_starred_empty.place_forget()
+    entries = list(app.starred)
+    if app.starred_sort_col == "tested":
+        # Two passes so the never-tested rows stay at the bottom whichever direction is asked for:
+        # reverse=True on a (bool, stamp) key would put them on top.
+        tested = [r for r in entries if r.get("tested_at")]
+        untested = [r for r in entries if not r.get("tested_at")]
+        tested.sort(key=lambda r: r["tested_at"], reverse=app.starred_sort_desc)
+        entries = tested + untested
+    elif app.starred_sort_col:
+        entries.sort(key=app.starred_sort_key, reverse=app.starred_sort_desc)
+    # Sorted order is not the list order, and equal dicts are indistinguishable by value.
+    true_index = {id(r): i for i, r in enumerate(app.starred)}
+    for n, r in enumerate(entries):
+        route = f"{r['proto']}:{r['port']}" if r["proto"] else "–"
+        ping = f"{r['ping']} {host.t('ms')}" if r.get("ping") is not None else "–"
+        status = app.status_label(r["status"]) if r.get("status") else "–"
+        # A star icon, not a quality dot: a starred route can be old or have no recorded ping,
+        # and a red dot would read as "this route is bad" instead of "this is your saved route".
+        # "never" rather than a dash: a dash next to a column of times reads like a value.
+        tested = r.get("tested_at") or host.t("never_tested")
+        # The iid must be the row itself. list.index(r) returns the FIRST dict equal to r, so
+        # two starred routes with the same fields produced the same iid and one row vanished.
+        app.tree_insert(app.starred_tree, str(true_index.get(id(r), 0)),
+                        f"★  {host.loc_name(r['city'], r['node'])}",
+                        None, (r["country"], route, status, ping, tested),
+                        ("odd" if n % 2 else "even",))
+
+
+def render_best(app):
+    rows = app.best_routes()
+    app.best_tree.delete(*app.best_tree.get_children())
+    for n, r in enumerate(rows[:100], 1):
+        app.tree_insert(app.best_tree, str(r["id"]), f"{n}.  {host.loc_name(r['city'], r['node'])}",
+                        app.dots[host.ping_quality(r["ping"])],
+                        (r["country"], f"{r['proto']}:{r['port']}",
+                         f"{r['ping']:.0f} {host.t('ms')}",
+                         f"{r['loss']:.0f}%" if r["loss"] is not None else "–",
+                         host.t("secs", v=f"{r['duration']:.1f}")),
+                        ("odd" if n % 2 == 0 else "even",))
+
+
+def render_stats(app):
+    total = len(app.results)
+    ok_rows = [r for r in app.results if r["status"] == "SUCCESS"]
+    s = app.stat_labels
+    s["ok"].configure(text=host.num(len(ok_rows)))
+    s["fail"].configure(text=host.num(total - len(ok_rows)))
+    s["rate"].configure(text=f"{len(ok_rows) / total:.0%}" if total else "–")
+    best = app.best_result()
+    s["best"].configure(text=f"{best['ping']:.0f} {host.t('ms')}" if best else "–",
+                        text_color=host.ping_color(best["ping"]) if best else host.TEXT)
+    s["avg"].configure(text=host.t("secs", v=f"{sum(r['duration'] for r in ok_rows) / len(ok_rows):.1f}")
+                       if ok_rows else "–")
+
+
+def render_insights(app):
+    """Per-protocol success rates, updating the rows in place.
+
+    This used to destroy and recreate every row on each finished test. During a sweep that is
+    thousands of widget creations, all to change one percentage - so the rows are built once per
+    protocol and only their text, colour and bar width move afterwards.
+    """
+    stats = {}
+    for r in app.results:
+        s = stats.setdefault(r["proto"], [0, 0])
+        s[1] += 1
+        if r["status"] == "SUCCESS":
+            s[0] += 1
+
+    rows = app.__dict__.setdefault("_insight_rows", {})
+    empty = rows.get(None)
+
+    if not stats:
+        for key, widgets in list(rows.items()):
+            if key is not None:
+                widgets["row"].pack_forget()
+        if empty is None:
+            empty = host.label(app.works_rows, host.t("works_empty"), 11, host.MUTED, wraplength=250)
+            rows[None] = empty
+        empty.pack(anchor=host.a_start(), fill="x")
+        _render_tip(app, stats)
+        return
+
+    if empty is not None:
+        empty.pack_forget()
+
+    ordered = sorted(stats.items(), key=lambda kv: -kv[1][0] / kv[1][1])
+    for proto, (ok, total) in ordered:
+        rate = ok / total
+        entry = rows.get(proto)
+        if entry is None:
+            row = host.frame(app.works_rows, fg_color=host.CARD)
+            top = host.frame(row, fg_color=host.CARD)
+            top.pack(fill="x")
+            name_lbl = host.label(top, host.PROTO_NAMES.get(proto, proto), 12)
+            name_lbl.pack(side=host.start())
+            rate_lbl = host.label(top, "", font=host.mono(11))
+            rate_lbl.pack(side=host.end())
+            count_lbl = host.label(top, "", font=host.mono(11), text_color=host.MUTED)
+            count_lbl.pack(side=host.end(), padx=host.pads(0, 10))
+            bar = host.Bar(row, host.BORDER, host.rate_color(rate), height=6, corner_radius=3)
+            bar.show(rate)
+            bar.pack(fill="x", pady=(4, 0))
+            entry = {"row": row, "rate": rate_lbl, "count": count_lbl, "bar": bar}
+            rows[proto] = entry
+
+        entry["rate"].configure(text=f"{rate:.0%}")
+        entry["count"].configure(text=f"{ok}/{total}")
+        # The colour is the tier, and the bar carries it; only touch it when the tier moves.
+        colour = host.rate_color(rate)
+        if entry.get("colour") != colour:
+            entry["colour"] = colour
+            try:
+                entry["bar"].configure(fg_color=colour)
+            except (tk.TclError, AttributeError):
+                pass
+        try:
+            entry["bar"].show(rate)
+        except (tk.TclError, AttributeError):
+            pass
+
+    # Anything no longer in the data (a cleared run) is parked, not rebuilt later.
+    for proto, entry in list(rows.items()):
+        if proto is not None and proto not in stats:
+            entry["row"].pack_forget()
+            del rows[proto]
+
+    # Keep the visible order matching the ranking without churning unchanged slots.
+    desired = [rows[p]["row"] for p, _ in ordered]
+    try:
+        current = list(app.works_rows.pack_slaves())
+    except Exception:
+        current = None
+    if current != desired:
+        if current is not None:
+            for w in current:
+                w.pack_forget()
+        for w in desired:
+            w.pack(fill="x", pady=(0, 10))
+
+    _render_tip(app, stats)
+
+
+def _render_tip(app, stats):
+    """The "these protocols are struggling" hint, shown only when it has something to say."""
+    weak = [p for p, (ok, total) in stats.items() if total >= 4 and ok / total < 0.4]
+    if weak and len(weak) < len(stats) and not app.worker_running():
+        names = host.t("and").join(host.PROTO_NAMES.get(p, p) for p in weak)
+        app.lbl_tip.configure(text=host.t("tip_one" if len(weak) == 1 else "tip_many", names=names))
+        app.lbl_tip.pack(fill="x", padx=16, pady=(2, 0), before=app.works_pad)
+    else:
+        app.lbl_tip.pack_forget()
+
+
+def on_sort(app, col):
+    if app.sort_col == col:
+        if app.sort_desc:
+            app.sort_col, app.sort_desc = None, False  # third click: back to newest first
+        else:
+            app.sort_desc = True
+    else:
+        app.sort_col, app.sort_desc = col, False
+    for key, text, _, _ in app.RESULT_COLUMNS:
+        arrow = ("  ↓" if app.sort_desc else "  ↑") if key == app.sort_col else ""
+        title = host.vis(host.t(text))
+        app.tree.heading(app.tree_key(key),
+                         text=(arrow.strip() + "  " + title) if arrow and i18n.RTL
+                         else title + arrow)
+    render_results(app)
+
+
+def build_row_menu(app, connect_label, connect_ok, test_label, star_label):
+    """Rebuild the row menu so it contains exactly the entries that apply to this selection.
+
+    Windows Tk accepts entryconfigure(hide=True) and then draws the entry anyway, so "absent" can
+    only be achieved by not adding it. Rebuilding rather than delete()-ing an entry keeps the
+    indices stable - Connect is always 0, Star is 2 with a Test entry between them and 1 without,
+    and tests that address entries by index have a fixed thing to assert.
+    """
+    menu = app.row_menu
+    menu.delete(0, "end")
+    menu.add_command(label=connect_label,
+                     state="normal" if connect_ok else "disabled",
+                     command=lambda: app.connect_selected(app._menu_tree))
+    if test_label:
+        menu.add_command(label=test_label,
+                         command=lambda: app.test_selected_routes(app._menu_tree))
+    menu.add_command(label=star_label, command=lambda: app.star_selected(app._menu_tree))
+    menu.add_separator()
+    menu.add_command(label=host.vis(host.t("menu_copy_route")),
+                     command=lambda: app.copy_selected("route"))
+    menu.add_command(label=host.vis(host.t("menu_copy_row")),
+                     command=lambda: app.copy_selected("row"))
+
+
+def show_row_menu(app, event, tree):
+    row = tree.identify_row(event.y)
+    if not row:
+        return
+    # Right-clicking a row that is already part of a selection must keep that selection: Shift or
+    # Ctrl built it, and a plain selection_set() would throw it away and act on one row.
+    if row not in tree.selection():
+        tree.selection_set(row)
+    tree.focus(row)
+    app._menu_tree = tree
+    picked = len(tree.selection())
+    # The entry always names the server a click will use - the one under the cursor. On a single
+    # row that confirms the target; with five rows selected it is the only thing that says which
+    # of them the click means, and Tk on Windows cannot grey a menu entry to say "disabled", so
+    # the wording has to carry it. While a run is going the same wording stays and the click is
+    # refused in connect_result, which already reports that a run is in progress.
+    under = app.result_at(tree, row)
+    place = host.loc_name(under["city"], under.get("node", "")) if under else host.t("this_route")
+    # The label must describe what the click will do: star unless every selected row is starred.
+    if tree is getattr(app, "starred_tree", None):
+        picked_rows = [app.starred[int(i)] for i in tree.selection()
+                       if i.isdigit() and int(i) < len(app.starred)]
+    else:
+        picked_rows = [app.results[int(i)] for i in tree.selection()
+                       if i.isdigit() and int(i) < len(app.results)]
+    # "Test" runs the selected routes, so it is a scope action: on one row it is a slower synonym
+    # for Connect and is left out entirely. Routeless favourites (a synced server with no protocol
+    # yet) cannot be tested, so only the rows that name a route count.
+    runnable = sum(1 for r in picked_rows if r.get("proto") and r.get("port"))
+    # A routeless favourite has no route_key, so it cannot answer "is every row starred?". Drop the
+    # empty ones instead of passing {}: route_key({}) raises KeyError and opening the menu on such a
+    # row closed the whole app.
+    keys = {host.route_key(route) for route in (host.route_from_result(r) for r in picked_rows) if route}
+    all_starred = bool(keys) and all(
+        any(host.route_key(s) == k for s in app.starred) for k in keys)
+    star_key = ("menu_unstar_n" if all_starred else "menu_star_n") if picked > 1 \
+        else ("menu_unstar" if all_starred else "menu_star")
+    # Through the app, not this module: tests replace App.build_row_menu with a recorder, and a
+    # direct call here would quietly build the real menu on top of their stub.
+    app.build_row_menu(
+        connect_label=host.vis(host.t("menu_connect", place=place)),
+        connect_ok=not app.worker.running,
+        test_label=host.vis(host.t("menu_test_n", n=host.num(runnable))) if runnable > 1 else None,
+        star_label=host.vis(host.t(star_key, n=host.num(picked))))
+    try:
+        app.row_menu.tk_popup(event.x_root, event.y_root)
+    finally:
+        app.row_menu.grab_release()
+
+
+def copy_selected(app, what):
+    """Copies one row, or every selected row when several are picked."""
+    tree = app._menu_tree
+    sel = tree.selection()
+    if tree is getattr(app, "starred_tree", None):
+        rows = [app.starred[int(i)] for i in sel if i.isdigit() and int(i) < len(app.starred)]
+    else:
+        rows = [app.results[int(i)] for i in sel if i.isdigit() and int(i) < len(app.results)]
+    if not rows:
+        return
+    if what == "route":
+        # One route per line: this is what the user pastes into a message or a note.
+        text = "\n".join(
+            f"{r['city']}  {r['proto']}:{r['port']}" if r.get("proto")
+            else f"{r['city']}  (no route)" for r in rows)
+    else:
+        lines = []
+        for r in rows:
+            if tree is getattr(app, "starred_tree", None):
+                route = f"{r['proto']}:{r['port']}" if r.get("proto") else "–"
+                ping = f"{r['ping']} {host.t('ms')}" if r.get("ping") is not None else "–"
+                lines.append("\t".join((host.loc_name(r["city"], r["node"]), r["country"], route,
+                                        app.status_label(r["status"]) if r.get("status") else "–",
+                                        ping)))
+            else:
+                lines.append("\t".join((host.loc_name(r["city"], r["node"]),) + app.result_values(r)))
+        text = "\n".join(lines)
+    app.clipboard_clear()
+    app.clipboard_append(text)
+    app.toast(host.t("copied"), "success", ms=1800)

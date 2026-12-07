@@ -1243,6 +1243,35 @@ def test_the_pill_arrows_point_the_right_way_in_both_languages():
 # v1.5.4: the entrypoint namespace
 # ---------------------------------------------------------------------------
 
+_HOST_STACK = []
+
+
+def _remember_hosts():
+    """Record where each host pointer should point, so a test can put it back.
+
+    Executing the module body as __main__ re-points theme/worker/widgets/views at a throwaway
+    namespace. Left that way, every later test patches `main` while these modules read the dead
+    entry module - which shows up as an unrelated failure a file later.
+    """
+    module = sys.modules.get("main")
+    if module is None:
+        return
+    _HOST_STACK.append({n: getattr(getattr(module, n), "host", None)
+                        for n in ("_theme", "_worker", "_widgets", "_views",
+                                  "_dialogs", "_probe") if hasattr(module, n)})
+
+
+@pytest.fixture(autouse=True)
+def _restore_hosts_after_each_test():
+    yield
+    if not _HOST_STACK:
+        return
+    module = sys.modules.get("main")
+    if module is not None:
+        for name, host in _HOST_STACK.pop().items():
+            if host is not None:
+                setattr(getattr(module, name), "host", host)
+
 def _run_as_main(tmp_path):
     """Executes main.py in a namespace named __main__, without opening a window.
 
@@ -1263,6 +1292,7 @@ def _run_as_main(tmp_path):
 
     entry = types.ModuleType("__main__")
     entry.__file__ = str(probe)
+    _remember_hosts()
     sys.modules["__main__"] = entry
     exec(compile(probe.read_text(encoding="utf-8"), str(probe), "exec"), entry.__dict__)
     return entry

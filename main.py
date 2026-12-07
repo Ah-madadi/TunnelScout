@@ -35,8 +35,14 @@ import db as _db
 import diagnostics as diag
 import network as _net
 import worker as _worker
+import views as _views
+import dialogs as _dialogs
+import probe as _probe
 import theme as _theme
-from theme import (ACCENT, ACCENT_HOVER, ACCENT_LINE, ACCENT_SOFT, BAD, BAD_HOVER, BAD_LINE,
+# ACCENT_LINE / ACCENT_SOFT moved to views.py, which reads them through `host` (this module).
+# They stay imported here for the same reason CHIP does: the name has to exist on the host.
+from theme import (ACCENT, ACCENT_HOVER, ACCENT_LINE, ACCENT_SOFT,  # noqa: F401
+                    BAD, BAD_HOVER, BAD_LINE,
                     # CHIP / CHIP_TEXT are not used in this file: widgets.py reads them through
                     # host, and that host is this module. Without the import the entrypoint
                     # namespace never has them: AttributeError on 'CHIP' at startup.
@@ -138,6 +144,9 @@ REPORTS_DIR = os.path.join(APP_PATH, "reports")
 LOG_FILE = os.path.join(APP_PATH, "tunnelscout.log")
 LOG_MAX_BYTES = 2 * 1024 * 1024   # one rotated copy is kept; a run's log is a few hundred KB
 
+_views.host = sys.modules[__name__]
+_dialogs.host = sys.modules[__name__]
+_probe.host = sys.modules[__name__]
 _worker.host = sys.modules[__name__]
 _widgets.host = sys.modules[__name__]
 _theme.host = sys.modules[__name__]
@@ -687,6 +696,7 @@ class App(ctk.CTk):
         # the same as rebuilding one they are, and during a 7,000-route sweep that is most of the
         # work: only the visible table is redrawn, the rest are marked and drawn on the way in.
         self._dirty_views = set()
+        self._search_after = None   # pending debounced search redraw
         self.step = None
         self.run = None
         self.connected_to = None
@@ -1441,7 +1451,7 @@ class App(ctk.CTk):
         self.entry_search = entry(self.results_tools, height=30, width=90, fg_color=DEEP,
                                   placeholder_text=t("search_results"))
         self.entry_search.pack(side=start(), fill="x", expand=True)
-        self.entry_search.bind("<KeyRelease>", lambda _e: self.render_results())
+        self.entry_search.bind("<KeyRelease>", lambda _e: self.schedule_search())
         Tooltip(self.entry_search, t("search_tip"))
         self.filter_buttons = {}
         for name, key in self.FILTER_KEYS.items():
@@ -2189,393 +2199,8 @@ class App(ctk.CTk):
         if not self.worker_running():
             self.render_hero()
 
-    def best_routes(self):
-        return diag.rank_best_routes(self.results, per_country=self.__dict__.get("best_per_country", False))
-
-    def toggle_best_per_country(self):
-        self.best_per_country = bool(self.sw_best_country.get())
-        self.save_all_config()
-        # The switch lives on this tab, so the table is redrawn now: the user is watching it.
-        self.render_best()
-
-    def best_result(self):
-        rows = diag.rank_best_routes(self.results, per_country=False)
-        return rows[0] if rows else None
-
-    @staticmethod
-    def status_label(status):
-        key = f"status_{status}"
-        return t(key) if key in i18n.STRINGS else status
-
-    @classmethod
-    def status_text(cls, r):
-        """The Status column: one clean word, nothing else.
-
-        The failure reason used to be appended here ("Timed out · Handshake blocked"), which made
-        the widest column in the table wrap and pushed the ping and loss columns out of view. The
-        reason is still diagnosed and stored - it goes to the log, the database, the CSV and the
-        support report - but the table shows the verdict only.
-        """
-        return cls.status_label(r["status"])
-
-    def result_values(self, r):
-        return (r["country"], f"{r['proto']}:{r['port']}", self.status_text(r),
-                t("secs", v=f"{r['duration']:.1f}") if r["status"] == "SUCCESS" else "–",
-                f"{r['ping']:.0f} {t('ms')}" if r["ping"] is not None else "–",
-                f"{r['loss']:.0f}%" if r["loss"] is not None else "–")
-
-    def render_results(self):
-        if not hasattr(self, "tree"):
-            return
-        query = self.entry_search.get().strip().lower()
-        ok = sum(1 for r in self.results if r["status"] == "SUCCESS")
-        counts = {"All": len(self.results), "Connected": ok, "Failed": len(self.results) - ok}
-        for name, b in self.filter_buttons.items():
-            active = name == self.result_filter
-            b.configure(text=f"{t(self.FILTER_KEYS[name])}  {num(counts[name])}",
-                        fg_color=ACCENT_SOFT if active else "transparent",
-                        border_color=ACCENT_LINE if active else BORDER_2, text_color=TEXT if active else TEXT_2)
-
-        rows = []
-        for r in self.results:
-            if self.result_filter == "Connected" and r["status"] != "SUCCESS":
-                continue
-            if self.result_filter == "Failed" and r["status"] == "SUCCESS":
-                continue
-            if query:
-                hay = f"{loc_name(r['city'], r['node'])} {r['country']} {r['proto']}:{r['port']} " \
-                      f"{self.status_text(r)}".lower()
-                if not all(tok in hay for tok in query.split()):
-                    continue
-            rows.append(r)
-        if self.sort_col:
-            rows.sort(key=self.SORT_KEYS[self.sort_col], reverse=self.sort_desc)
-        else:
-            rows.reverse()  # newest first
-
-        self.tree.delete(*self.tree.get_children())
-        # One key set for the whole render. is_starred() rebuilds the row key and scans every
-        # starred entry per call, so a full table was rows x stars key builds on every render -
-        # including each keystroke in the search box. Measured 6.6 ms against 0.4 ms on 1091 rows.
-        starred_keys = {route_key(s) for s in self.starred}
-        for n, r in enumerate(rows):
-            tags = ["odd" if n % 2 else "even"]
-            if r["status"] != "SUCCESS":
-                tags.append("muted")
-            name = loc_name(r["city"], r["node"])
-            row_route = route_from_result(r)
-            if row_route and route_key(row_route) in starred_keys:
-                name = f"★  {name}"
-            # get(), not []: one unexpected status must not take the whole table down.
-            self.tree_insert(self.tree, str(r["id"]), name,
-                             self.dots.get(r["status"], self.dots["FAILURE"]),
-                             self.result_values(r), tags)
-
-        if not self.results:
-            self.lbl_empty.configure(text=t("empty_results"))
-            self.lbl_empty.place(relx=0.5, rely=0.5, anchor="center")
-        elif not rows:
-            self.lbl_empty.configure(text=t("empty_filter"))
-            self.lbl_empty.place(relx=0.5, rely=0.5, anchor="center")
-        else:
-            self.lbl_empty.place_forget()
-
-    def render_starred(self):
-        """Fills the Starred view: server, country, the route, its last result, and the ping."""
-        if not hasattr(self, "starred_tree"):
-            return
-        self.starred_tree.delete(*self.starred_tree.get_children())
-        if not self.starred:
-            self.lbl_starred_empty.configure(text=t("starred_empty"))
-            self.lbl_starred_empty.place(relx=0.5, rely=0.5, anchor="center")
-            return
-        self.lbl_starred_empty.place_forget()
-        entries = list(self.starred)
-        if self.starred_sort_col == "tested":
-            # Two passes so the never-tested rows stay at the bottom whichever direction is asked for:
-            # reverse=True on a (bool, stamp) key would put them on top.
-            tested = [r for r in entries if r.get("tested_at")]
-            untested = [r for r in entries if not r.get("tested_at")]
-            tested.sort(key=lambda r: r["tested_at"], reverse=self.starred_sort_desc)
-            entries = tested + untested
-        elif self.starred_sort_col:
-            entries.sort(key=self.starred_sort_key, reverse=self.starred_sort_desc)
-        # Sorted order is not the list order, and equal dicts are indistinguishable by value.
-        true_index = {id(r): i for i, r in enumerate(self.starred)}
-        for n, r in enumerate(entries):
-            route = f"{r['proto']}:{r['port']}" if r["proto"] else "–"
-            ping = f"{r['ping']} {t('ms')}" if r.get("ping") is not None else "–"
-            status = self.status_label(r["status"]) if r.get("status") else "–"
-            # A star icon, not a quality dot: a starred route can be old or have no recorded ping,
-            # and a red dot would read as "this route is bad" instead of "this is your saved route".
-            # "never" rather than a dash: a dash next to a column of times reads like a value.
-            tested = r.get("tested_at") or t("never_tested")
-            # The iid must be the row itself. list.index(r) returns the FIRST dict equal to r, so
-            # two starred routes with the same fields produced the same iid and one row vanished.
-            self.tree_insert(self.starred_tree, str(true_index.get(id(r), 0)),
-                             f"★  {loc_name(r['city'], r['node'])}",
-                             None, (r["country"], route, status, ping, tested),
-                             ("odd" if n % 2 else "even",))
-
-    def starred_sort_key(self, r):
-        col = self.starred_sort_col
-        if col == "#0":
-            return (r["city"].lower(), r["node"].lower())
-        if col == "country":
-            return r["country"].lower()
-        if col == "route":
-            return (r["proto"] or "", int(r["port"] or 0))
-        if col == "status":
-            return r.get("status") or ""
-        return r["ping"] if r.get("ping") is not None else float("inf")
-
-    def on_starred_sort(self, col):
-        """Same three-state cycle as the Results table: ascending, descending, newest first."""
-        if self.starred_sort_col == col:
-            if self.starred_sort_desc:
-                self.starred_sort_col, self.starred_sort_desc = None, False
-            else:
-                self.starred_sort_desc = True
-        else:
-            self.starred_sort_col, self.starred_sort_desc = col, False
-        for key, text, _, _ in self.STARRED_COLUMNS:
-            arrow = ("  ↓" if self.starred_sort_desc else "  ↑") if key == self.starred_sort_col else ""
-            title = vis(t(text))
-            self.starred_tree.heading(self.tree_key(key),
-                                      text=(arrow.strip() + "  " + title) if arrow and i18n.RTL
-                                      else title + arrow)
-        self.render_starred()
-
-    def render_best(self):
-        rows = self.best_routes()
-        self.best_tree.delete(*self.best_tree.get_children())
-        for n, r in enumerate(rows[:100], 1):
-            self.tree_insert(self.best_tree, str(r["id"]), f"{n}.  {loc_name(r['city'], r['node'])}",
-                             self.dots[ping_quality(r["ping"])],
-                             (r["country"], f"{r['proto']}:{r['port']}", f"{r['ping']:.0f} {t('ms')}",
-                              f"{r['loss']:.0f}%" if r["loss"] is not None else "–",
-                              t("secs", v=f"{r['duration']:.1f}")),
-                             ("odd" if n % 2 == 0 else "even",))
-
-    def render_stats(self):
-        total = len(self.results)
-        ok_rows = [r for r in self.results if r["status"] == "SUCCESS"]
-        s = self.stat_labels
-        s["ok"].configure(text=num(len(ok_rows)))
-        s["fail"].configure(text=num(total - len(ok_rows)))
-        s["rate"].configure(text=f"{len(ok_rows) / total:.0%}" if total else "–")
-        best = self.best_result()
-        s["best"].configure(text=f"{best['ping']:.0f} {t('ms')}" if best else "–",
-                            text_color=ping_color(best["ping"]) if best else TEXT)
-        s["avg"].configure(text=t("secs", v=f"{sum(r['duration'] for r in ok_rows) / len(ok_rows):.1f}")
-                           if ok_rows else "–")
-
-    def render_insights(self):
-        """Per-protocol success rates, updating the rows in place.
-
-        This used to destroy and recreate every row on each finished test. During a sweep that is
-        thousands of widget creations, all to change one percentage - so the rows are built once per
-        protocol and only their text, colour and bar width move afterwards.
-        """
-        stats = {}
-        for r in self.results:
-            s = stats.setdefault(r["proto"], [0, 0])
-            s[1] += 1
-            if r["status"] == "SUCCESS":
-                s[0] += 1
-
-        rows = self.__dict__.setdefault("_insight_rows", {})
-        empty = rows.get(None)
-
-        if not stats:
-            for key, widgets in list(rows.items()):
-                if key is not None:
-                    widgets["row"].pack_forget()
-            if empty is None:
-                empty = label(self.works_rows, t("works_empty"), 11, MUTED, wraplength=250)
-                rows[None] = empty
-            empty.pack(anchor=a_start(), fill="x")
-            self._render_tip(stats)
-            return
-
-        if empty is not None:
-            empty.pack_forget()
-
-        ordered = sorted(stats.items(), key=lambda kv: -kv[1][0] / kv[1][1])
-        for proto, (ok, total) in ordered:
-            rate = ok / total
-            entry = rows.get(proto)
-            if entry is None:
-                row = frame(self.works_rows, fg_color=CARD)
-                top = frame(row, fg_color=CARD)
-                top.pack(fill="x")
-                name_lbl = label(top, PROTO_NAMES.get(proto, proto), 12)
-                name_lbl.pack(side=start())
-                rate_lbl = label(top, "", font=mono(11))
-                rate_lbl.pack(side=end())
-                count_lbl = label(top, "", font=mono(11), text_color=MUTED)
-                count_lbl.pack(side=end(), padx=pads(0, 10))
-                bar = Bar(row, BORDER, rate_color(rate), height=6, corner_radius=3)
-                bar.show(rate)
-                bar.pack(fill="x", pady=(4, 0))
-                entry = {"row": row, "rate": rate_lbl, "count": count_lbl, "bar": bar}
-                rows[proto] = entry
-
-            entry["rate"].configure(text=f"{rate:.0%}")
-            entry["count"].configure(text=f"{ok}/{total}")
-            # The colour is the tier, and the bar carries it; only touch it when the tier moves.
-            colour = rate_color(rate)
-            if entry.get("colour") != colour:
-                entry["colour"] = colour
-                try:
-                    entry["bar"].configure(fg_color=colour)
-                except (tk.TclError, AttributeError):
-                    pass
-            try:
-                entry["bar"].show(rate)
-            except (tk.TclError, AttributeError):
-                pass
-
-        # Anything no longer in the data (a cleared run) is parked, not rebuilt later.
-        for proto, entry in list(rows.items()):
-            if proto is not None and proto not in stats:
-                entry["row"].pack_forget()
-                del rows[proto]
-
-        # Keep the visible order matching the ranking without churning unchanged slots.
-        desired = [rows[p]["row"] for p, _ in ordered]
-        try:
-            current = list(self.works_rows.pack_slaves())
-        except Exception:
-            current = None
-        if current != desired:
-            if current is not None:
-                for w in current:
-                    w.pack_forget()
-            for w in desired:
-                w.pack(fill="x", pady=(0, 10))
-
-        self._render_tip(stats)
-
-    def _render_tip(self, stats):
-        """The "these protocols are struggling" hint, shown only when it has something to say."""
-        weak = [p for p, (ok, total) in stats.items() if total >= 4 and ok / total < 0.4]
-        if weak and len(weak) < len(stats) and not self.worker_running():
-            names = t("and").join(PROTO_NAMES.get(p, p) for p in weak)
-            self.lbl_tip.configure(text=t("tip_one" if len(weak) == 1 else "tip_many", names=names))
-            self.lbl_tip.pack(fill="x", padx=16, pady=(2, 0), before=self.works_pad)
-        else:
-            self.lbl_tip.pack_forget()
-
-    def on_sort(self, col):
-        if self.sort_col == col:
-            if self.sort_desc:
-                self.sort_col, self.sort_desc = None, False  # third click: back to newest first
-            else:
-                self.sort_desc = True
-        else:
-            self.sort_col, self.sort_desc = col, False
-        for key, text, _, _ in self.RESULT_COLUMNS:
-            arrow = ("  ↓" if self.sort_desc else "  ↑") if key == self.sort_col else ""
-            title = vis(t(text))
-            self.tree.heading(self.tree_key(key), text=(arrow.strip() + "  " + title) if arrow and i18n.RTL
-                              else title + arrow)
-        self.render_results()
-
-    def result_at(self, tree, iid):
-        """The result a tree item id points at, or None.
-
-        Item ids are the index into self.results / self.starred, but they are not in display order,
-        so nothing may infer a row from its position in the widget.
-        """
-        if not iid or not str(iid).isdigit():
-            return None
-        idx = int(iid)
-        if tree is getattr(self, "starred_tree", None):
-            return self.starred[idx] if 0 <= idx < len(self.starred) else None
-        return self.results[idx] if 0 <= idx < len(self.results) else None
-
-    def selected_result(self, tree):
-        sel = tree.selection()
-        if not sel:
-            return None
-        # The row the user right-clicked is the one they mean, and it is the focus row. Treeview keeps
-        # `sel[0]` in click order, so on a multi-selection it is whichever row was clicked first - not
-        # the one under the cursor.
-        return self.result_at(tree, tree.focus() or sel[0])
-
-    VK_A = 65          # Windows virtual-key code for the A key, the same on every keyboard layout
-
-    def _on_ctrl_a_table(self, event):
-        """Ctrl+A for the tables of the main window.
-
-        Three things make this less obvious than it looks.
-
-        The key is matched by virtual-key code, not by character: Tk resolves <Control-a> against the
-        layout, so under a Persian or Russian keyboard the key arrives as a different keysym and the
-        shortcut quietly does nothing. Key code 65 is the A key on every Windows layout.
-
-        `bind_all` is what makes the shortcut reach a widget that neither a per-tree nor a per-window
-        binding covers, but it also fires while a dialog is open - and then it would select rows in
-        the window behind the dialog. The owner of the key is checked, not the widget, because a
-        widget inside a dialog still reports the dialog's toplevel.
-
-        In the search box the key must still mean "select my text", so an entry with the focus is
-        left alone.
-        """
-        if event.keycode != self.VK_A or not (event.state & 0x4):     # 0x4 = Ctrl
-            return None
-        try:
-            owner = event.widget.winfo_toplevel()
-        except AttributeError:
-            owner = None
-        if owner is not None and owner is not self:
-            return None                      # a dialog owns the key; its own bindings handle it
-        # The widget the key came from is authoritative. focus_get() returns None whenever the
-        # window has not got the keyboard focus (another app in front, a freshly opened window),
-        # and then Ctrl+A in the search box fell through and selected table rows, not the text.
-        focused = self.focus_get()
-        # ttk.Entry and tk.Entry are unrelated classes; both mean "the user is typing".
-        if is_text_widget(event.widget) or is_text_widget(focused):
-            return None                      # let the entry do its own select-all
-        trees = (self.tree, self.best_tree, self.starred_tree)
-        for tree in trees:
-            if (focused is tree or (focused is not None and str(focused).startswith(str(tree)))) \
-                    and tree.winfo_ismapped():
-                self.select_all_rows(tree)
-                return "break"
-        # No table has the focus. Use the tab the user is actually looking at: after switching tabs
-        # the keyboard focus stays on whichever table was clicked last, which may now be hidden.
-        if self.view == "Starred":
-            self.select_all_rows(self.starred_tree)
-        elif self.view == "Best routes":
-            self.select_all_rows(self.best_tree)
-        else:
-            self.select_all_rows(self.tree)
-        return "break"
-
-    def select_all_rows(self, tree):
-        """Ctrl+A in a results table: select every row currently listed."""
-        rows = tree.get_children()
-        if rows:
-            tree.selection_set(tuple(rows))
-        return "break"
-
-    def forget_client_favourites(self):
-        """Drop from client_favs any server with no starred route left.
-
-        client_favs is what the favourites filter reads and what survives a restart, so a server that
-        lost its last starred route must leave it too. Without this the server stayed in the filter and
-        came back as a protocol-less entry on the next start - a favourite the user had already removed,
-        with no way to tell it apart from one added in the client.
-        """
-        still = {f"{s['country']}|{s['city']}|{s['node']}" for s in self.starred
-                 if s.get("country") and s.get("node")}
-        self.client_favs = {k for k in self.client_favs if k in still}
-
     def star_selected(self, tree):
         """Star every selected row, or unstar all of them if they are already starred.
-
         This used to toggle row by row, so a mixed selection (some starred, some not) flipped every
         entry: the starred ones lost their star and the others gained one. One action, one direction:
         if any row is unstarred the whole selection is starred, otherwise it is cleared.
@@ -2638,106 +2263,207 @@ class App(ctk.CTk):
         self._refresh_view("Results")
         self._refresh_view("Starred")
 
-    def build_row_menu(self, connect_label, connect_ok, test_label, star_label):
-        """Rebuild the row menu so it contains exactly the entries that apply to this selection.
-
-        Windows Tk accepts entryconfigure(hide=True) and then draws the entry anyway, so "absent" can
-        only be achieved by not adding it. Rebuilding rather than delete()-ing an entry keeps the
-        indices stable - Connect is always 0, Star is 2 with a Test entry between them and 1 without,
-        and tests that address entries by index have a fixed thing to assert.
+    def forget_client_favourites(self):
+        """Drop from client_favs any server with no starred route left.
+        client_favs is what the favourites filter reads and what survives a restart, so a server that
+        lost its last starred route must leave it too. Without this the server stayed in the filter and
+        came back as a protocol-less entry on the next start - a favourite the user had already removed,
+        with no way to tell it apart from one added in the client.
         """
-        menu = self.row_menu
-        menu.delete(0, "end")
-        menu.add_command(label=connect_label,
-                         state="normal" if connect_ok else "disabled",
-                         command=lambda: self.connect_selected(self._menu_tree))
-        if test_label:
-            menu.add_command(label=test_label,
-                             command=lambda: self.test_selected_routes(self._menu_tree))
-        menu.add_command(label=star_label, command=lambda: self.star_selected(self._menu_tree))
-        menu.add_separator()
-        menu.add_command(label=vis(t("menu_copy_route")),
-                         command=lambda: self.copy_selected("route"))
-        menu.add_command(label=vis(t("menu_copy_row")),
-                         command=lambda: self.copy_selected("row"))
+        still = {f"{s['country']}|{s['city']}|{s['node']}" for s in self.starred
+                 if s.get("country") and s.get("node")}
+        self.client_favs = {k for k in self.client_favs if k in still}
+
+    SEARCH_DELAY_MS = 120    # long enough to swallow a burst of keys, short enough to feel live
+
+    def schedule_search(self):
+        """Redraws the Results table soon, not now.
+
+        Every keystroke used to rebuild the whole Treeview: on a 5,000-route run that is a visible
+        stutter while typing. The redraw is coalesced so a burst of keys costs one render. Calls to
+        render_results() itself are untouched - only typing goes through here.
+        """
+        pending = self.__dict__.get("_search_after")
+        if pending is not None:
+            try:
+                self.after_cancel(pending)
+            except (tk.TclError, AttributeError):
+                pass
+        self._search_after = self.after(self.SEARCH_DELAY_MS, self._run_scheduled_search)
+
+    def _run_scheduled_search(self):
+        self._search_after = None
+        self.render_results()
+
+    def best_routes(self):
+        return diag.rank_best_routes(self.results, per_country=self.__dict__.get("best_per_country", False))
+
+    def toggle_best_per_country(self):
+        self.best_per_country = bool(self.sw_best_country.get())
+        self.save_all_config()
+        # The switch lives on this tab, so the table is redrawn now: the user is watching it.
+        self.render_best()
+
+    def best_result(self):
+        rows = diag.rank_best_routes(self.results, per_country=False)
+        return rows[0] if rows else None
+
+    @staticmethod
+    def status_label(status):
+        key = f"status_{status}"
+        return t(key) if key in i18n.STRINGS else status
+
+    @classmethod
+    def status_text(cls, r):
+        """The Status column: one clean word, nothing else.
+
+        The failure reason used to be appended here ("Timed out · Handshake blocked"), which made
+        the widest column in the table wrap and pushed the ping and loss columns out of view. The
+        reason is still diagnosed and stored - it goes to the log, the database, the CSV and the
+        support report - but the table shows the verdict only.
+        """
+        return cls.status_label(r["status"])
+
+    def result_values(self, r):
+        return (r["country"], f"{r['proto']}:{r['port']}", self.status_text(r),
+                t("secs", v=f"{r['duration']:.1f}") if r["status"] == "SUCCESS" else "–",
+                f"{r['ping']:.0f} {t('ms')}" if r["ping"] is not None else "–",
+                f"{r['loss']:.0f}%" if r["loss"] is not None else "–")
+
+    # ---------------- tables and the row menu: implemented in views.py ----------------
+    # Thin forwarders on purpose. Tests bind these onto stubs (`show_row_menu = main.App.show_row_menu`),
+    # inspect the class for them, and drive them directly, so the names and signatures live here
+    # while the widgets they build live in views.py.
+
+    def render_results(self):
+        _views.render_results(self)
+
+    def render_starred(self):
+        _views.render_starred(self)
+
+    def starred_sort_key(self, r):
+        col = self.starred_sort_col
+        if col == "#0":
+            return (r["city"].lower(), r["node"].lower())
+        if col == "country":
+            return r["country"].lower()
+        if col == "route":
+            return (r["proto"] or "", int(r["port"] or 0))
+        if col == "status":
+            return r.get("status") or ""
+        return r["ping"] if r.get("ping") is not None else float("inf")
+    def on_starred_sort(self, col):
+        """Same three-state cycle as the Results table: ascending, descending, newest first."""
+        if self.starred_sort_col == col:
+            if self.starred_sort_desc:
+                self.starred_sort_col, self.starred_sort_desc = None, False
+            else:
+                self.starred_sort_desc = True
+        else:
+            self.starred_sort_col, self.starred_sort_desc = col, False
+        for key, text, _, _ in self.STARRED_COLUMNS:
+            arrow = ("  ↓" if self.starred_sort_desc else "  ↑") if key == self.starred_sort_col else ""
+            title = vis(t(text))
+            self.starred_tree.heading(self.tree_key(key),
+                                      text=(arrow.strip() + "  " + title) if arrow and i18n.RTL
+                                      else title + arrow)
+        self.render_starred()
+
+    def render_best(self):
+        _views.render_best(self)
+
+    def render_stats(self):
+        _views.render_stats(self)
+
+    def render_insights(self):
+        _views.render_insights(self)
+
+    def _render_tip(self, stats):
+        _views._render_tip(self, stats)
+
+    def result_at(self, tree, iid):
+        """The result a tree item id points at, or None.
+        Item ids are the index into self.results / self.starred, but they are not in display order,
+        so nothing may infer a row from its position in the widget.
+        """
+        if not iid or not str(iid).isdigit():
+            return None
+        idx = int(iid)
+        if tree is getattr(self, "starred_tree", None):
+            return self.starred[idx] if 0 <= idx < len(self.starred) else None
+        return self.results[idx] if 0 <= idx < len(self.results) else None
+    def selected_result(self, tree):
+        sel = tree.selection()
+        if not sel:
+            return None
+        # The row the user right-clicked is the one they mean, and it is the focus row. Treeview keeps
+        # `sel[0]` in click order, so on a multi-selection it is whichever row was clicked first - not
+        # the one under the cursor.
+        return self.result_at(tree, tree.focus() or sel[0])
+    VK_A = 65          # Windows virtual-key code for the A key, the same on every keyboard layout
+
+    def _on_ctrl_a_table(self, event):
+        """Ctrl+A for the tables of the main window.
+        Three things make this less obvious than it looks.
+        The key is matched by virtual-key code, not by character: Tk resolves <Control-a> against the
+        layout, so under a Persian or Russian keyboard the key arrives as a different keysym and the
+        shortcut quietly does nothing. Key code 65 is the A key on every Windows layout.
+        `bind_all` is what makes the shortcut reach a widget that neither a per-tree nor a per-window
+        binding covers, but it also fires while a dialog is open - and then it would select rows in
+        the window behind the dialog. The owner of the key is checked, not the widget, because a
+        widget inside a dialog still reports the dialog's toplevel.
+        In the search box the key must still mean "select my text", so an entry with the focus is
+        left alone.
+        """
+        if event.keycode != self.VK_A or not (event.state & 0x4):     # 0x4 = Ctrl
+            return None
+        try:
+            owner = event.widget.winfo_toplevel()
+        except AttributeError:
+            owner = None
+        if owner is not None and owner is not self:
+            return None                      # a dialog owns the key; its own bindings handle it
+        # The widget the key came from is authoritative. focus_get() returns None whenever the
+        # window has not got the keyboard focus (another app in front, a freshly opened window),
+        # and then Ctrl+A in the search box fell through and selected table rows, not the text.
+        focused = self.focus_get()
+        # ttk.Entry and tk.Entry are unrelated classes; both mean "the user is typing".
+        if is_text_widget(event.widget) or is_text_widget(focused):
+            return None                      # let the entry do its own select-all
+        trees = (self.tree, self.best_tree, self.starred_tree)
+        for tree in trees:
+            if (focused is tree or (focused is not None and str(focused).startswith(str(tree)))) \
+                    and tree.winfo_ismapped():
+                self.select_all_rows(tree)
+                return "break"
+        # No table has the focus. Use the tab the user is actually looking at: after switching tabs
+        # the keyboard focus stays on whichever table was clicked last, which may now be hidden.
+        if self.view == "Starred":
+            self.select_all_rows(self.starred_tree)
+        elif self.view == "Best routes":
+            self.select_all_rows(self.best_tree)
+        else:
+            self.select_all_rows(self.tree)
+        return "break"
+
+    def select_all_rows(self, tree):
+        """Ctrl+A in a results table: select every row currently listed."""
+        rows = tree.get_children()
+        if rows:
+            tree.selection_set(tuple(rows))
+        return "break"
+
+    def on_sort(self, col):
+        _views.on_sort(self, col)
+
+    def build_row_menu(self, connect_label, connect_ok, test_label, star_label):
+        _views.build_row_menu(self, connect_label, connect_ok, test_label, star_label)
 
     def show_row_menu(self, event, tree):
-        row = tree.identify_row(event.y)
-        if not row:
-            return
-        # Right-clicking a row that is already part of a selection must keep that selection: Shift or
-        # Ctrl built it, and a plain selection_set() would throw it away and act on one row.
-        if row not in tree.selection():
-            tree.selection_set(row)
-        tree.focus(row)
-        self._menu_tree = tree
-        picked = len(tree.selection())
-        # The entry always names the server a click will use - the one under the cursor. On a single
-        # row that confirms the target; with five rows selected it is the only thing that says which
-        # of them the click means, and Tk on Windows cannot grey a menu entry to say "disabled", so
-        # the wording has to carry it. While a run is going the same wording stays and the click is
-        # refused in connect_result, which already reports that a run is in progress.
-        under = self.result_at(tree, row)
-        place = loc_name(under["city"], under.get("node", "")) if under else t("this_route")
-        # The label must describe what the click will do: star unless every selected row is starred.
-        if tree is getattr(self, "starred_tree", None):
-            picked_rows = [self.starred[int(i)] for i in tree.selection()
-                           if i.isdigit() and int(i) < len(self.starred)]
-        else:
-            picked_rows = [self.results[int(i)] for i in tree.selection()
-                           if i.isdigit() and int(i) < len(self.results)]
-        # "Test" runs the selected routes, so it is a scope action: on one row it is a slower synonym
-        # for Connect and is left out entirely. Routeless favourites (a synced server with no protocol
-        # yet) cannot be tested, so only the rows that name a route count.
-        runnable = sum(1 for r in picked_rows if r.get("proto") and r.get("port"))
-        # A routeless favourite has no route_key, so it cannot answer "is every row starred?". Drop the
-        # empty ones instead of passing {}: route_key({}) raises KeyError and opening the menu on such a
-        # row closed the whole app.
-        keys = {route_key(route) for route in (route_from_result(r) for r in picked_rows) if route}
-        all_starred = bool(keys) and all(
-            any(route_key(s) == k for s in self.starred) for k in keys)
-        star_key = ("menu_unstar_n" if all_starred else "menu_star_n") if picked > 1 \
-            else ("menu_unstar" if all_starred else "menu_star")
-        self.build_row_menu(
-            connect_label=vis(t("menu_connect", place=place)),
-            connect_ok=not self.worker.running,
-            test_label=vis(t("menu_test_n", n=num(runnable))) if runnable > 1 else None,
-            star_label=vis(t(star_key, n=num(picked))))
-        try:
-            self.row_menu.tk_popup(event.x_root, event.y_root)
-        finally:
-            self.row_menu.grab_release()
+        _views.show_row_menu(self, event, tree)
 
     def copy_selected(self, what):
-        """Copies one row, or every selected row when several are picked."""
-        tree = self._menu_tree
-        sel = tree.selection()
-        if tree is getattr(self, "starred_tree", None):
-            rows = [self.starred[int(i)] for i in sel if i.isdigit() and int(i) < len(self.starred)]
-        else:
-            rows = [self.results[int(i)] for i in sel if i.isdigit() and int(i) < len(self.results)]
-        if not rows:
-            return
-        if what == "route":
-            # One route per line: this is what the user pastes into a message or a note.
-            text = "\n".join(
-                f"{r['city']}  {r['proto']}:{r['port']}" if r.get("proto")
-                else f"{r['city']}  (no route)" for r in rows)
-        else:
-            lines = []
-            for r in rows:
-                if tree is getattr(self, "starred_tree", None):
-                    route = f"{r['proto']}:{r['port']}" if r.get("proto") else "–"
-                    ping = f"{r['ping']} {t('ms')}" if r.get("ping") is not None else "–"
-                    lines.append("\t".join((loc_name(r["city"], r["node"]), r["country"], route,
-                                            self.status_label(r["status"]) if r.get("status") else "–",
-                                            ping)))
-                else:
-                    lines.append("\t".join((loc_name(r["city"], r["node"]),) + self.result_values(r)))
-            text = "\n".join(lines)
-        self.clipboard_clear()
-        self.clipboard_append(text)
-        self.toast(t("copied"), "success", ms=1800)
+        _views.copy_selected(self, what)
 
     # ---------------- log (kept in English: it is technical output, handy for bug reports) ----------------
     def log_message(self, msg, tag="INFO"):
@@ -2767,23 +2493,8 @@ class App(ctk.CTk):
         self.toast(t("log_copied"), "success", ms=1800)
 
     def export_support_report(self):
-        """Writes a single diagnostic bundle (route yield summary + recent log) to disk."""
-        path = filedialog.asksaveasfilename(
-            parent=self, title=t("support_report"), defaultextension=".txt",
-            initialfile="tunnelscout-support.txt",
-            filetypes=[("Text files", "*.txt"), ("All files", "*.*")])
-        if not path:
-            return
-        try:
-            report = diag.build_support_report(APP_NAME, APP_VERSION, LOG_FILE)
-            with open(path, "w", encoding="utf-8") as f:
-                f.write(report)
-        except OSError as e:
-            self.toast(t("support_failed", e=str(e)), "error", ms=3600)
-            return
-        self.toast(t("support_saved", f=os.path.basename(path)), "success", ms=3000)
+        _dialogs.export_support_report(self)
 
-    # ---------------- language ----------------
     def change_language(self, shown):
         code = next((c for c, name in i18n.LANGUAGES.items() if name == shown), "en")
         if code == i18n.LANG:
@@ -2815,13 +2526,7 @@ class App(ctk.CTk):
 
     # ---------------- scope ----------------
     def open_location_picker(self):
-        if self._picker is not None and self._picker.winfo_exists():
-            self._picker.focus()
-            return
-        if not self.locations:
-            self.toast(t("no_list_toast"), "warn", action=self.update_locations, action_text=t("download"), ms=7000)
-            return
-        self._picker = LocationPicker(self, self.locations, self.selected_keys, self.on_locations_chosen)
+        _dialogs.open_location_picker(self)
 
     def refresh_locations_info(self):
         """The missing-list hint and the 'last updated' tooltip in the sidebar."""
@@ -3213,42 +2918,7 @@ class App(ctk.CTk):
             self.refresh_protocol_list()
 
     def open_port_dialog(self, proto):
-        dialog = ctk.CTkToplevel(self)
-        dialog.title(vis(t("ports_title", p=PROTO_NAMES[proto])))
-        place_dialog(dialog, self, 320, 480, top=120)
-        dialog.resizable(False, True)
-
-        def set_all(value):
-            for v in self.port_vars[proto].values():
-                v.set(value)
-
-        label(dialog, t("ports_title", p=PROTO_NAMES[proto]), 16, bold=True).pack(fill="x", padx=18, pady=(16, 0))
-        label(dialog, t("ports_hint"), 11, MUTED, wraplength=280).pack(fill="x", padx=18)
-        top = frame(dialog)
-        top.pack(fill="x", padx=18, pady=(10, 0))
-        ghost_button(top, t("select_all"), lambda: set_all(True),
-                     width=self.text_width(t("select_all"), sans(12)) + 28, height=28).pack(side=start())
-        ghost_button(top, t("select_none"), lambda: set_all(False),
-                     width=self.text_width(t("select_none"), sans(12)) + 28, height=28).pack(side=start(), padx=6)
-
-        scroll = ctk.CTkScrollableFrame(dialog, fg_color=CARD, corner_radius=10, border_width=1, border_color=BORDER)
-        scroll.pack(fill="both", expand=True, padx=18, pady=10)
-        for port, var in self.port_vars[proto].items():
-            ctk.CTkCheckBox(scroll, text=str(port), variable=var, font=mono(12), checkbox_width=18,
-                            checkbox_height=18, fg_color=ACCENT, hover_color=ACCENT_HOVER, border_color=DIM,
-                            checkmark_color=ON_ACCENT, border_width=2, corner_radius=4).pack(anchor=a_start(),
-                                                                                            pady=5, padx=10)
-
-        def done():
-            self.update_summary(proto)
-            self.update_scope_preview(user_change=True)
-            dialog.grab_release()
-            dialog.destroy()
-
-        dialog.protocol("WM_DELETE_WINDOW", done)
-        dialog.bind("<Escape>", lambda _e: done())
-        dialog.bind("<Return>", lambda _e: done())
-        primary_button(dialog, t("done"), done, height=36).pack(fill="x", padx=18, pady=(0, 16))
+        _dialogs.open_port_dialog(self, proto)
 
     def update_summary(self, proto):
         active = [p for p, v in self.port_vars[proto].items() if v.get()]
@@ -3427,35 +3097,7 @@ class App(ctk.CTk):
         ConfigManager.save_config(self.config_data)
 
     def ask_profile_name(self):
-        d = ctk.CTkToplevel(self)
-        d.title(vis(t("save_profile")))
-        place_dialog(d, self, 380, 210, top=140)
-        d.resizable(False, False)
-        label(d, t("save_profile"), 16, bold=True).pack(fill="x", padx=18, pady=(16, 0))
-        label(d, t("save_profile_hint"), 11, MUTED, wraplength=340).pack(fill="x", padx=18)
-        e = entry(d, height=38, size=13, placeholder_text=t("profile_name"))
-        e.pack(fill="x", padx=18, pady=(12, 0))
-        if self.current_profile_name != "Manual":
-            e.insert(0, self.current_profile_name)
-
-        def ok():
-            name = e.get().strip()
-            if not name:
-                e.configure(border_color=BAD)
-                return
-            d.grab_release()
-            d.destroy()
-            self.save_profile(name)
-
-        row = frame(d)
-        row.pack(fill="x", padx=18, pady=14)
-        primary_button(row, t("save"), ok, width=max(90, self.text_width(t("save"), sans(13, True)) + 32),
-                       height=34).pack(side=end())
-        ghost_button(row, t("cancel"), d.destroy, width=max(80, self.text_width(t("cancel"), sans(12)) + 28),
-                     height=34).pack(side=end(), padx=pads(0, 8))
-        e.bind("<Return>", lambda _e: ok())
-        d.bind("<Escape>", lambda _e: d.destroy())
-        d.after(200, e.focus_set)
+        _dialogs.ask_profile_name(self)
 
     def save_profile(self, name):
         self.saved_profiles[name] = self.gather_config_data()
@@ -3555,142 +3197,16 @@ class App(ctk.CTk):
 
     # ---------------- Quick Find (v1.2) ----------------
     def _end_quick_find(self):
-        """Kept for the manual-run cancellation paths; the diagonal search holds no state."""
-        self._quick_find = None
+        _probe.end_quick_find(self)
 
     def start_quick_find(self):
-        """One click: try changing server AND protocol together, keep the first good tunnel.
-
-        One phase on purpose. The old version probed one server through every port, then swept
-        servers with the survivors - two long passes that both re-learned what the diagonal
-        finds in a few attempts. It also never touched the user's protocol plan, and this one
-        does not either: no _probing_routes, so apply_probe_results never runs.
-        """
-        if self.worker.running:
-            return
-        cli = self.refresh_cli_status()
-        if not cli:
-            self.focus_cli_entry()
-            return
-        available = diag.discover_client_combos(cli, DEFAULT_PROTOCOLS)
-        combos = diag.quick_probe_combos(available) or available[:12]
-        if not combos:
-            self.toast(t("nothing_to_test"), "warn", ms=3600)
-            return
-        # The whole pool, not the sidebar scope: Quick Find is the rescue button, and someone
-        # pressing it wants a working server anywhere. Start is the one that honours the exact
-        # selection and the filters. mix_tiers keeps Pro and Free alternating in the opening.
-        # Routes that have carried traffic before are tried first - on a network that has been
-        # used before, yesterday's working tunnel beats a diagonal guess. History only reorders
-        # the budget; it never bypasses the account check, because is_free comes from the
-        # current server list.
-        history = diag.rank_history_for_quick_find(self.results, self.starred, self.locations)
-        routes = diag.build_diagonal_quick_routes(self.locations, self.locations, combos,
-                                                 mix_tiers=True, history_routes=history)
-        if not routes:
-            self.toast(t("nothing_to_test"), "warn", ms=3600)
-            return
-        self._probing_routes = None
-        self._quick_find = {"routes": routes}
-        self.start_job(
-            routes=routes,
-            force_stop_on_success=True,
-            overrides={"timeout": 15, "settle": 1, "ping_count": 4, "chaos_mode": False,
-                       "keep_quick_find": True, "quick_find": True},
-        )
+        _probe.start_quick_find(self)
 
     def start_smart_probe(self):
-        """Probes client protocol:port combinations on up to 3 free/fallback servers."""
-        if self.worker.running:
-            return
-        self._end_quick_find()
-        cli = self.refresh_cli_status()
-        if not cli:
-            self.focus_cli_entry()
-            return
-        candidates = diag.pick_probe_locations(self.scope_locations(), self.locations, max_candidates=3)
-        if not candidates:
-            self.toast(t("nothing_to_test"), "warn", ms=3600)
-            return
-        combos = diag.discover_client_combos(cli, DEFAULT_PROTOCOLS)
-        all_routes = [
-            {"city": loc["city"], "node": loc.get("location", ""), "country": loc["country"],
-             "proto": proto, "port": int(port)}
-            for loc in candidates for proto, port in combos
-        ]
-        initial_routes = [
-            {"city": candidates[0]["city"], "node": candidates[0].get("location", ""),
-             "country": candidates[0]["country"], "proto": proto, "port": int(port)}
-            for proto, port in combos
-        ]
-        self._probing_routes = all_routes
-        self.start_job(
-            routes=initial_routes,
-            force_stop_on_success=False,
-            timeout_override=12,
-            ping_count_override=4,
-            settle_override=0,
-            probe_candidates=candidates,
-        )
-        if not self.worker.running:
-            self._probing_routes = None
+        _probe.start_smart_probe(self)
 
     def apply_probe_results(self, probe_routes, stopped=False):
-        """Narrows enabled protocols and ports to the combinations that actually carried traffic."""
-        if not probe_routes:
-            return
-        probed_keys = {
-            (r["city"], r.get("node", ""), r["country"], r["proto"], int(r["port"]))
-            for r in probe_routes
-        }
-        winning_rows = [
-            r for r in self.results
-            if r.get("status") == "SUCCESS"
-            and (r["city"], r.get("node", ""), r["country"], r["proto"], int(r["port"])) in probed_keys
-        ]
-        # Order the survivors by measured quality, not by the order the probe happened to reach them.
-        # narrow_plan_from_probe keeps the order it is given, so this decides which protocol the next
-        # run tries first. A winner with no ping reading still counts - it carried traffic, which is
-        # all that was asked - so those follow the ranked ones.
-        ranked_rows = diag.rank_best_routes(winning_rows)
-        winners = []
-        seen_winners = set()
-        for r in ranked_rows + winning_rows:
-            pair = (r["proto"], int(r["port"]))
-            if pair not in seen_winners:
-                seen_winners.add(pair)
-                winners.append(pair)
-        if stopped:
-            # Stop is not a verdict about the network. Narrowing from a half-finished probe would
-            # disable the protocols it never got to test, and silently rewrite the user's settings
-            # on a run they just cancelled. The rows already recorded stay in Results/DB.
-            self.toast(t("probe_stopped"), "info", ms=5000)
-            return
-        if not winners:
-            # Nothing worked, so there is nothing to prefer. Narrowing here would switch off every
-            # protocol on the strength of one server, which is the mistake this whole path exists
-            # to avoid - leaving the settings alone is the only honest outcome.
-            self.toast(t("probe_none"), "warn", ms=5000)
-            return
-        # A protocol with one port cannot survive being switched off because one probe server failed
-        # it; ikev2:500 working elsewhere ten minutes ago is proof the protocol itself is fine.
-        single_port = {p for p, ports in DEFAULT_PROTOCOLS.items() if len(ports) <= 1}
-        narrowed = diag.narrow_plan_from_probe(winners, self.priority_order, DEFAULT_PROTOCOLS,
-                                               preserve_protos=single_port)
-        if not narrowed:
-            self.toast(t("probe_none"), "warn", ms=5000)
-            return
-        new_order, enabled_protos, enabled_ports = narrowed
-        self.priority_order = new_order
-        for proto, on in enabled_protos.items():
-            if proto in self.protocol_vars:
-                self.protocol_vars[proto].set(on)
-            for port, p_on in enabled_ports.get(proto, {}).items():
-                if proto in self.port_vars and port in self.port_vars[proto]:
-                    self.port_vars[proto][port].set(p_on)
-        self.refresh_protocol_list()
-        self.save_all_config()
-        self.toast(t("probe_done", n=num(len(winners))), "success", ms=6000)
+        _probe.apply_probe_results(self, probe_routes, stopped)
 
     def start_job(self, routes=None, force_stop_on_success=None, timeout_override=None,
                   probe_candidates=None, ping_count_override=None, settle_override=None,
