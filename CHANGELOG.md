@@ -5,6 +5,16 @@ All notable changes to TunnelScout, newest first. Versions follow
 app is used, a minor release adds features, a major release changes or removes something existing
 setups rely on.
 
+## 1.5.6
+
+Moves the update pill right under the logo/version in the sidebar and matches the app palette.
+
+### Changed
+
+- **Update pill under the sidebar logo:** Instead of sitting at the top-right in purple, the update
+  pill now appears directly beneath the logo and version label in the sidebar header and uses the
+  theme's primary accent palette (`#7CC4FF` / `#0B0D10`, AAA contrast).
+
 ## 1.5.5
 
 A maintenance release: it exists so the in-app updater has somewhere to go, and carries the

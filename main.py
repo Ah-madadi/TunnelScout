@@ -57,7 +57,7 @@ _DARK_THEME = _theme._DARK_THEME
 _HIGH_CONTRAST_THEME = _theme._HIGH_CONTRAST_THEME
 
 APP_NAME = "TunnelScout"
-APP_VERSION = "1.5.5"
+APP_VERSION = "1.5.6"
 
 # ---------------------------------------------------------------------------
 # Theme
@@ -879,6 +879,7 @@ class App(ctk.CTk):
                           fg_color="transparent", border_color=SIDEBAR)
         btn.grid(row=0, column=gcol(2, 3), rowspan=2)
         Tooltip(btn, t("hide_panel_tip"))
+        self.build_update_bar(head)
 
         scroll = ctk.CTkScrollableFrame(side, fg_color="transparent", corner_radius=0,
                                         scrollbar_button_color=BORDER_2, scrollbar_button_hover_color=HOVER)
@@ -1091,23 +1092,18 @@ class App(ctk.CTk):
         main = frame(self)
         main.grid(row=0, column=gcol(1, 2), sticky="nsew", padx=24, pady=(18, 22))
         main.grid_columnconfigure(0, weight=1)
-        main.grid_rowconfigure(4, weight=1)
-
-        # Its own strip above the header row, collapsed until there is an update. The header is
-        # already full at 6 columns, and a pill squeezed in beside btn_quick would overlap it at
-        # the 1100 px minimum width.
-        self.build_update_bar(main)
+        main.grid_rowconfigure(3, weight=1)
 
         self.build_header(main)
         self.live_card = self.build_live_card(main)
-        self.live_card.grid(row=2, column=0, sticky="ew", pady=(16, 0))
+        self.live_card.grid(row=1, column=0, sticky="ew", pady=(16, 0))
         self.rec_card = self.build_rec_card(main)
-        self.rec_card.grid(row=2, column=0, sticky="ew", pady=(16, 0))
+        self.rec_card.grid(row=1, column=0, sticky="ew", pady=(16, 0))
         self.rec_card.grid_remove()
-        self.build_stats(main).grid(row=3, column=0, sticky="ew", pady=(16, 0))
+        self.build_stats(main).grid(row=2, column=0, sticky="ew", pady=(16, 0))
 
         bottom = frame(main)
-        bottom.grid(row=4, column=0, sticky="nsew", pady=(16, 0))
+        bottom.grid(row=3, column=0, sticky="nsew", pady=(16, 0))
         bottom.grid_columnconfigure(gcol(0, 2), weight=1)
         bottom.grid_rowconfigure(0, weight=1)
         self.build_results_card(bottom).grid(row=0, column=gcol(0, 2), sticky="nsew")
@@ -1117,27 +1113,27 @@ class App(ctk.CTk):
         self.build_insights(side)
 
     def build_update_bar(self, parent):
-        """The strip that appears above the header when there is an update to act on.
+        """Compact update pill tucked under the logo/version in the sidebar header.
 
-        collapsed by default: no update in the overwhelming majority of runs, and reserving a row
-        for it would cost the results table height for nothing.
+        Collapsed by default so normal runs spend zero space; expands right beneath the
+        version label when an update is downloading, failed, or ready to restart.
         """
         bar = frame(parent)
-        bar.grid(row=0, column=0, sticky="ew")
+        bar.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(8, 0))
         bar.grid_columnconfigure(0, weight=1)
         self.update_bar = bar
         self.btn_update = ctk.CTkButton(
             bar, text="", command=self.on_update_pill,
-            corner_radius=16, height=30, width=170, fg_color=UPDATE_BG, hover_color=UPDATE_HOVER,
-            text_color=UPDATE_TEXT, font=sans(12, True))
-        self.btn_update.grid(row=0, column=gcol(1, 2), sticky=a_end())
+            corner_radius=13, height=26, width=150, fg_color=UPDATE_BG, hover_color=UPDATE_HOVER,
+            text_color=UPDATE_TEXT, font=sans(11, True))
+        self.btn_update.grid(row=0, column=0, sticky=a_start())
         bar.grid_remove()
 
     def show_update_pill(self, text, state="ready"):
         """Puts the pill up with a label. `state` only decides what a click does."""
         self._update_pill_state = state
         try:
-            self.btn_update.configure(text=text, width=max(170, self.text_width(text, sans(12, True)) + 34))
+            self.btn_update.configure(text=text, width=max(150, self.text_width(text, sans(11, True)) + 28))
             self.update_bar.grid()
         except (tk.TclError, AttributeError):
             pass        # a stub app without the widgets
@@ -1165,8 +1161,7 @@ class App(ctk.CTk):
 
     def build_header(self, parent):
         h = frame(parent)
-        # Row 1: row 0 is the update strip, which is usually empty.
-        h.grid(row=1, column=0, sticky="ew")
+        h.grid(row=0, column=0, sticky="ew")
         n = 6
         h.grid_columnconfigure(gcol(0, n), weight=1)
         left = frame(h)
@@ -1968,7 +1963,7 @@ class App(ctk.CTk):
             # Running from source: replacing main.py's folder is not this button's business.
             self.show_update_pill(t("update_pill_version", v=version), "release")
             return
-        self._set_version_indicator(t("restart_to_update"), GOOD)
+        self._set_version_indicator(f"v{APP_VERSION} → {version}", GOOD)
         self.show_update_pill(t("restart_to_update_pill"), "ready")
         self.toast(t("update_ready", v=version), "success",
                    action=self.restart_to_update, action_text=t("restart_to_update"), ms=0)

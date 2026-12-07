@@ -57,11 +57,11 @@ ICON_BOX = "#16202B"
 ICON_LINE = "#27384A"
 GOOD_HOVER = "#17372B"
 
-# The update pill. Indigo on the dark palette because it has to read as "there is something to
-# do here" against a mostly grey window, without borrowing the green that means connected.
-UPDATE_BG = "#635BFF"
-UPDATE_HOVER = "#7A73FF"
-UPDATE_TEXT = "#FFFFFF"
+# The update pill matches the app's own primary action accent (Start / Connect / logo) so it
+# reads as native to the window while keeping AAA text contrast on both palettes.
+UPDATE_BG = "#7CC4FF"
+UPDATE_HOVER = "#9BD2FF"
+UPDATE_TEXT = "#0B0D10"
 
 # The palette above is the default dark theme; apply_theme() can swap it for a high-contrast one.
 # Colours are module globals that the rest of the file reads at widget-build time, so the switch has
