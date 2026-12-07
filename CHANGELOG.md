@@ -5,6 +5,22 @@ All notable changes to TunnelScout, newest first. Versions follow
 app is used, a minor release adds features, a major release changes or removes something existing
 setups rely on.
 
+## 1.6.1
+
+Fixes Windows Explorer small-icon fallback, sharpens the sidebar logo, and surfaces swap locks.
+
+### Fixed
+
+- **Windows `.ico` compatibility for Explorer `16×16` Details view:** Small icon entries
+  (`16×16` through `64×64`) are now stored as standard uncompressed 32-bit BMP/DIB bitmaps
+  with `planes=1` (keeping PNG compression for `128×128` and `256×256`), preventing Windows
+  Explorer from falling back to the generic executable icon.
+- **Sharp anti-aliased sidebar brand logo:** Replaced the low-res `tk.Canvas` drawing with
+  pre-rendered DPI-matched RGBA PNG assets (`logo_34/44/52/68.png`).
+- **Visible update-lock feedback:** If the Windows updater cannot overwrite a locked
+  executable after 15 tries (such as when a second TunnelScout window is still open), the
+  relaunch now displays a clear warning toast instead of silently staying on the old build.
+
 ## 1.6.0
 
 First step of the TunnelScout rebrand paired with lower CPU/UI overhead during long runs.

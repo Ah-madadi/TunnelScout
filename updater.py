@@ -401,7 +401,9 @@ def stage_windows_swap(staged_binary, app_dir=None, pid=None, relaunch=True):
         "rem Written by TunnelScout. Waits for the running app to exit, then swaps the exe.",
         f'set "TARGET={target}"',
         f'set "STAGED={staged_binary}"',
+        f'set "LOCKFLAG={target}.swap_locked"',
         f'set "PID={pid}"',
+        'del /F /Q "%LOCKFLAG%" >nul 2>&1',
         ":wait",
         # Absolute paths: on a machine with Git for Windows on PATH, `find` resolves to the
         # MSYS one and the test fails with "find: no such file or directory". This script runs
@@ -420,7 +422,8 @@ def stage_windows_swap(staged_binary, app_dir=None, pid=None, relaunch=True):
         "call :sleep",
         "goto swaploop",
         ":giveup",
-        "rem Could not replace it. Leave the staged file where it is and start anyway.",
+        "rem Could not replace it (e.g. another instance locked the exe). Flag for next launch.",
+        'echo locked> "%LOCKFLAG%" 2>nul',
         ":swapped",
         "goto :after_subs",
         "",
@@ -477,3 +480,19 @@ def launch_swap(script_path, detached=True):
         return True
     except Exception:
         return False
+
+
+def consume_swap_lock_warning(app_dir=None):
+    """Return True (and clear flag) when the last Windows swap failed due to a file lock."""
+    if app_dir is None:
+        if not getattr(sys, "frozen", False):
+            return False
+        app_dir = os.path.dirname(sys.executable)
+    flag = os.path.join(app_dir, binary_name() + ".swap_locked")
+    if not os.path.isfile(flag):
+        return False
+    try:
+        os.remove(flag)
+    except OSError:
+        pass
+    return True

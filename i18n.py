@@ -251,6 +251,11 @@ STRINGS = {
     "update_download_failed": {"en": "The update could not be downloaded",
         "fa": "دانلود به‌روزرسانی انجام نشد",
         "ru": "Не удалось скачать обновление"},
+    "update_swap_locked": {
+        "en": "Previous update could not replace the executable — close all TunnelScout windows and retry",
+        "fa": "آپدیت قبلی به‌خاطر باز بودن پنجرهٔ دیگر جایگزین نشد؛ همهٔ پنجره‌ها را ببندید و دوباره بزنید",
+        "ru": "Предыдущее обновление не удалось — закройте все окна TunnelScout и повторите",
+    },
     "update_source_run": {"en": "Running from source: download the new version from the releases page", "fa": "اجرا از سورس: نسخهٔ تازه را از صفحهٔ انتشارات بگیرید", "ru": "Запуск из исходников: скачайте новую версию со страницы релизов"},
     "open_release_page": {"en": "Open releases", "fa": "صفحهٔ انتشارات", "ru": "Страница релизов"},
     "restart_to_update_pill": {"en": "Restart to Update →", "fa": "← راه‌اندازی دوباره برای آپدیت",

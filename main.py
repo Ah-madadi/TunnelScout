@@ -57,7 +57,7 @@ _DARK_THEME = _theme._DARK_THEME
 _HIGH_CONTRAST_THEME = _theme._HIGH_CONTRAST_THEME
 
 APP_NAME = "TunnelScout"
-APP_VERSION = "1.6.0"
+APP_VERSION = "1.6.1"
 
 # ---------------------------------------------------------------------------
 # Theme
@@ -887,7 +887,24 @@ class App(ctk.CTk):
             except Exception:
                 pass
 
+    def _sidebar_logo_path(self):
+        target = round(36 * getattr(self, "scale", 1.0))
+        best = min((34, 44, 52, 68), key=lambda sz: abs(sz - target))
+        return _icon_path(f"logo_{best}.png")
+
     def draw_logo(self, parent):
+        logo_path = self._sidebar_logo_path()
+        if os.path.isfile(logo_path):
+            try:
+                box = ctk.CTkFrame(parent, width=36, height=36, corner_radius=9, fg_color=SIDEBAR, border_width=0)
+                box.grid_propagate(False)
+                photo = tk.PhotoImage(master=box, file=logo_path)
+                self._logo_photo = photo
+                lbl = tk.Label(box, image=photo, bg=SIDEBAR, bd=0, highlightthickness=0)
+                lbl.place(relx=0.5, rely=0.5, anchor="center")
+                return box
+            except Exception:
+                pass
         box = ctk.CTkFrame(parent, width=34, height=34, corner_radius=9, fg_color=ICON_BOX, border_width=1,
                            border_color=ICON_LINE)
         box.grid_propagate(False)
@@ -4155,6 +4172,10 @@ def main(argv=None):
     args = sys.argv[1:] if argv is None else list(argv)
     if "--smoke-test" in args:
         return _run_smoke_test()
+    try:
+        swap_locked = bool(_updater.consume_swap_lock_warning())
+    except Exception:
+        swap_locked = False
     # Before the window exists: a previous update that was interrupted leaves a .new binary and a
     # swap script behind, and this is the only moment nothing is using them.
     try:
@@ -4163,6 +4184,8 @@ def main(argv=None):
         pass            # tidying must never be the reason the app fails to start
     app = App()
     app.schedule_update_check()
+    if swap_locked:
+        app.after(600, lambda: app.toast(t("update_swap_locked"), "warn", ms=9000))
     app.mainloop()
     if app.relaunch:
         # The new language changes the whole layout direction, so the window is rebuilt from scratch.
