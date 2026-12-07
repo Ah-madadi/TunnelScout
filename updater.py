@@ -7,6 +7,7 @@ Nothing in this module ever touches config.json, windscribe_results.db or tunnel
 file it writes is the staged binary, and on Windows the swap happens in a detached script after the
 app has exited - see `stage_windows_swap`.
 """
+import csv
 import json
 import os
 import platform
@@ -15,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 import zipfile
@@ -496,3 +498,93 @@ def consume_swap_lock_warning(app_dir=None):
     except OSError:
         pass
     return True
+
+
+def _other_instance_pids(target_exe, exclude_pids):
+    """Return PIDs of other running TunnelScout.exe processes for the exact *target_exe* path."""
+    if os.name != "nt":
+        return []
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        fast = subprocess.run(
+            ["tasklist", "/FI", f"IMAGENAME eq {binary_name()}", "/FO", "CSV", "/NH"],
+            capture_output=True, text=True, timeout=5, creationflags=flags,
+        ).stdout
+    except Exception:
+        return []
+    candidate_pids = set()
+    for row in csv.reader(fast.splitlines()):
+        if len(row) >= 2 and row[1].strip().isdigit():
+            pid = int(row[1].strip())
+            if pid not in exclude_pids:
+                candidate_pids.add(pid)
+    if not candidate_pids:
+        return []
+
+    ps = (
+        f"Get-CimInstance Win32_Process -Filter \"Name='{binary_name()}'\" | "
+        "ForEach-Object { \"$($_.ProcessId)|$($_.ExecutablePath)\" }"
+    )
+    try:
+        out = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps],
+            capture_output=True, text=True, timeout=15, creationflags=flags,
+        ).stdout
+    except Exception:
+        return []
+
+    target_norm = os.path.normcase(os.path.abspath(target_exe))
+    matched = []
+    for line in out.splitlines():
+        if "|" not in line:
+            continue
+        pid_s, exe_path = line.split("|", 1)
+        pid_s = pid_s.strip()
+        exe_path = exe_path.strip()
+        if not pid_s.isdigit() or not exe_path:
+            continue
+        pid = int(pid_s)
+        if pid in exclude_pids:
+            continue
+        if os.path.normcase(os.path.abspath(exe_path)) == target_norm:
+            matched.append(pid)
+    return matched
+
+
+def close_other_instances(app_dir=None, exclude_pids=None, timeout=2.0):
+    """Close other running TunnelScout.exe windows sharing *app_dir* so an update swap can succeed."""
+    if os.name != "nt":
+        return 0
+    if app_dir is None:
+        if not getattr(sys, "frozen", False):
+            return 0
+        app_dir = os.path.dirname(sys.executable)
+    target = os.path.join(app_dir, binary_name())
+    exclude = {os.getpid(), os.getppid()} if exclude_pids is None else {int(p) for p in exclude_pids}
+    pids = _other_instance_pids(target, exclude)
+    if not pids:
+        return 0
+
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    for pid in pids:
+        try:
+            subprocess.run(["taskkill", "/PID", str(pid)], capture_output=True, timeout=5, creationflags=flags)
+        except Exception:
+            pass
+
+    deadline = time.monotonic() + max(0.0, float(timeout))
+    remaining = pids
+    while time.monotonic() < deadline:
+        time.sleep(0.2)
+        remaining = _other_instance_pids(target, exclude)
+        if not remaining:
+            return len(pids)
+
+    for pid in remaining:
+        try:
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=5, creationflags=flags)
+        except Exception:
+            pass
+    if remaining:
+        time.sleep(0.3)
+    return len(pids)

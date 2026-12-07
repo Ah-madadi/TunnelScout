@@ -5,6 +5,17 @@ All notable changes to TunnelScout, newest first. Versions follow
 app is used, a minor release adds features, a major release changes or removes something existing
 setups rely on.
 
+## 1.6.2
+
+Automatically closes duplicate TunnelScout windows before applying an update.
+
+### Fixed
+
+- **Automatic duplicate-instance shutdown during updates:** When clicking *Restart to
+  Update*, any other open `TunnelScout.exe` running from the same folder is closed
+  cleanly first (`WM_CLOSE` with force-kill fallback) before launching the swap script,
+  instead of letting a forgotten background window silently block the `.exe` replacement.
+
 ## 1.6.1
 
 Fixes Windows Explorer small-icon fallback, sharpens the sidebar logo, and surfaces swap locks.

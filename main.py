@@ -57,7 +57,7 @@ _DARK_THEME = _theme._DARK_THEME
 _HIGH_CONTRAST_THEME = _theme._HIGH_CONTRAST_THEME
 
 APP_NAME = "TunnelScout"
-APP_VERSION = "1.6.1"
+APP_VERSION = "1.6.2"
 
 # ---------------------------------------------------------------------------
 # Theme
@@ -2072,6 +2072,10 @@ class App(ctk.CTk):
             # user asked for, and the banner stays up so the click is not lost.
             self.toast(t("update_busy"), "warn", ms=5000)
             return
+        try:
+            _updater.close_other_instances()
+        except Exception:
+            pass
         script = _updater.stage_windows_swap(staged)
         if not script or not _updater.launch_swap(script):
             self.toast(t("update_download_failed"), "error", ms=6000)

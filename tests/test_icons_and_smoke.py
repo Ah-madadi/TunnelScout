@@ -250,3 +250,86 @@ def test_smoke_test_fails_in_frozen_build_without_icon(monkeypatch):
     monkeypatch.setattr(main, "App", StubApp)
     with pytest.raises(RuntimeError, match="icon"):
         main.main(["--smoke-test"])
+
+
+def test_close_other_instances_fast_path_skips_powershell(monkeypatch, tmp_path):
+    calls = []
+
+    class Res:
+        def __init__(self, stdout=""):
+            self.stdout = stdout
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        # Only current PID + PPID present in tasklist output.
+        return Res(f'"TunnelScout.exe","{updater.os.getpid()}","Console","1","10 K"\n')
+
+    monkeypatch.setattr(updater.os, "name", "nt")
+    monkeypatch.setattr(updater, "binary_name", lambda system=None: "TunnelScout.exe")
+    monkeypatch.setattr(updater.subprocess, "run", fake_run)
+
+    closed = updater.close_other_instances(app_dir=str(tmp_path), exclude_pids={updater.os.getpid()})
+    assert closed == 0
+    assert len(calls) == 1 and calls[0][0] == "tasklist"
+
+
+def test_close_other_instances_targets_same_path_only(monkeypatch, tmp_path):
+    target_exe = os.path.join(str(tmp_path), "TunnelScout.exe")
+    other_exe = os.path.join(str(tmp_path), "sub", "TunnelScout.exe")
+    taskkill_cmds = []
+    probes = [0]
+
+    class Res:
+        def __init__(self, stdout=""):
+            self.stdout = stdout
+
+    def fake_run(cmd, **kw):
+        if cmd[0] == "tasklist":
+            return Res(
+                '"TunnelScout.exe","100","Console","1","10 K"\n'
+                '"TunnelScout.exe","200","Console","1","10 K"\n'
+                '"TunnelScout.exe","300","Console","1","10 K"\n'
+            )
+        if cmd[0] == "powershell":
+            probes[0] += 1
+            if probes[0] == 1:
+                return Res(f"100|{target_exe}\n200|{target_exe}\n300|{other_exe}\n")
+            return Res(f"200|{target_exe}\n")
+        if cmd[0] == "taskkill":
+            taskkill_cmds.append(cmd)
+            return Res("")
+        raise AssertionError(f"Unexpected cmd: {cmd}")
+
+    monkeypatch.setattr(updater.os, "name", "nt")
+    monkeypatch.setattr(updater, "binary_name", lambda system=None: "TunnelScout.exe")
+    monkeypatch.setattr(updater.subprocess, "run", fake_run)
+    monkeypatch.setattr(updater.time, "sleep", lambda _s: None)
+
+    closed = updater.close_other_instances(app_dir=str(tmp_path), exclude_pids={100}, timeout=0.05)
+    assert closed == 1
+    assert ["taskkill", "/PID", "200"] in taskkill_cmds
+    assert ["taskkill", "/PID", "200", "/T", "/F"] in taskkill_cmds
+    assert all("100" not in c and "300" not in c for c in taskkill_cmds)
+
+
+def test_restart_to_update_closes_other_instances_before_staging(monkeypatch):
+    order = []
+
+    class FakeApp:
+        restart_to_update = main.App.restart_to_update
+
+        def __init__(self):
+            self._staged_update = "staged.exe.new"
+
+        def worker_running(self):
+            return False
+
+        def on_close(self):
+            order.append("on_close")
+
+    monkeypatch.setattr(main._updater, "close_other_instances", lambda: order.append("close_others") or 1)
+    monkeypatch.setattr(main._updater, "stage_windows_swap", lambda s: order.append("stage") or "swap.cmd")
+    monkeypatch.setattr(main._updater, "launch_swap", lambda s: order.append("launch") or True)
+
+    FakeApp().restart_to_update()
+    assert order == ["close_others", "stage", "launch", "on_close"]
