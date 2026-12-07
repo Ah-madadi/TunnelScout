@@ -5,6 +5,16 @@ All notable changes to TunnelScout, newest first. Versions follow
 app is used, a minor release adds features, a major release changes or removes something existing
 setups rely on.
 
+## 1.6.3
+
+Fixes the missing sidebar logo caused by PhotoImage garbage collection.
+
+### Fixed
+
+- **Sidebar logo visibility:** `build_sidebar` and `build_rail` both call `draw_logo()`,
+  which previously overwrote `self._logo_photo` and allowed Python to garbage-collect the
+  expanded sidebar's `PhotoImage`. Each logo widget now retains its own reference.
+
 ## 1.6.2
 
 Automatically closes duplicate TunnelScout windows before applying an update.

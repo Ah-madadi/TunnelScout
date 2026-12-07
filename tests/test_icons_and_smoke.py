@@ -125,16 +125,28 @@ def test_draw_logo_builds_portal_and_scout_mark(monkeypatch):
         scale = 1.25
         _sidebar_logo_path = main.App._sidebar_logo_path
 
+    class FakePhoto:
+        def __init__(self, file=None):
+            self.file = file
+
     monkeypatch.setattr(main.ctk, "CTkFrame", FakeBox, raising=False)
-    monkeypatch.setattr(main.tk, "PhotoImage", lambda master=None, file=None: ("logo", file), raising=False)
+    monkeypatch.setattr(main.tk, "PhotoImage", lambda master=None, file=None: FakePhoto(file), raising=False)
     monkeypatch.setattr(main.tk, "Label", FakeLabel, raising=False)
     monkeypatch.setattr(main.tk, "Canvas", FakeCanvas, raising=False)
 
+    import gc
+    import weakref
+
     app = FakeApp()
     box = main.App.draw_logo(app, None)
+    rail_box = main.App.draw_logo(app, None)
+    ref1 = weakref.ref(box._photo)
+    ref2 = weakref.ref(rail_box._photo)
+    gc.collect()
+    assert ref1() is not None and ref2() is not None and ref1() is not ref2()
     assert isinstance(box, FakeBox)
     assert box.propagated is False
-    assert labels and labels[0][1].endswith("logo_44.png")
+    assert labels and labels[0].file.endswith("logo_44.png")
 
     # Vector fallback still works when PhotoImage fails.
     monkeypatch.setattr(main.tk, "PhotoImage", lambda **kw: (_ for _ in ()).throw(RuntimeError("no png")), raising=False)

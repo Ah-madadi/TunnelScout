@@ -57,7 +57,7 @@ _DARK_THEME = _theme._DARK_THEME
 _HIGH_CONTRAST_THEME = _theme._HIGH_CONTRAST_THEME
 
 APP_NAME = "TunnelScout"
-APP_VERSION = "1.6.2"
+APP_VERSION = "1.6.3"
 
 # ---------------------------------------------------------------------------
 # Theme
@@ -899,8 +899,10 @@ class App(ctk.CTk):
                 box = ctk.CTkFrame(parent, width=36, height=36, corner_radius=9, fg_color=SIDEBAR, border_width=0)
                 box.grid_propagate(False)
                 photo = tk.PhotoImage(master=box, file=logo_path)
-                self._logo_photo = photo
+                self.__dict__.setdefault("_logo_photos", []).append(photo)
                 lbl = tk.Label(box, image=photo, bg=SIDEBAR, bd=0, highlightthickness=0)
+                lbl._photo = photo
+                box._photo = photo
                 lbl.place(relx=0.5, rely=0.5, anchor="center")
                 return box
             except Exception:
