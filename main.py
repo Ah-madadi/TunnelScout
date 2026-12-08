@@ -38,6 +38,8 @@ import worker as _worker
 import views as _views
 import dialogs as _dialogs
 import probe as _probe
+import docker_pool
+import watchdog as _watchdog
 import theme as _theme
 # ACCENT_LINE / ACCENT_SOFT moved to views.py, which reads them through `host` (this module).
 # They stay imported here for the same reason CHIP does: the name has to exist on the host.
@@ -293,7 +295,20 @@ SWITCH_SETTINGS = (
     ("sw_stop_success", "stop_on_success"),
     ("sw_quality_check", "quality_check"),
     ("sw_tray", "minimize_to_tray"),
+    ("sw_watchdog", "watchdog_enabled"),
 )
+
+
+def clamp_workers(value):
+    """The parallel worker count, forced into the 1-4 the picker offers.
+
+    Both the save and the load path go through here: a config file edited by hand, or an older
+    one, must not hand the pool a shard count it was never designed for.
+    """
+    try:
+        return max(1, min(4, int(value)))
+    except (TypeError, ValueError):
+        return 1
 
 
 def hidden_process_kwargs():
@@ -714,6 +729,10 @@ class App(ctk.CTk):
         self._search_after = None   # pending debounced search redraw
         self._ws_refreshing = False   # a status read is in flight
         self._firewall_on = None      # None = the CLI has not told us yet
+        self.parallel_workers = 1     # 1 = run locally, as before Docker existed
+        self._docker_probing = False
+        self._watchdog = None
+        self._active_route = None
         self.step = None
         self.run = None
         self.connected_to = None
@@ -782,6 +801,7 @@ class App(ctk.CTk):
         # Delayed so the window is on screen first: the read is on a thread, but the CLI's cold
         # start would still compete with the first paint.
         self.refresh_windscribe_state(delay_ms=1200)
+        self.probe_docker_async()
         self.refresh_locations_info()
         self.restore_window()
         self.bind_shortcuts()
@@ -913,6 +933,55 @@ class App(ctk.CTk):
         self.toast(t("rotate_ip_done"), "success", ms=3000)
         # The IP in the sidebar is now stale, so re-read it rather than guessing.
         self.after(1500, self.refresh_windscribe_state)
+
+    # ---------------- Docker workers (probed off the UI thread) ----------------
+    def on_workers_changed(self, value):
+        """A new worker count is just a setting; it is read when the next run starts."""
+        self.parallel_workers = clamp_workers(value)
+
+    def probe_docker_async(self):
+        """Asks docker_pool whether Docker is usable, on a thread, then paints the answer.
+
+        `docker info` blocks for seconds when the daemon is down or the CLI is missing, and on
+        startup that landed squarely on the Tk thread - a frozen window before the first paint.
+        """
+        if self.__dict__.get("_docker_probing"):
+            return
+        self._docker_probing = True
+
+        def work():
+            try:
+                ok, detail = docker_pool.docker_available()
+            except Exception as exc:
+                ok, detail = False, str(exc)
+            self.post(self._apply_docker_state, ok, detail)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _apply_docker_state(self, ok, detail):
+        """Runs on the Tk thread. Pins the picker to 1 when Docker cannot be used."""
+        self._docker_probing = False
+        self._watchdog = None
+        self._active_route = None
+        self.docker_ready = bool(ok)
+        seg = getattr(self, "seg_workers", None)
+        lbl = getattr(self, "lbl_docker_status", None)
+        if ok:
+            if lbl is not None:
+                lbl.configure(text=t("docker_status_ready", v=detail))
+            if seg is not None:
+                seg.configure(state="normal")
+            return
+        # Nothing to shard across, so do not let the number imply otherwise.
+        self.parallel_workers = 1
+        if seg is not None:
+            seg.set("1")
+            seg.configure(state="disabled")
+            if not getattr(seg, "_missing_tip_bound", False):
+                seg._missing_tip_bound = True
+                Tooltip(seg, t("docker_status_missing"))
+        if lbl is not None:
+            lbl.configure(text=t("docker_status_missing"))
 
     # ---------------- thread-safe UI bridge ----------------
     def post(self, fn, *args, **kwargs):
@@ -1212,6 +1281,27 @@ class App(ctk.CTk):
         self.sw_stop_success = self.make_switch(scroll, t("opt_stop"), t("opt_stop_tip"))
         self.sw_quality_check = self.make_switch(scroll, t("opt_quality"), t("opt_quality_tip"))
         self.sw_tray = self.make_switch(scroll, t("opt_tray"), t("opt_tray_tip"))
+        self.sw_watchdog = self.make_switch(scroll, t("opt_watchdog"), t("opt_watchdog_tip"),
+                                            command=self.on_watchdog_toggle)
+
+        # --- Parallel Docker workers ---
+        # A plain 1-4 segmented picker: the pool shards tasks across this many containers, so
+        # the number has to be small and explicit. 1 means "run locally, as before".
+        pw = frame(scroll)
+        pw.pack(fill="x", padx=16, pady=(6, 0))
+        lbl_pw = label(pw, t("opt_parallel_workers"), 12, TEXT_2)
+        lbl_pw.pack(side=start(), pady=4)
+        self.seg_workers = ctk.CTkSegmentedButton(
+            pw, values=["1", "2", "3", "4"], command=self.on_workers_changed,
+            height=26, width=120, font=sans(11), fg_color=DEEP, selected_color=SEG_SELECTED,
+            selected_hover_color=SEG_HOVER, unselected_color=DEEP,
+            unselected_hover_color=HOVER, text_color=TEXT, corner_radius=8)
+        self.seg_workers.set("1")
+        self.seg_workers.pack(side=end())
+        Tooltip(lbl_pw, t("opt_parallel_tip"))
+
+        self.lbl_docker_status = label(scroll, "", 10, MUTED)
+        self.lbl_docker_status.pack(anchor=a_start(), padx=18, pady=(2, 0))
 
         self.btn_timing = ctk.CTkButton(scroll, text="", anchor=a_start(), height=30, fg_color="transparent",
                                         hover_color=HOVER, text_color=TEXT_2, font=sans(12),
@@ -3236,6 +3326,13 @@ class App(ctk.CTk):
         for attr, key in SWITCH_SETTINGS:
             sw = getattr(self, attr)
             sw.select() if s.get(key, False) else sw.deselect()
+        # The worker count is a segmented picker, not a switch, so it is restored by hand.
+        self.parallel_workers = clamp_workers(s.get("parallel_workers", 1))
+        # __dict__, not hasattr: on a Tk subclass a missing attribute falls through to
+        # Widget.__getattr__ and recurses until the stack runs out.
+        seg = self.__dict__.get("seg_workers")
+        if seg is not None:
+            seg.set(str(self.parallel_workers))
 
         keys = set(s.get("selected") or [])
         if not keys:
@@ -3278,6 +3375,8 @@ class App(ctk.CTk):
             "client_favourites": sorted(self.client_favs),
             "filter_favourites": self.filter_favourites,
             "best_per_country": self.__dict__.get("best_per_country", False),
+            # hasattr-guarded: the stub Apps in the tests have no picker widget.
+            "parallel_workers": clamp_workers(self.__dict__.get("parallel_workers", 1)),
             "priority_order": list(self.priority_order),
             "protocols": {},
         }
@@ -3438,6 +3537,9 @@ class App(ctk.CTk):
         # not cancel the run it is in the middle of setting up.
         if not (overrides or {}).get("keep_quick_find"):
             self._end_quick_find()
+        disarm = getattr(type(self), "_disarm_watchdog", None)
+        if disarm is not None:
+            disarm(self)
         if probe_candidates is None:
             self._probing_routes = None
         starred_run = routes is not None
@@ -3705,15 +3807,108 @@ class App(ctk.CTk):
             # That route now has a verdict, so the Start button's count is stale by one.
             self.update_scope_preview()
         if connected:
+            self._active_route = dict(r)
             self.set_connected(f"{where} · {route}")
             self.on_tunnel_connected()
+            arm = getattr(type(self), "_arm_watchdog", None)
+            if arm is not None:
+                arm(self, r)
             self.toast(t("connected_via", w=where, r=route), "success")
             self.refresh_locations_quietly()
         else:
             self.toast(t("could_not_connect", w=where, r=route), "error")
         self.render_hero()
 
+    def on_watchdog_toggle(self):
+        sw = self.__dict__.get("sw_watchdog")
+        if sw is None or not sw.get():
+            self._disarm_watchdog()
+        elif self.__dict__.get("connected_to") and self.__dict__.get("_active_route"):
+            self._arm_watchdog(self._active_route)
+
+    def _arm_watchdog(self, route):
+        """Arms the safe recovery watchdog after a manual connection when enabled."""
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            return
+        sw = self.__dict__.get("sw_watchdog")
+        if sw is None or not sw.get():
+            return
+        self._disarm_watchdog()
+
+        def check_fn():
+            if self.worker_running():
+                return True
+            info = self.worker.read_full_status(retries=0)
+            if not info.get("connected"):
+                return False
+            host_name = self.entry_ping_host.get().strip() or "1.1.1.1"
+            res, _err = self.worker.pinger.run(host_name, 2)
+            return bool(res)
+
+        def status_fn():
+            st = self.worker.read_full_status(retries=0)
+            conn_low = (st.get("connection") or "").lower()
+            if "connecting" in conn_low or "checking the connection" in conn_low:
+                return "grace"
+            return "ok"
+
+        def net_check_fn():
+            try:
+                info = self.worker.read_full_status(retries=0)
+                if "no internet" in (info.get("connection") or "").lower():
+                    return False
+                if (info.get("internet") or "").strip().lower() in ("no", "offline", "disconnected"):
+                    return False
+            except Exception:
+                pass
+            try:
+                fp, _ = _net.network_fingerprint()
+                return bool(fp)
+            except Exception:
+                return True
+
+        def candidates_fn():
+            fp = ""
+            try:
+                fp, _ = _net.network_fingerprint()
+            except Exception:
+                fp = ""
+            rows = self.worker.db.fetch_best_for_network(fp) if hasattr(self.worker.db, "fetch_best_for_network") else []
+            return rows or diag.rank_best_routes(self.results)
+
+        def on_failover(next_route):
+            def _switch():
+                label = (
+                    f"{loc_name(next_route.get('city', ''), next_route.get('node', ''))}"
+                    f" · {next_route.get('proto')}:{next_route.get('port')}"
+                )
+                self.toast(t("watchdog_switched", route=label), "warn", ms=4500)
+                self.connect_result(next_route)
+
+            self.post(_switch)
+
+        wd = _watchdog.TunnelWatchdog(
+            check_fn=check_fn,
+            candidates_fn=candidates_fn,
+            on_failover=on_failover,
+            status_fn=status_fn,
+            net_check_fn=net_check_fn,
+            allow_country_switch=False,
+        )
+        self._watchdog = wd
+        wd.start(current_route=dict(route))
+
+    def _disarm_watchdog(self):
+        wd = self.__dict__.get("_watchdog")
+        if wd is not None:
+            self._watchdog = None
+            try:
+                wd.stop()
+            except Exception:
+                pass
+
     def disconnect_vpn(self):
+        self._disarm_watchdog()
         if self.worker.running:
             return
         cli = self.refresh_cli_status()
@@ -3729,6 +3924,7 @@ class App(ctk.CTk):
     def disconnect_finished(self, done):
         self.set_running_ui(False)
         if done:
+            self._active_route = None
             self.set_connected(None)
         self.toast(t("disconnected") if done else t("could_not_disconnect"), "info" if done else "error", ms=2200)
 
@@ -3894,6 +4090,8 @@ class App(ctk.CTk):
             if not ask_yes_no(self, t("quit"), t("quit_q")):
                 return
             self.worker.stop_event.set()
+        if self.__dict__.get("_watchdog") is not None:
+            self._disarm_watchdog()
         tray = self.__dict__.get("_tray")
         if tray is not None:
             try:

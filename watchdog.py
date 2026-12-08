@@ -1,7 +1,11 @@
 """Auto-failover tunnel watchdog for TunnelScout (v1.9.0 core).
 
-Monitors an active VPN connection on a configurable cadence, tracks consecutive failures without
-thrashing, and selects the best alternative route prioritizing the active network fingerprint.
+Implements the 4-stage safe recovery ladder:
+  0. Grace during Windscribe's own Connecting/Checking handshake.
+  1. Pause in `waiting_for_net` if base ISP internet is down (never mark healthy servers dead).
+  2. Retry the exact same route once (handles momentary DPI/NAT hiccups without changing IP/city).
+  3. Escalate to another protocol/port on the SAME server, then another server in the SAME country
+     (cross-country failover stays disabled unless `allow_country_switch=True`).
 """
 
 import threading
@@ -21,30 +25,43 @@ def route_id(route):
     )
 
 
-def pick_fallback_route(candidates, current_route=None, failed_keys=None, net_fp=""):
-    """Choose the next healthiest route, skipping *current_route* and *failed_keys*."""
+def pick_fallback_route(candidates, current_route=None, failed_keys=None, net_fp="",
+                        allow_country_switch=False):
+    """Choose the safest next route, preferring same server -> same country -> optional cross-country."""
     cur = route_id(current_route)
+    cur_country = (current_route or {}).get("country", "")
+    cur_city = (current_route or {}).get("city", "")
+    cur_node = (current_route or {}).get("node", "") or (current_route or {}).get("location", "")
     failed = set(failed_keys or ())
+
     eligible = []
     for row in candidates or ():
         rid = route_id(row)
         if rid is None or rid == cur or rid in failed:
             continue
+        if not allow_country_switch and cur_country and row.get("country", "") != cur_country:
+            continue
         eligible.append(row)
     if not eligible:
         return None
-    eligible.sort(key=lambda r: (
-        0 if (net_fp and r.get("net_fp") == net_fp) else 1,
-        1 if (r.get("loss") is not None and r.get("loss") > 35) else 0,
-        r.get("loss") if r.get("loss") is not None else 0.0,
-        r.get("ping") if r.get("ping") is not None else float("inf"),
-        -(r.get("speed_mbps") or 0.0),
-    ))
+
+    def rank(r):
+        same_srv = 0 if (cur_city and r.get("city") == cur_city
+                         and (r.get("node", "") or r.get("location", "")) == cur_node) else 1
+        same_country = 0 if (cur_country and r.get("country") == cur_country) else 1
+        net_match = 0 if (net_fp and r.get("net_fp") == net_fp) else 1
+        unhealthy = 1 if (r.get("loss") is not None and r.get("loss") > 35) else 0
+        loss = r.get("loss") if r.get("loss") is not None else 0.0
+        ping = r.get("ping") if r.get("ping") is not None else float("inf")
+        speed = -(r.get("speed_mbps") or 0.0)
+        return (same_srv, same_country, net_match, unhealthy, loss, ping, speed)
+
+    eligible.sort(key=rank)
     return eligible[0]
 
 
 class TunnelWatchdog:
-    """Background monitor that triggers automatic failover after consecutive health-check drops."""
+    """Background monitor driving the safe recovery ladder after sustained tunnel drops."""
 
     def __init__(
         self,
@@ -52,27 +69,38 @@ class TunnelWatchdog:
         candidates_fn,
         on_failover,
         on_event=None,
+        status_fn=None,
+        net_check_fn=None,
         interval_sec=20.0,
         max_failures=2,
         cooldown_sec=30.0,
+        allow_country_switch=False,
+        retry_same_once=True,
         clock=None,
     ):
         self._check_fn = check_fn
         self._candidates_fn = candidates_fn
         self._on_failover = on_failover
         self._on_event = on_event
+        self._status_fn = status_fn
+        self._net_check_fn = net_check_fn
         self.interval_sec = max(1.0, float(interval_sec))
         self.max_failures = max(1, int(max_failures))
         self.cooldown_sec = max(0.0, float(cooldown_sec))
+        self.allow_country_switch = bool(allow_country_switch)
+        self.retry_same_once = bool(retry_same_once)
         self._clock = clock or time.monotonic
 
         self._lock = threading.RLock()
         self._stop = threading.Event()
         self._thread = None
         self._current = None
+        self._original = None
         self._net_fp = ""
         self._failures = 0
         self._failed_keys = set()
+        self._retried_same = set()
+        self._waiting_for_net = False
         self._last_failover_at = -1e9
 
     @property
@@ -82,6 +110,8 @@ class TunnelWatchdog:
     def set_current_route(self, route, net_fp=None):
         with self._lock:
             self._current = route
+            if self._original is None:
+                self._original = route
             if net_fp is not None:
                 self._net_fp = net_fp
             self._failures = 0
@@ -90,18 +120,23 @@ class TunnelWatchdog:
         with self._lock:
             self._failures = 0
             self._failed_keys.clear()
+            self._retried_same.clear()
+            self._waiting_for_net = False
 
     def start(self, current_route=None, net_fp=""):
         with self._lock:
             if self.running:
                 if current_route is not None:
+                    self._original = current_route
                     self.set_current_route(current_route, net_fp=net_fp)
                 return False
             self._stop.clear()
             if current_route is not None:
                 self._current = current_route
+                self._original = current_route
             self._net_fp = net_fp or ""
             self._failures = 0
+            self._waiting_for_net = False
             self._thread = threading.Thread(target=self._loop, name="TunnelWatchdog", daemon=True)
             self._thread.start()
             return True
@@ -120,8 +155,44 @@ class TunnelWatchdog:
             except Exception:
                 pass
 
+    def _base_net_up(self):
+        if self._net_check_fn is None:
+            return True
+        try:
+            return bool(self._net_check_fn())
+        except Exception:
+            return False
+
     def run_once(self):
-        """Execute a single health check and trigger failover if threshold + cooldown are satisfied."""
+        """Execute one monitoring pass; returns outcome token for callers and tests."""
+        # If base internet was paused, check whether base connectivity returned first.
+        with self._lock:
+            paused_for_net = self._waiting_for_net
+            orig = self._original or self._current
+        if paused_for_net:
+            if not self._base_net_up():
+                return "waiting_for_net"
+            with self._lock:
+                self._waiting_for_net = False
+                self._failures = 0
+                if orig is not None:
+                    self._current = orig
+                    self._last_failover_at = self._clock()
+            if orig is not None:
+                self._emit("net_restored", orig)
+                self._on_failover(orig)
+                return "failover"
+            return "recovered"
+
+        # Respect Windscribe's own connecting / checking handshake window before declaring a drop.
+        if self._status_fn is not None:
+            try:
+                st = self._status_fn()
+            except Exception:
+                st = None
+            if st == "grace":
+                return "grace"
+
         try:
             healthy = bool(self._check_fn())
         except Exception:
@@ -139,26 +210,44 @@ class TunnelWatchdog:
             if self._failures < self.max_failures:
                 return "degraded"
 
+            # If base ISP internet is down, pause cleanly without blacklisting healthy routes.
+            if not self._base_net_up():
+                self._waiting_for_net = True
+                self._failures = 0
+                self._emit("waiting_for_net", self._current)
+                return "waiting_for_net"
+
             now = self._clock()
             if now - self._last_failover_at < self.cooldown_sec:
                 return "cooldown"
 
             cur_id = route_id(self._current)
-            if cur_id is not None:
-                self._failed_keys.add(cur_id)
-            candidates = self._candidates_fn() or []
-            nxt = pick_fallback_route(candidates, self._current, self._failed_keys, self._net_fp)
-            if nxt is None:
-                self._emit("no_fallback", self._current)
-                return "exhausted"
+            # Stage 1: reconnect the exact same route once before escalating servers/countries.
+            if self.retry_same_once and cur_id is not None and cur_id not in self._retried_same:
+                self._retried_same.add(cur_id)
+                self._last_failover_at = now
+                self._failures = 0
+                nxt = self._current
+                event_kind = "reconnect_same"
+            else:
+                if cur_id is not None:
+                    self._failed_keys.add(cur_id)
+                candidates = self._candidates_fn() or []
+                nxt = pick_fallback_route(
+                    candidates, self._current, self._failed_keys, self._net_fp,
+                    allow_country_switch=self.allow_country_switch,
+                )
+                if nxt is None:
+                    self._emit("no_fallback", self._current)
+                    return "exhausted"
+                self._last_failover_at = now
+                self._failures = 0
+                self._current = nxt
+                event_kind = "failover"
 
-            self._last_failover_at = now
-            self._failures = 0
-            self._current = nxt
-
-        self._emit("failover", nxt)
+        self._emit(event_kind, nxt)
         self._on_failover(nxt)
-        return "failover"
+        return event_kind
 
     def _loop(self):
         while not self._stop.wait(self.interval_sec):

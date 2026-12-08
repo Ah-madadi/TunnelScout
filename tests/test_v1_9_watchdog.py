@@ -1,4 +1,4 @@
-"""Tests for Docker worker hookup, network-aware DB ranking, and v1.9.0 TunnelWatchdog failover."""
+"""Tests for Docker worker hookup, network-aware DB ranking, and v1.9.0 TunnelWatchdog safe recovery."""
 
 import db as _db
 import docker_pool
@@ -27,52 +27,134 @@ def test_fetch_best_for_network_prioritizes_matching_fingerprint(tmp_path):
         store.conn.close()
 
 
-def test_watchdog_failover_respects_threshold_cooldown_and_net_fp():
+def test_watchdog_safe_recovery_ladder_same_route_same_server_same_country():
+    """Never crosses countries by default: retry same route -> same server -> same country."""
     clock_now = [100.0]
-    checks = [True, False, False, False, False, True, False, False]
-    events = []
     switched = []
+    events = []
 
     candidates = [
         {"city": "Detroit", "node": "Coney Dog", "country": "US East", "proto": "udp", "port": 54783,
          "ping": 210, "loss": 0, "net_fp": "fp-home", "speed_mbps": 5.0},
-        {"city": "Phoenix", "node": "Cactus", "country": "US West", "proto": "stealth", "port": 443,
-         "ping": 240, "loss": 0, "net_fp": "fp-home", "speed_mbps": 4.0},
+        {"city": "Detroit", "node": "Coney Dog", "country": "US East", "proto": "stealth", "port": 443,
+         "ping": 260, "loss": 0, "net_fp": "fp-home", "speed_mbps": 4.0},
+        {"city": "Phoenix", "node": "Cactus", "country": "US East", "proto": "wireguard", "port": 1194,
+         "ping": 240, "loss": 0, "net_fp": "fp-home", "speed_mbps": 6.0},
         {"city": "Frankfurt", "node": "Castle", "country": "Germany", "proto": "wireguard", "port": 443,
-         "ping": 150, "loss": 0, "net_fp": "fp-other", "speed_mbps": 8.0},
+         "ping": 90, "loss": 0, "net_fp": "fp-home", "speed_mbps": 12.0},
     ]
 
     wd = watchdog.TunnelWatchdog(
-        check_fn=lambda: checks.pop(0),
+        check_fn=lambda: False,
         candidates_fn=lambda: candidates,
-        on_failover=lambda r: switched.append(r["city"]),
+        on_failover=lambda r: switched.append((r["city"], r["proto"], r["port"])),
         on_event=lambda k, p: events.append(k),
         max_failures=2,
         cooldown_sec=30.0,
+        allow_country_switch=False,
         clock=lambda: clock_now[0],
     )
     wd.set_current_route(candidates[0], net_fp="fp-home")
 
-    assert wd.run_once() == "healthy"
+    # Stage 1: reconnect exact same route first.
     assert wd.run_once() == "degraded"
-    # Second failure triggers failover prioritizing matching net_fp ("Phoenix" over "Frankfurt").
-    assert wd.run_once() == "failover"
-    assert switched == ["Phoenix"]
+    assert wd.run_once() == "reconnect_same"
+    assert switched[-1] == ("Detroit", "udp", 54783)
 
-    # Immediate re-failure within cooldown reaches max_failures -> returns cooldown without thrashing.
+    # Cooldown guards against thrashing right after reconnect.
     clock_now[0] = 105.0
     assert wd.run_once() == "degraded"
     assert wd.run_once() == "cooldown"
 
-    # Healthy check resets failure counter.
-    assert wd.run_once() == "healthy"
-    assert "recovered" in events
+    # Stage 2: once cooldown expires, immediately switches protocol on the SAME server (Detroit stealth:443).
+    clock_now[0] = 150.0
+    assert wd.run_once() == "failover"
+    assert switched[-1] == ("Detroit", "stealth", 443)
 
-    # Past cooldown, next consecutive drops fail over to the last remaining candidate ("Frankfurt").
+    # First failure on new route also tries Stage 1 same-route retry before moving servers.
     clock_now[0] = 200.0
     assert wd.run_once() == "degraded"
+    assert wd.run_once() == "reconnect_same"
+
+    # Stage 3: escalates to another server in the SAME country (Phoenix US East, never Frankfurt!).
+    clock_now[0] = 260.0
+    assert wd.run_once() == "degraded"
     assert wd.run_once() == "failover"
-    assert switched == ["Phoenix", "Frankfurt"]
+    assert switched[-1] == ("Phoenix", "wireguard", 1194)
+
+    #Exhausts same-country options rather than silently jumping US -> Germany.
+    clock_now[0] = 320.0
+    assert wd.run_once() == "degraded"
+    assert wd.run_once() == "reconnect_same"
+    clock_now[0] = 380.0
+    assert wd.run_once() == "degraded"
+    assert wd.run_once() == "exhausted"
+    assert "Germany" not in [c for c, *_ in switched]
+
+
+def test_watchdog_pauses_when_base_internet_is_down_and_respects_grace():
+    clock_now = [100.0]
+    net_up = [False]
+    status_state = ["grace"]
+    switched = []
+    orig = {"city": "Detroit", "node": "Coney Dog", "country": "US East", "proto": "udp", "port": 54783}
+
+    wd = watchdog.TunnelWatchdog(
+        check_fn=lambda: False,
+        candidates_fn=lambda: [],
+        on_failover=lambda r: switched.append(r["city"]),
+        status_fn=lambda: status_state[0],
+        net_check_fn=lambda: net_up[0],
+        max_failures=2,
+        clock=lambda: clock_now[0],
+    )
+    wd.set_current_route(orig)
+
+    # While Windscribe is already handshaking, watchdog waits without counting failures.
+    assert wd.run_once() == "grace"
+    assert wd.run_once() == "grace"
+
+    # Once past handshake, base ISP outage enters waiting_for_net without burning servers.
+    status_state[0] = "ok"
+    assert wd.run_once() == "degraded"
+    assert wd.run_once() == "waiting_for_net"
+    assert wd.run_once() == "waiting_for_net"
+    assert switched == []
+
+    # When base internet comes back, it reconnects to the ORIGINAL server first.
+    net_up[0] = True
+    assert wd.run_once() == "failover"
+    assert switched == ["Detroit"]
+
+
+def test_disconnect_vpn_disarms_active_watchdog():
+    stopped = []
+
+    class FakeWD:
+        def stop(self):
+            stopped.append(True)
+
+    class FakeWorker:
+        running = False
+
+        def disconnect(self):
+            return False
+
+    class FakeApp:
+        disconnect_vpn = main.App.disconnect_vpn
+        _disarm_watchdog = main.App._disarm_watchdog
+        worker = FakeWorker()
+
+        def __init__(self):
+            self._watchdog = FakeWD()
+
+        def refresh_cli_status(self):
+            return "windscribe-cli"
+
+    app = FakeApp()
+    app.disconnect_vpn()
+    assert stopped == [True]
+    assert app._watchdog is None
 
 
 def test_worker_delegates_to_docker_pool_when_available_and_falls_back(monkeypatch):

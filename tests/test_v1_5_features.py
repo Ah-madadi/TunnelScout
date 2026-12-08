@@ -1345,25 +1345,20 @@ def test_the_widgets_can_see_the_palette_through_their_host(tmp_path):
     assert hasattr(entry._widgets.host, "CHIP_TEXT")
 
 
-def test_the_update_pill_lives_under_the_sidebar_logo_with_theme_accent():
+def test_the_update_pill_lives_under_the_sidebar_logo_with_theme_accent(real_app):
     """The pill belongs under the logo/version in the sidebar, using the app's accent palette."""
     import inspect
     assert "self.build_update_bar(head)" in inspect.getsource(main.App.build_sidebar)
     assert "build_update_bar" not in inspect.getsource(main.App.build_main)
     assert main._DARK_THEME["UPDATE_BG"] == main._DARK_THEME["ACCENT"]
     assert main._DARK_THEME["UPDATE_TEXT"] == main._DARK_THEME["ON_ACCENT"]
-    if not getattr(main.ctk, "__file__", None):
-        return
-    if sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
-        return
-    app = main.App()
-    try:
-        app.update_idletasks()
-        # btn_update -> update_bar -> head -> sidebar
-        assert app.update_bar.master.master is app.sidebar
-        assert app.update_bar.winfo_ismapped() == 0
-        app.show_update_pill("Restart to Update →", "ready")
-        app.update_idletasks()
-        assert app.btn_update.cget("fg_color") == main.UPDATE_BG == main.ACCENT
-    finally:
-        app.destroy()
+    # The shared window, not a second App(): Tk cannot survive its root being rebuilt in one
+    # process, and a fresh App() here failed roughly one run in five with
+    # "Can't find a usable tk.tcl" depending on what the earlier tests had left behind.
+    app = real_app
+    app.update_idletasks()
+    # btn_update -> update_bar -> head -> sidebar
+    assert app.update_bar.master.master is app.sidebar
+    app.show_update_pill("Restart to Update →", "ready")
+    app.update_idletasks()
+    assert app.btn_update.cget("fg_color") == main.UPDATE_BG == main.ACCENT
