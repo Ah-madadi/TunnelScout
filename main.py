@@ -678,7 +678,7 @@ class App(ctk.CTk):
         "loss": lambda r: r["loss"] if r["loss"] is not None else float("inf"),
         "speed": lambda r: r["speed_mbps"] if r.get("speed_mbps") is not None else -1.0,
     }
-    PHASES = ["phase_disconnect", "phase_connect", "phase_settle", "phase_ping"]
+    PHASES = ["phase_disconnect", "phase_connect", "phase_settle", "phase_ping", "phase_speed"]
     VIEWS = ["Results", "Best routes", "Starred", "Log"]
     VIEW_KEYS = {"Results": "tab_results", "Best routes": "tab_best", "Starred": "tab_starred",
                  "Log": "tab_log"}
@@ -733,6 +733,8 @@ class App(ctk.CTk):
         self._docker_probing = False
         self._watchdog = None
         self._active_route = None
+        self._current_net_fp = ""
+        self.network_only = False
         self.step = None
         self.run = None
         self.connected_to = None
@@ -954,21 +956,25 @@ class App(ctk.CTk):
                 ok, detail = docker_pool.docker_available()
             except Exception as exc:
                 ok, detail = False, str(exc)
-            self.post(self._apply_docker_state, ok, detail)
+            try:
+                net_fp, _ = _net.network_fingerprint()
+            except Exception:
+                net_fp = ""
+            self.post(self._apply_docker_state, ok, detail, net_fp)
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _apply_docker_state(self, ok, detail):
+    def _apply_docker_state(self, ok, detail, net_fp=""):
         """Runs on the Tk thread. Pins the picker to 1 when Docker cannot be used."""
         self._docker_probing = False
-        self._watchdog = None
-        self._active_route = None
         self.docker_ready = bool(ok)
+        if net_fp:
+            self._current_net_fp = net_fp
         seg = getattr(self, "seg_workers", None)
         lbl = getattr(self, "lbl_docker_status", None)
         if ok:
             if lbl is not None:
-                lbl.configure(text=t("docker_status_ready", v=detail))
+                lbl.configure(text=t("docker_status_ready", v=detail), text_color=GOOD)
             if seg is not None:
                 seg.configure(state="normal")
             return
@@ -981,7 +987,7 @@ class App(ctk.CTk):
                 seg._missing_tip_bound = True
                 Tooltip(seg, t("docker_status_missing"))
         if lbl is not None:
-            lbl.configure(text=t("docker_status_missing"))
+            lbl.configure(text=t("docker_status_missing"), text_color=BAD)
 
     # ---------------- thread-safe UI bridge ----------------
     def post(self, fn, *args, **kwargs):
@@ -1284,25 +1290,6 @@ class App(ctk.CTk):
         self.sw_watchdog = self.make_switch(scroll, t("opt_watchdog"), t("opt_watchdog_tip"),
                                             command=self.on_watchdog_toggle)
 
-        # --- Parallel Docker workers ---
-        # A plain 1-4 segmented picker: the pool shards tasks across this many containers, so
-        # the number has to be small and explicit. 1 means "run locally, as before".
-        pw = frame(scroll)
-        pw.pack(fill="x", padx=16, pady=(6, 0))
-        lbl_pw = label(pw, t("opt_parallel_workers"), 12, TEXT_2)
-        lbl_pw.pack(side=start(), pady=4)
-        self.seg_workers = ctk.CTkSegmentedButton(
-            pw, values=["1", "2", "3", "4"], command=self.on_workers_changed,
-            height=26, width=120, font=sans(11), fg_color=DEEP, selected_color=SEG_SELECTED,
-            selected_hover_color=SEG_HOVER, unselected_color=DEEP,
-            unselected_hover_color=HOVER, text_color=TEXT, corner_radius=8)
-        self.seg_workers.set("1")
-        self.seg_workers.pack(side=end())
-        Tooltip(lbl_pw, t("opt_parallel_tip"))
-
-        self.lbl_docker_status = label(scroll, "", 10, MUTED)
-        self.lbl_docker_status.pack(anchor=a_start(), padx=18, pady=(2, 0))
-
         self.btn_timing = ctk.CTkButton(scroll, text="", anchor=a_start(), height=30, fg_color="transparent",
                                         hover_color=HOVER, text_color=TEXT_2, font=sans(12),
                                         command=self.toggle_timing)
@@ -1329,6 +1316,23 @@ class App(ctk.CTk):
             side=start(), padx=pads(6, 0))
         for e in (self.entry_ping_host, self.entry_ping_count, self.entry_timeout):
             e.bind("<KeyRelease>", lambda _e: self.update_timing_summary(), add="+")
+
+        # Tucked inside the collapsible advanced drawer so the default sidebar stays uncluttered.
+        pw = frame(self.timing_frame)
+        pw.pack(fill="x", padx=px, pady=(12, 0))
+        lbl_pw = label(pw, t("opt_parallel_workers"), 11, TEXT_2)
+        lbl_pw.pack(side=start(), pady=2)
+        self.seg_workers = ctk.CTkSegmentedButton(
+            pw, values=["1", "2", "3", "4"], command=self.on_workers_changed,
+            height=24, width=112, font=sans(11), fg_color=DEEP, selected_color=SEG_SELECTED,
+            selected_hover_color=SEG_HOVER, unselected_color=DEEP,
+            unselected_hover_color=HOVER, text_color=TEXT, corner_radius=8)
+        self.seg_workers.set("1")
+        self.seg_workers.pack(side=end())
+        Tooltip(lbl_pw, t("opt_parallel_tip"))
+
+        self.lbl_docker_status = label(self.timing_frame, "", 10, BAD)
+        self.lbl_docker_status.pack(anchor=a_start(), padx=px, pady=(2, 0))
         frame(scroll, height=16).pack()
 
         # --- Language + CLI status ---
@@ -1597,11 +1601,12 @@ class App(ctk.CTk):
 
         steps = frame(c)
         steps.grid(row=1, column=0, sticky="ew", padx=22, pady=(16, 0))
-        steps.grid_columnconfigure((0, 1, 2, 3), weight=1, uniform="steps")
+        n_steps = len(self.PHASES)
+        steps.grid_columnconfigure(tuple(range(n_steps)), weight=1, uniform="steps")
         self.phase_widgets = []
         for i, key in enumerate(self.PHASES):
             f = frame(steps)
-            f.grid(row=0, column=gcol(i, 4), sticky="ew", padx=pads(0 if i == 0 else 8, 0))
+            f.grid(row=0, column=gcol(i, n_steps), sticky="ew", padx=pads(0 if i == 0 else 8, 0))
             bar = Bar(f, BORDER_2, BORDER_2, height=4, corner_radius=2)
             bar.pack(fill="x")
             row = frame(f)
@@ -1718,6 +1723,13 @@ class App(ctk.CTk):
                               font=sans(11), hover_color=HOVER, command=lambda n=name: self.set_result_filter(n))
             b.pack(side=start(), padx=pads(6, 0))
             self.filter_buttons[name] = b
+        self.btn_net_filter = ctk.CTkButton(
+            self.results_tools, text=t("this_network"), height=28, corner_radius=14, border_width=1,
+            width=self.text_width(t("this_network"), sans(11)) + 22, font=sans(11),
+            fg_color="transparent", border_color=BORDER_2, text_color=TEXT_2, hover_color=HOVER,
+            command=self.toggle_network_filter)
+        self.btn_net_filter.pack(side=start(), padx=pads(6, 0))
+        Tooltip(self.btn_net_filter, t("this_network_tip"))
         self.log_tools = frame(tb, fg_color=CARD)
         ghost_button(self.log_tools, t("copy"), self.copy_log, width=self.text_width(t("copy"), sans(12)) + 28,
                      height=30).pack(side=end())
@@ -2068,17 +2080,20 @@ class App(ctk.CTk):
             name_lbl.configure(text_color=MUTED, font=sans(12))
             time_lbl.configure(text="")
 
-    def set_phase(self, idx, state, secs=None):
+    def set_phase(self, idx, state, secs=None, label_text=None):
         bar, name_lbl, time_lbl = self.phase_widgets[idx]
         if state == "active":
             bar.busy(ACCENT)
             name_lbl.configure(text_color=TEXT, font=sans(12, True))
             time_lbl.configure(text="…", text_color=ACCENT)
             return
-        bar.show(1, {"done": GOOD, "fail": BAD}.get(state, BORDER_2))
+        bar.show(1, {"done": GOOD, "fail": BAD, "warn": WARN}.get(state, BORDER_2))
         name_lbl.configure(text_color=TEXT_2, font=sans(12))
         if state == "skip":
             time_lbl.configure(text=t("skipped"), text_color=MUTED)
+        elif label_text is not None:
+            time_lbl.configure(text=label_text,
+                               text_color=BAD if state == "fail" else WARN if state == "warn" else GOOD)
         elif state == "fail" and secs is None:
             time_lbl.configure(text=t("failed_lc"), text_color=BAD)
         else:
@@ -2592,8 +2607,28 @@ class App(ctk.CTk):
         self._search_after = None
         self.render_results()
 
+    def visible_results(self):
+        """Returns results filtered to the active network fingerprint when `network_only` is on."""
+        rows = self.results
+        fp = self.__dict__.get("_current_net_fp", "")
+        if self.__dict__.get("network_only") and fp:
+            return [r for r in rows if r.get("net_fp") == fp]
+        return rows
+
+    def toggle_network_filter(self):
+        self.network_only = not bool(self.__dict__.get("network_only"))
+        btn = self.__dict__.get("btn_net_filter")
+        if btn is not None:
+            active = self.network_only
+            btn.configure(
+                fg_color=ACCENT_SOFT if active else "transparent",
+                border_color=ACCENT_LINE if active else BORDER_2,
+                text_color=TEXT if active else TEXT_2,
+            )
+        self.render_data()
+
     def best_routes(self):
-        return diag.rank_best_routes(self.results, per_country=self.__dict__.get("best_per_country", False))
+        return diag.rank_best_routes(self.visible_results(), per_country=self.__dict__.get("best_per_country", False))
 
     def toggle_best_per_country(self):
         self.best_per_country = bool(self.sw_best_country.get())
@@ -2602,7 +2637,7 @@ class App(ctk.CTk):
         self.render_best()
 
     def best_result(self):
-        rows = diag.rank_best_routes(self.results, per_country=False)
+        rows = diag.rank_best_routes(self.visible_results(), per_country=False)
         return rows[0] if rows else None
 
     @staticmethod

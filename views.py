@@ -27,8 +27,9 @@ def render_results(app):
     if not hasattr(app, "tree"):
         return
     query = app.entry_search.get().strip().lower()
-    ok = sum(1 for r in app.results if r["status"] == "SUCCESS")
-    counts = {"All": len(app.results), "Connected": ok, "Failed": len(app.results) - ok}
+    source_rows = app.visible_results() if hasattr(app, "visible_results") else app.results
+    ok = sum(1 for r in source_rows if r["status"] == "SUCCESS")
+    counts = {"All": len(source_rows), "Connected": ok, "Failed": len(source_rows) - ok}
     for name, b in app.filter_buttons.items():
         active = name == app.result_filter
         b.configure(text=f"{host.t(app.FILTER_KEYS[name])}  {host.num(counts[name])}",
@@ -37,7 +38,7 @@ def render_results(app):
                     text_color=host.TEXT if active else host.TEXT_2)
 
     rows = []
-    for r in app.results:
+    for r in source_rows:
         if app.result_filter == "Connected" and r["status"] != "SUCCESS":
             continue
         if app.result_filter == "Failed" and r["status"] == "SUCCESS":
@@ -163,8 +164,9 @@ def render_best(app):
 
 
 def render_stats(app):
-    total = len(app.results)
-    ok_rows = [r for r in app.results if r["status"] == "SUCCESS"]
+    rows = app.visible_results() if hasattr(app, "visible_results") else app.results
+    total = len(rows)
+    ok_rows = [r for r in rows if r["status"] == "SUCCESS"]
     s = app.stat_labels
     s["ok"].configure(text=host.num(len(ok_rows)))
     s["fail"].configure(text=host.num(total - len(ok_rows)))
@@ -184,7 +186,7 @@ def render_insights(app):
     protocol and only their text, colour and bar width move afterwards.
     """
     stats = {}
-    for r in app.results:
+    for r in (app.visible_results() if hasattr(app, "visible_results") else app.results):
         s = stats.setdefault(r["proto"], [0, 0])
         s[1] += 1
         if r["status"] == "SUCCESS":

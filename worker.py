@@ -17,7 +17,7 @@ host = None     # set by main.py to the main module itself
 
 class WindscribeWorker:
     # Steps of one test, as shown in the UI.
-    DISCONNECT, CONNECT, SETTLE, PING = range(4)
+    DISCONNECT, CONNECT, SETTLE, PING, SPEED = range(5)
 
     def __init__(self, app_instance, cli_cmd=None):
         cli_cmd = host.DEFAULT_CLI if cli_cmd is None else cli_cmd
@@ -51,8 +51,11 @@ class WindscribeWorker:
         except Exception:
             pass
 
-    def phase(self, idx, state, secs=None):
-        self.app.post(self.app.set_phase, idx, state, secs)
+    def phase(self, idx, state, secs=None, label_text=None):
+        if label_text is not None:
+            self.app.post(self.app.set_phase, idx, state, secs, label_text)
+        else:
+            self.app.post(self.app.set_phase, idx, state, secs)
 
     def run_cli(self, args, timeout=30):
         """Runs the client CLI and returns (code, stdout). Never blocks past `timeout`.
@@ -1058,6 +1061,7 @@ class WindscribeWorker:
                                 and net_mod is not None
                                 and hasattr(net_mod, "measure_tunnel_quality")
                             ):
+                                self.phase(self.SPEED, "active")
                                 try:
                                     q = net_mod.measure_tunnel_quality()
                                 except Exception:
@@ -1069,19 +1073,32 @@ class WindscribeWorker:
                                     if not q.get("ok") or (speed_mbps is not None and speed_mbps < min_mbps):
                                         detail = (f"{speed_mbps:.2f} Mbps < {min_mbps} Mbps"
                                                   if speed_mbps is not None else (q.get("error") or "no HTTPS"))
+                                        bar_txt = (f"{speed_mbps:.1f} {host.t('mbps')}"
+                                                   if speed_mbps is not None else host.t("no_https"))
+                                        self.phase(self.SPEED, "fail", None, bar_txt)
                                         if opts.get("stop_on_success"):
                                             quality_ok = False
+                                            reason = "quality_slow"
                                             slow_rejects += 1
                                             self.log(f"Route {route} failed quality check ({detail}); "
                                                      f"keeping search going.", "WARN")
+                                            if getattr(self.app, "toast", None):
+                                                self.app.post(self.app.toast,
+                                                              host.t("quality_rejected_toast", route=route, detail=detail),
+                                                              "warn", ms=4200)
                                             if slow_rejects >= 3 and q.get("ok"):
                                                 quality_gate_active = False
                                                 self.log("Quality speed gate paused for this run (slow base ISP).", "WARN")
                                         else:
                                             self.log(f"Quality check: slow ({detail})", "WARN")
                                     elif speed_mbps is not None:
+                                        self.phase(self.SPEED, "done", None, f"{speed_mbps:.1f} {host.t('mbps')}")
                                         self.log(f"Quality check: {speed_mbps:.2f} Mbps "
                                                  f"(TTFB {ttfb_ms:.0f} ms)", "INFO")
+                                else:
+                                    self.phase(self.SPEED, "fail", None, host.t("no_https"))
+                            else:
+                                self.phase(self.SPEED, "skip")
                         else:
                             fail += 1
                             # The client said Connected and then the tunnel died. Recording this as

@@ -59,6 +59,14 @@ class DatabaseManager:
             if "speed_mbps" not in cols:
                 self.cursor.execute("ALTER TABLE tests ADD COLUMN speed_mbps REAL")
                 self.conn.commit()
+            try:
+                self.cursor.execute("PRAGMA journal_mode=WAL")
+                self.cursor.execute("PRAGMA synchronous=NORMAL")
+            except Exception:
+                pass
+            self.cursor.execute("CREATE INDEX IF NOT EXISTS idx_tests_status_ping ON tests(status, ping)")
+            self.cursor.execute("CREATE INDEX IF NOT EXISTS idx_tests_net_fp ON tests(net_fp)")
+            self.conn.commit()
 
     def record_result(self, location, city, country, proto, port, status, duration,
                       ping, loss, profile_name, reason="", net_fp="", speed_mbps=None):
