@@ -1,0 +1,22 @@
+# Minimal probe container for TunnelScout parallel Docker testing.
+# Requires `--cap-add=NET_ADMIN --device /dev/net/tun:/dev/net/tun` at runtime.
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates curl iproute2 iptables iputils-ping expect \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install Windscribe CLI package passed as build arg or local deb, e.g.:
+# docker build -f docker/Dockerfile.probe -t tunnelscout/windscribe-probe:latest docker/
+ARG WINDSCRIBE_DEB_URL="https://windscribe.com/install/desktop/linux_deb_x64"
+RUN curl -fsSL "$WINDSCRIBE_DEB_URL" -o /tmp/windscribe.deb \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends /tmp/windscribe.deb \
+    && rm -f /tmp/windscribe.deb && rm -rf /var/lib/apt/lists/*
+
+COPY probe_entrypoint.sh /usr/local/bin/probe_entrypoint.sh
+RUN chmod +x /usr/local/bin/probe_entrypoint.sh
+
+ENTRYPOINT ["/usr/local/bin/probe_entrypoint.sh"]

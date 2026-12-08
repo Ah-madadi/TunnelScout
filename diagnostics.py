@@ -608,8 +608,12 @@ def build_support_report(app_name, app_version, log_path, tail_lines=150):
         f"OS: {platform.platform()}",
         f"Python: {sys.version.split()[0]}",
         f"Log file: {log_path}",
-        "",
     ]
+    awg = read_active_amneziawg()
+    awg_active = awg.get("name") or awg.get("id")
+    if awg_active:
+        lines.append(f"Active AmneziaWG: {awg_active}")
+    lines.append("")
     log_text = ""
     if log_path and os.path.exists(log_path):
         try:
@@ -695,6 +699,21 @@ def parse_cli_status(out):
 
 
 _AWG_PRESET_LINE = re.compile(r"^[A-Z0-9]+\s+-\s+.+$")
+_AWG_CONFIG_ID = re.compile(r"amneziawg_config_id\s+updated\s+to\s*([A-Za-z0-9_-]*)", re.IGNORECASE)
+_AWG_SERVICE_START = re.compile(r'Starting\s+Amnezia\s+WireGuardService\s+with\s+config:\s*"([^"]+)"', re.IGNORECASE)
+
+
+def _raw_client_log_msg(line):
+    """Extract the un-filtered `msg` text from a Windscribe JSON log line (or raw text)."""
+    stripped = (line or "").strip()
+    if stripped.startswith("{"):
+        try:
+            obj = json.loads(stripped)
+            if isinstance(obj, dict):
+                return str(obj.get("msg") or "")
+        except ValueError:
+            pass
+    return stripped
 
 
 def parse_amneziawg_presets(out):
@@ -709,3 +728,45 @@ def parse_amneziawg_presets(out):
             seen.add(line)
             presets.append(line)
     return presets
+
+
+def parse_active_amneziawg(log_text):
+    """Return {'id': str, 'name': str} for the active AmneziaWG preset seen in client.log."""
+    preset_id = ""
+    preset_name = ""
+    for line in (log_text or "").splitlines():
+        msg = _raw_client_log_msg(line)
+        if not msg:
+            continue
+        m_id = _AWG_CONFIG_ID.search(msg)
+        if m_id:
+            preset_id = m_id.group(1).strip()
+            if not preset_id:
+                preset_name = ""
+            elif preset_name and not preset_name.upper().startswith(f"{preset_id.upper()} "):
+                preset_name = ""
+            continue
+        m_srv = _AWG_SERVICE_START.search(msg)
+        if m_srv:
+            preset_name = m_srv.group(1).strip()
+            if " - " in preset_name:
+                preset_id = preset_name.split(" - ", 1)[0].strip()
+    if preset_id and preset_name and not preset_name.upper().startswith(f"{preset_id.upper()} "):
+        preset_name = ""
+    return {"id": preset_id, "name": preset_name}
+
+
+def read_active_amneziawg(path=None, tail_bytes=262144):
+    """Tail Windscribe's client.log and return the active AmneziaWG preset dict."""
+    target = DEFAULT_CLIENT_LOG if path is None else path
+    if not target or not os.path.exists(target):
+        return {"id": "", "name": ""}
+    try:
+        size = os.path.getsize(target)
+        start = max(0, size - tail_bytes)
+        with open(target, "rb") as f:
+            f.seek(start)
+            text = f.read().decode("utf-8", errors="replace")
+    except OSError:
+        return {"id": "", "name": ""}
+    return parse_active_amneziawg(text)

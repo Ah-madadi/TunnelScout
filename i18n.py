@@ -241,6 +241,15 @@ STRINGS = {
     "opt_quality_tip": {"en": "After a tunnel works, measure speed over HTTPS and keep only routes that are actually fast.",
                         "fa": "بعد از برقراری تونل، سرعت روی HTTPS سنجیده می‌شود و فقط مسیرهای واقعاً سریع می‌مانند.",
                         "ru": "После подключения скорость проверяется по HTTPS, и остаются только действительно быстрые маршруты."},
+    "opt_tray": {"en": "Minimize to tray on close", "fa": "کوچک شدن در سینی سیستم هنگام بستن",
+                 "ru": "Сворачивать в трей при закрытии"},
+    "opt_tray_tip": {"en": "Keep TunnelScout running in the system tray when closing the window.",
+                     "fa": "با بستن پنجره، برنامه در سینی سیستم کنار ساعت فعال می‌ماند.",
+                     "ru": "Оставлять TunnelScout в системном трее при закрытии окна."},
+    "tray_show": {"en": "Show TunnelScout", "fa": "نمایش TunnelScout", "ru": "Показать TunnelScout"},
+    "tray_quick_find": {"en": "Quick Find", "fa": "جستجوی سریع", "ru": "Быстрый поиск"},
+    "tray_disconnect": {"en": "Disconnect", "fa": "قطع اتصال", "ru": "Отключиться"},
+    "tray_exit": {"en": "Exit", "fa": "خروج کامل", "ru": "Выход"},
 
     # Windscribe control & status
     "firewall_on": {"en": "Firewall On", "fa": "فایروال روشن", "ru": "Брандмауэр вкл."},
@@ -262,9 +271,15 @@ STRINGS = {
     # AmneziaWG presets
     "awg_title": {"en": "AmneziaWG presets", "fa": "پیش‌تنظیم‌های AmneziaWG", "ru": "Пресеты AmneziaWG"},
     "awg_link": {"en": "AmneziaWG", "fa": "AmneziaWG", "ru": "AmneziaWG"},
-    "awg_tip": {"en": "Anti-censorship presets the client offers. Enable Protocol Tweaks in Windscribe Preferences to use them.",
-                "fa": "پیش‌تنظیم‌های ضدسانسور کلاینت. برای استفاده، Protocol Tweaks را در تنظیمات Windscribe روشن کنید.",
-                "ru": "Пресеты для обхода блокировок. Чтобы использовать их, включите Protocol Tweaks в настройках Windscribe."},
+    "awg_tip": {"en": "Shows the client's anti-censorship presets and which one is active in logs. "
+                       "Windscribe CLI cannot switch presets; change it in Windscribe Preferences.",
+                "fa": "پیش‌تنظیم‌های ضدسانسور و گزینهٔ فعال فعلی را از لاگ نشان می‌دهد. CLI واینداسکرایب امکان تغییر آن را ندارد؛ تغییر را در تنظیمات Windscribe انجام دهید.",
+                "ru": "Показывает пресеты обхода блокировок и активный пресет из лога. CLI не умеет переключать их; меняйте в настройках Windscribe."},
+    "awg_active_banner": {"en": "Active in client log: {name}", "fa": "فعال در لاگ کلاینت: {name}",
+                          "ru": "Активен по логу клиента: {name}"},
+    "awg_none_active": {"en": "Active in client log: Off / standard", "fa": "فعال در لاگ کلاینت: خاموش / عادی",
+                        "ru": "Активен по логу клиента: выкл. / стандарт"},
+    "awg_active_tag": {"en": "Active", "fa": "فعال", "ru": "Активен"},
     "awg_empty": {"en": "This client reports no AmneziaWG presets.", "fa": "این کلاینت هیچ پیش‌تنظیم AmneziaWG گزارش نمی‌کند.",
                   "ru": "Этот клиент не сообщает ни одного пресета AmneziaWG."},
     "awg_loading": {"en": "Reading presets…", "fa": "در حال خواندن پیش‌تنظیم‌ها…", "ru": "Чтение пресетов…"},
@@ -345,6 +360,8 @@ STRINGS = {
     "stopping": {"en": "Stopping…", "fa": "در حال توقف…", "ru": "Остановка…"},
     "disconnecting": {"en": "Disconnecting…", "fa": "در حال قطع اتصال…", "ru": "Отключение…"},
     "connected_chip": {"en": "Connected · {x}", "fa": "متصل · {x}", "ru": "Подключено · {x}"},
+    "connected_short": {"en": "VPN", "fa": "VPN", "ru": "VPN"},
+    "mbps": {"en": "Mbps", "fa": "مگابیت", "ru": "Мбит/с"},
 
     # --- header titles ---
     "ready": {"en": "Ready to test", "fa": "آمادهٔ تست", "ru": "Готово к тесту"},
@@ -437,6 +454,7 @@ STRINGS = {
     "col_connect": {"en": "Connect", "fa": "اتصال", "ru": "Подкл."},
     "col_ping": {"en": "Ping", "fa": "پینگ", "ru": "Пинг"},
     "col_loss": {"en": "Loss", "fa": "اتلاف", "ru": "Потери"},
+    "col_speed": {"en": "Speed", "fa": "سرعت", "ru": "Скорость"},
     "status_SUCCESS": {"en": "Connected", "fa": "متصل شد", "ru": "Подключено"},
     "status_FAILURE": {"en": "Timed out", "fa": "پایان مهلت", "ru": "Тайм-аут"},
     "status_INVALID_LOC": {"en": "Unavailable", "fa": "ناموجود", "ru": "Недоступно"},

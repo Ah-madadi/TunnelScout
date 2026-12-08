@@ -123,32 +123,42 @@ def render_starred(app):
         entries.sort(key=app.starred_sort_key, reverse=app.starred_sort_desc)
     # Sorted order is not the list order, and equal dicts are indistinguishable by value.
     true_index = {id(r): i for i, r in enumerate(app.starred)}
+    dots = getattr(app, "dots", {})
     for n, r in enumerate(entries):
         route = f"{r['proto']}:{r['port']}" if r["proto"] else "–"
         ping = f"{r['ping']} {host.t('ms')}" if r.get("ping") is not None else "–"
-        status = app.status_label(r["status"]) if r.get("status") else "–"
-        # A star icon, not a quality dot: a starred route can be old or have no recorded ping,
-        # and a red dot would read as "this route is bad" instead of "this is your saved route".
+        spd = r.get("speed_mbps")
+        speed = f"{spd:.1f} {host.t('mbps')}" if spd is not None else "–"
+        raw_status = r.get("status")
+        status = app.status_label(raw_status) if raw_status else "–"
         # "never" rather than a dash: a dash next to a column of times reads like a value.
         tested = r.get("tested_at") or host.t("never_tested")
+        tags = ["odd" if n % 2 else "even"]
+        if raw_status and raw_status != "SUCCESS":
+            tags.append("muted")
+        dot = dots.get(raw_status, dots.get("UNTESTED"))
         # The iid must be the row itself. list.index(r) returns the FIRST dict equal to r, so
         # two starred routes with the same fields produced the same iid and one row vanished.
         app.tree_insert(app.starred_tree, str(true_index.get(id(r), 0)),
                         f"★  {host.loc_name(r['city'], r['node'])}",
-                        None, (r["country"], route, status, ping, tested),
-                        ("odd" if n % 2 else "even",))
+                        dot, (r["country"], route, status, ping, speed, tested),
+                        tuple(tags))
 
 
 def render_best(app):
     rows = app.best_routes()
     app.best_tree.delete(*app.best_tree.get_children())
     for n, r in enumerate(rows[:100], 1):
+        health = host.diag.route_health(r.get("loss"))
+        dot_key = "slow" if health > 1 else host.ping_quality(r["ping"])
+        spd = r.get("speed_mbps")
         app.tree_insert(app.best_tree, str(r["id"]), f"{n}.  {host.loc_name(r['city'], r['node'])}",
-                        app.dots[host.ping_quality(r["ping"])],
+                        app.dots[dot_key],
                         (r["country"], f"{r['proto']}:{r['port']}",
                          f"{r['ping']:.0f} {host.t('ms')}",
                          f"{r['loss']:.0f}%" if r["loss"] is not None else "–",
-                         host.t("secs", v=f"{r['duration']:.1f}")),
+                         host.t("secs", v=f"{r['duration']:.1f}"),
+                         f"{spd:.1f} {host.t('mbps')}" if spd is not None else "–"),
                         ("odd" if n % 2 == 0 else "even",))
 
 

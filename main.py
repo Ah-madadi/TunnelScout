@@ -54,6 +54,7 @@ from theme import (ACCENT, ACCENT_HOVER, ACCENT_LINE, ACCENT_SOFT,  # noqa: F401
                     TEXT_2, UPDATE_BG, UPDATE_HOVER, UPDATE_TEXT, WARN, WARN_SOFT,
                     WARN_TEXT, apply_theme)
 import updater as _updater
+import tray as _tray
 import widgets as _widgets
 import i18n
 from i18n import num, t, vis
@@ -63,7 +64,7 @@ _DARK_THEME = _theme._DARK_THEME
 _HIGH_CONTRAST_THEME = _theme._HIGH_CONTRAST_THEME
 
 APP_NAME = "TunnelScout"
-APP_VERSION = "1.7.0"
+APP_VERSION = "1.7.1"
 
 # ---------------------------------------------------------------------------
 # Theme
@@ -291,6 +292,7 @@ SWITCH_SETTINGS = (
     ("sw_chaos", "chaos_mode"),
     ("sw_stop_success", "stop_on_success"),
     ("sw_quality_check", "quality_check"),
+    ("sw_tray", "minimize_to_tray"),
 )
 
 
@@ -347,13 +349,19 @@ def valid_ping_host(host):
 def ping_color(ping):
     if ping is None:
         return MUTED
-    return GOOD if ping < 50 else WARN if ping < 100 else BAD
+    return GOOD if ping < 250 else WARN if ping < 450 else BAD
 
 
 def ping_quality(ping):
     if ping is None:
         return "slow"
-    return "fast" if ping < 50 else "medium" if ping < 100 else "slow"
+    return "fast" if ping < 250 else "medium" if ping < 450 else "slow"
+
+
+def speed_color(mbps):
+    if mbps is None:
+        return MUTED
+    return GOOD if mbps >= 2.0 else WARN if mbps >= 0.5 else BAD
 
 
 def rate_color(rate):
@@ -383,13 +391,16 @@ def route_from_result(result):
     if not result:
         return None
     try:
-        return {"city": result["city"], "node": result["node"], "country": result["country"],
-                "proto": result["proto"], "port": int(result["port"]),
-                "ping": None if result.get("ping") is None else int(round(result["ping"])),
-                "status": result.get("status"),
-                # When this route was last tested, so the Starred tab can be sorted by recency. A
-                # starred row carries the time of the result it came from.
-                "tested_at": result.get("tested_at") or now_iso()}
+        entry = {"city": result["city"], "node": result["node"], "country": result["country"],
+                 "proto": result["proto"], "port": int(result["port"]),
+                 "ping": None if result.get("ping") is None else int(round(result["ping"])),
+                 "status": result.get("status"),
+                 # When this route was last tested, so the Starred tab can be sorted by recency. A
+                 # starred row carries the time of the result it came from.
+                 "tested_at": result.get("tested_at") or now_iso()}
+        if result.get("speed_mbps") is not None:
+            entry["speed_mbps"] = result["speed_mbps"]
+        return entry
     except (KeyError, TypeError, ValueError):
         return None
 
@@ -630,16 +641,18 @@ def failure_suffix(reason):
 
 class App(ctk.CTk):
     # (key, title string, width, numeric)
-    RESULT_COLUMNS = [("#0", "col_location", 210, False), ("country", "col_country", 120, False),
-                      ("route", "col_route", 118, False), ("status", "col_result", 120, False),
-                      ("time", "col_connect", 70, True), ("ping", "col_ping", 70, True),
-                      ("loss", "col_loss", 60, True)]
-    BEST_COLUMNS = [("#0", "col_location", 260, False), ("country", "col_country", 130, False),
-                    ("route", "col_route", 120, False), ("ping", "col_ping", 76, True),
-                    ("loss", "col_loss", 64, True), ("time", "col_connect", 80, True)]
-    STARRED_COLUMNS = [("#0", "col_location", 200, False), ("country", "col_country", 100, False),
-                       ("route", "col_route", 100, False), ("status", "col_result", 100, False),
-                       ("ping", "col_ping", 70, True), ("tested", "col_tested", 130, True)]
+    RESULT_COLUMNS = [("#0", "col_location", 200, False), ("country", "col_country", 115, False),
+                      ("route", "col_route", 112, False), ("status", "col_result", 110, False),
+                      ("time", "col_connect", 66, True), ("ping", "col_ping", 68, True),
+                      ("loss", "col_loss", 56, True), ("speed", "col_speed", 76, True)]
+    BEST_COLUMNS = [("#0", "col_location", 240, False), ("country", "col_country", 120, False),
+                    ("route", "col_route", 114, False), ("ping", "col_ping", 72, True),
+                    ("loss", "col_loss", 60, True), ("time", "col_connect", 74, True),
+                    ("speed", "col_speed", 76, True)]
+    STARRED_COLUMNS = [("#0", "col_location", 205, False), ("country", "col_country", 105, False),
+                       ("route", "col_route", 118, False), ("status", "col_result", 104, False),
+                       ("ping", "col_ping", 72, True), ("speed", "col_speed", 74, True),
+                       ("tested", "col_tested", 132, True)]
     SORT_KEYS = {
         "#0": lambda r: (r["city"].lower(), r["node"].lower()),
         "country": lambda r: r["country"].lower(),
@@ -648,6 +661,7 @@ class App(ctk.CTk):
         "time": lambda r: r["duration"] if r["status"] == "SUCCESS" else float("inf"),
         "ping": lambda r: r["ping"] if r["ping"] is not None else float("inf"),
         "loss": lambda r: r["loss"] if r["loss"] is not None else float("inf"),
+        "speed": lambda r: r["speed_mbps"] if r.get("speed_mbps") is not None else -1.0,
     }
     PHASES = ["phase_disconnect", "phase_connect", "phase_settle", "phase_ping"]
     VIEWS = ["Results", "Best routes", "Starred", "Log"]
@@ -743,6 +757,7 @@ class App(ctk.CTk):
         self.dots = {"SUCCESS": make_dot(GOOD, size, radius), "FAILURE": make_dot(BAD, size, radius),
                      "DROPPED": make_dot(WARN, size, radius),
                      "INVALID_LOC": make_dot(WARN, size, radius), "CLI_STUCK": make_dot(BAD, size, radius),
+                     "UNTESTED": make_dot(DIM, size, radius),
                      "fast": make_dot(GOOD, size, radius),
                      "medium": make_dot(WARN, size, radius), "slow": make_dot(BAD, size, radius)}
 
@@ -830,6 +845,24 @@ class App(ctk.CTk):
         if state.get("data_usage"):
             parts.append(t("data_used", v=state["data_usage"]))
         self.lbl_ws_state.configure(text="   ".join(parts) if parts else t("status_unknown"))
+
+        # Sync the header connected pill when no test run owns the client, so opening the app
+        # while already connected shows immediately in the top bar without triggering recursion.
+        if not self.worker_running() and hasattr(self, "lbl_conn"):
+            if connected:
+                srv = (state.get("server") or "").strip()
+                proto = (state.get("protocol") or "").strip()
+                conn_text = f"{srv} · {proto}" if srv and proto else (srv or proto or state.get("ip") or t("connected_short"))
+                self.connected_to = conn_text
+                self.lbl_conn.configure(text=f"   ●  {t('connected_chip', x=conn_text)}   ")
+                self.lbl_conn.grid()
+                if hasattr(self, "_update_tray_tooltip"):
+                    self._update_tray_tooltip(conn_text)
+            else:
+                self.connected_to = None
+                self.lbl_conn.grid_remove()
+                if hasattr(self, "_update_tray_tooltip"):
+                    self._update_tray_tooltip(None)
 
     def toggle_firewall(self):
         """Flips the firewall in a thread; the button only reports what came back."""
@@ -1169,11 +1202,6 @@ class App(ctk.CTk):
         self.protocol_container = ctk.CTkFrame(scroll, fg_color=BORDER, corner_radius=10)
         self.protocol_container.pack(fill="x", padx=px)
         self.refresh_protocol_list()
-        self.btn_amneziawg = ctk.CTkButton(
-            scroll, text=t("awg_title"), anchor=a_start(), height=26, fg_color="transparent",
-            hover_color=HOVER, text_color=TEXT_2, font=sans(11), command=self.open_amneziawg_dialog)
-        self.btn_amneziawg.pack(fill="x", padx=px - 4, pady=(4, 0))
-        Tooltip(self.btn_amneziawg, t("awg_tip"))
 
         # --- Options ---
         caps(scroll, t("options")).pack(fill="x", padx=px, pady=(20, 4))
@@ -1183,6 +1211,7 @@ class App(ctk.CTk):
         self.sw_chaos = self.make_switch(scroll, t("opt_chaos"), t("opt_chaos_tip"))
         self.sw_stop_success = self.make_switch(scroll, t("opt_stop"), t("opt_stop_tip"))
         self.sw_quality_check = self.make_switch(scroll, t("opt_quality"), t("opt_quality_tip"))
+        self.sw_tray = self.make_switch(scroll, t("opt_tray"), t("opt_tray_tip"))
 
         self.btn_timing = ctk.CTkButton(scroll, text="", anchor=a_start(), height=30, fg_color="transparent",
                                         hover_color=HOVER, text_color=TEXT_2, font=sans(12),
@@ -1522,9 +1551,9 @@ class App(ctk.CTk):
         stats = frame(c, fg_color=REC_BG)
         stats.grid(row=0, column=gcol(1, 3), padx=pads(0, 28))
         self.rec_stats = {}
-        for i, (key, text) in enumerate((("ping", "ping"), ("loss", "loss"), ("time", "connect_time"))):
+        for i, (key, text) in enumerate((("ping", "ping"), ("loss", "loss"), ("time", "connect_time"), ("speed", "col_speed"))):
             f = frame(stats, fg_color=REC_BG)
-            f.grid(row=0, column=gcol(i, 3), padx=pads(0 if i == 0 else 28, 0))
+            f.grid(row=0, column=gcol(i, 4), padx=pads(0 if i == 0 else 22, 0))
             label(f, t(text), 11, MUTED).pack(anchor=a_start())
             v = label(f, "", font=mono(22, True))
             v.pack(anchor=a_start())
@@ -1601,12 +1630,12 @@ class App(ctk.CTk):
             self.filter_buttons[name] = b
         self.log_tools = frame(tb, fg_color=CARD)
         ghost_button(self.log_tools, t("copy"), self.copy_log, width=self.text_width(t("copy"), sans(12)) + 28,
-                     height=28).pack(side=end())
+                     height=30).pack(side=end())
         ghost_button(self.log_tools, t("clear"), self.clear_logs, width=self.text_width(t("clear"), sans(12)) + 28,
-                     height=28).pack(side=end(), padx=pads(0, 6))
+                     height=30).pack(side=end(), padx=pads(0, 6))
         ghost_button(self.log_tools, t("support_report"), self.export_support_report,
                      width=self.text_width(t("support_report"), sans(12)) + 28,
-                     height=28).pack(side=start())
+                     height=30).pack(side=start())
 
         self.best_tools = frame(tb, fg_color=CARD)
         self.sw_best_country = ctk.CTkSwitch(
@@ -1621,22 +1650,22 @@ class App(ctk.CTk):
         # Starred tab toolbar: re-test the saved routes, or move them between machines.
         self.starred_tools = frame(tb, fg_color=CARD)
         ghost_button(self.starred_tools, t("test_starred"), self.test_starred_routes,
-                     width=self.text_width(t("test_starred"), sans(12)) + 30, height=28).pack(side=start())
+                     width=self.text_width(t("test_starred"), sans(12)) + 30, height=30).pack(side=start())
         # Connect to the best proven starred route rather than testing the whole list: the same
         # "just get me online" job Quick Find does, aimed at what this user already trusts.
         self.btn_connect_best = ctk.CTkButton(
             self.starred_tools, text=t("connect_best"), command=self.connect_best_starred,
-            width=self.text_width(t("connect_best"), sans(12)) + 30, height=28,
+            width=self.text_width(t("connect_best"), sans(12)) + 30, height=30,
             corner_radius=8, fg_color=GOOD_SOFT, hover_color=GOOD_HOVER, border_width=1,
             border_color=GOOD, text_color=GOOD_TEXT, font=sans(12, True))
         self.btn_connect_best.pack(side=start(), padx=pads(8, 0))
         Tooltip(self.btn_connect_best, t("connect_best_tip"))
         ghost_button(self.starred_tools, t("export_starred"), self.export_starred,
                      width=self.text_width(t("export_starred"), sans(12)) + 28,
-                     height=28).pack(side=end(), padx=pads(0, 6))
+                     height=30).pack(side=end(), padx=pads(0, 6))
         ghost_button(self.starred_tools, t("import_starred"), self.import_starred,
                      width=self.text_width(t("import_starred"), sans(12)) + 28,
-                     height=28).pack(side=end())
+                     height=30).pack(side=end())
 
         divider(c).grid(row=1, column=0, sticky="ew")
         body = frame(c, fg_color=CARD)
@@ -1908,6 +1937,11 @@ class App(ctk.CTk):
             self.rec_stats["ping"].configure(text=f"{best['ping']:.0f} {t('ms')}", text_color=ping_color(best["ping"]))
             self.rec_stats["loss"].configure(text=f"{best['loss']:.0f}%" if best["loss"] is not None else "–")
             self.rec_stats["time"].configure(text=t("secs", v=f"{best['duration']:.1f}"))
+            if "speed" in self.rec_stats:
+                spd = best.get("speed_mbps")
+                self.rec_stats["speed"].configure(
+                    text=f"{spd:.1f} {t('mbps')}" if spd is not None else "–",
+                    text_color=speed_color(spd))
             self.style_star_button(self.is_starred(best))
             self.show_hero("rec")
         else:
@@ -2238,7 +2272,7 @@ class App(ctk.CTk):
         self.on_close()
 
     # ---------------- results ----------------
-    def add_result_row(self, city, node, country, proto, port, status, duration, ping, loss, reason=""):
+    def add_result_row(self, city, node, country, proto, port, status, duration, ping, loss, reason="", speed_mbps=None):
         """Records a finished test, replacing the earlier row for the same route.
 
         The database already keys on (location, city, country, protocol, port) and uses INSERT OR
@@ -2248,7 +2282,7 @@ class App(ctk.CTk):
         node = node or ""
         fresh = {"city": city, "node": node, "country": country, "proto": proto, "port": port,
                  "status": status, "duration": duration or 0, "ping": ping, "loss": loss,
-                 "reason": reason or ""}
+                 "reason": reason or "", "speed_mbps": speed_mbps}
         for i, r in enumerate(self.results):
             if (r["city"] == city and r["node"] == node and r["country"] == country
                     and r["proto"] == proto and r["port"] == port):
@@ -2269,7 +2303,24 @@ class App(ctk.CTk):
                 self._refresh_view("Results")
                 return
 
-    def apply_live_starred(self, city, node, country, proto, port, status, ping):
+    def set_result_speed(self, city, node, country, proto, port, speed_mbps):
+        """Attaches a measured HTTPS throughput (Mbps) to a recorded row and refreshes views."""
+        node = node or ""
+        for r in self.results:
+            if (r["city"] == city and r["node"] == node and r["country"] == country
+                    and r["proto"] == proto and r["port"] == port):
+                r["speed_mbps"] = speed_mbps
+                break
+        if getattr(self, "starred", None):
+            key = f"{country}|{city}|{node}|{proto}:{port}"
+            for entry in self.starred:
+                if route_key(entry) == key:
+                    entry["speed_mbps"] = speed_mbps
+                    self._starred_dirty = True
+                    break
+        self.render_data()
+
+    def apply_live_starred(self, city, node, country, proto, port, status, ping, speed_mbps=None):
         """Updates a starred route the moment its test returns, so the Starred tab shows progress.
 
         A failure clears the ping: showing "179 ms" next to "Timed out" is a contradiction the user
@@ -2282,6 +2333,10 @@ class App(ctk.CTk):
             if route_key(entry) == key:
                 entry["status"] = status
                 entry["ping"] = int(round(ping)) if (status == "SUCCESS" and ping is not None) else None
+                if speed_mbps is not None:
+                    entry["speed_mbps"] = speed_mbps
+                elif status != "SUCCESS":
+                    entry.pop("speed_mbps", None)
                 entry["tested_at"] = now_iso()
                 self._starred_dirty = True
                 if self.view == "Starred":
@@ -2477,10 +2532,12 @@ class App(ctk.CTk):
         return cls.status_label(r["status"])
 
     def result_values(self, r):
+        spd = r.get("speed_mbps")
         return (r["country"], f"{r['proto']}:{r['port']}", self.status_text(r),
                 t("secs", v=f"{r['duration']:.1f}") if r["status"] == "SUCCESS" else "–",
                 f"{r['ping']:.0f} {t('ms')}" if r["ping"] is not None else "–",
-                f"{r['loss']:.0f}%" if r["loss"] is not None else "–")
+                f"{r['loss']:.0f}%" if r["loss"] is not None else "–",
+                f"{spd:.1f} {t('mbps')}" if spd is not None else "–")
 
     # ---------------- tables and the row menu: implemented in views.py ----------------
     # Thin forwarders on purpose. Tests bind these onto stubs (`show_row_menu = main.App.show_row_menu`),
@@ -2503,6 +2560,8 @@ class App(ctk.CTk):
             return (r["proto"] or "", int(r["port"] or 0))
         if col == "status":
             return r.get("status") or ""
+        if col == "speed":
+            return r["speed_mbps"] if r.get("speed_mbps") is not None else -1.0
         return r["ping"] if r.get("ping") is not None else float("inf")
     def on_starred_sort(self, col):
         """Same three-state cycle as the Results table: ascending, descending, newest first."""
@@ -3251,9 +3310,6 @@ class App(ctk.CTk):
     def ask_profile_name(self):
         _dialogs.ask_profile_name(self)
 
-    def open_amneziawg_dialog(self):
-        _dialogs.open_amneziawg_dialog(self)
-
     def save_profile(self, name):
         self.saved_profiles[name] = self.gather_config_data()
         self.config_data["saved_profiles"] = self.saved_profiles
@@ -3495,8 +3551,10 @@ class App(ctk.CTk):
             "random_cities": (bool(o["random_cities"]) if "random_cities" in o
                              else bool(self.sw_random_cities.get())),
             "quick_find": bool(o.get("quick_find")),
-            "quality_check": bool(o.get("quality_check", False)),
+            "quality_check": (bool(o["quality_check"]) if "quality_check" in o
+                              else bool(getattr(self, "sw_quality_check", None) and self.sw_quality_check.get())),
             "min_speed_mbps": float(o.get("min_speed_mbps", 0.5)),
+            "parallel_workers": int(o.get("parallel_workers", getattr(self, "last_settings", {}).get("parallel_workers", 1))),
             "chaos_mode": (bool(o["chaos_mode"]) if "chaos_mode" in o
                            else bool(self.sw_chaos.get())),
             # The switch is honoured for a starred run too. It was forced off with the argument that a
@@ -3768,7 +3826,65 @@ class App(ctk.CTk):
             except tk.TclError:
                 pass
 
-    def on_close(self):
+    def _get_tray(self):
+        tray = self.__dict__.get("_tray")
+        if tray is None:
+            tray = _tray.TrayController(
+                dispatch=self.post,
+                icon_path=_icon_path("tunnelscout.ico"),
+                labels={
+                    "show": vis(t("tray_show")),
+                    "quick_find": vis(t("tray_quick_find")),
+                    "disconnect": vis(t("tray_disconnect")),
+                    "exit": vis(t("tray_exit")),
+                },
+                callbacks={
+                    "show": self.show_from_tray,
+                    "quick_find": self._tray_quick_find,
+                    "disconnect": self.disconnect_vpn,
+                    "exit": self.quit_from_tray,
+                },
+            )
+            self._tray = tray
+        return tray
+
+    def _update_tray_tooltip(self, conn_text):
+        tray = self.__dict__.get("_tray")
+        if tray is not None:
+            tip = f"{APP_NAME} · {t('connected_chip', x=conn_text)}" if conn_text else APP_NAME
+            tray.update_tooltip(tip)
+
+    def show_from_tray(self):
+        """Restore and focus the main window from the system tray."""
+        try:
+            self.deiconify()
+            self.lift()
+            self.focus_force()
+        except Exception:
+            pass
+
+    def _tray_quick_find(self):
+        self.show_from_tray()
+        self.start_quick_find()
+
+    def quit_from_tray(self):
+        self.on_close(force=True)
+
+    def on_close(self, force=False):
+        want_tray = (
+            not force
+            and not self.__dict__.get("_updating")
+            and not self.__dict__.get("relaunch")
+            and not os.environ.get("PYTEST_CURRENT_TEST")
+            and bool(getattr(self, "sw_tray", None) and self.sw_tray.get())
+            and _tray.is_supported()
+        )
+        if want_tray:
+            tray = self._get_tray()
+            if tray.start():
+                self._update_tray_tooltip(self.__dict__.get("connected_to"))
+                self.withdraw()
+                return
         self._end_quick_find()
         try:
             self.worker.cleanup()
@@ -3778,6 +3894,12 @@ class App(ctk.CTk):
             if not ask_yes_no(self, t("quit"), t("quit_q")):
                 return
             self.worker.stop_event.set()
+        tray = self.__dict__.get("_tray")
+        if tray is not None:
+            try:
+                tray.stop()
+            except Exception:
+                pass
         try:
             if self.state() == "normal":
                 self.config_data["window"] = self.geometry()

@@ -10,6 +10,8 @@ data directory while the test believed it had redirected it.
 """
 
 
+import docker_pool as _docker_pool
+
 host = None     # set by main.py to the main module itself
 
 
@@ -31,6 +33,7 @@ class WindscribeWorker:
         self.running = False
         self.cli_cmd = cli_cmd
         self.consecutive_timeouts = 0
+        self._docker_pool = None
 
     # -- helpers (all UI access goes through app.post, never touches widgets directly) --
     def log(self, msg, tag="INFO"):
@@ -109,6 +112,13 @@ class WindscribeWorker:
         """
         path = getattr(self, "_cli_out_path", None)
         self._cli_out_path = None
+        pool = getattr(self, "_docker_pool", None)
+        if pool is not None:
+            self._docker_pool = None
+            try:
+                pool.cleanup()
+            except Exception:
+                pass
         if not path:
             return
         try:
@@ -283,7 +293,13 @@ class WindscribeWorker:
 
     def read_full_status(self, retries=1):
         """Return structured Windscribe status fields via `diagnostics.parse_cli_status`."""
-        return host.diag.parse_cli_status(self.read_status(retries=retries))
+        info = host.diag.parse_cli_status(self.read_status(retries=retries))
+        info["active_awg"] = host.diag.read_active_amneziawg()
+        return info
+
+    def read_active_amneziawg(self):
+        """Return {'id': str, 'name': str} for the active AmneziaWG preset from client.log."""
+        return host.diag.read_active_amneziawg()
 
     def set_firewall(self, on):
         """Toggle Windscribe firewall on or off; returns (ok, output)."""
@@ -541,6 +557,9 @@ class WindscribeWorker:
 
     def stop(self):
         self.stop_event.set()
+        pool = getattr(self, "_docker_pool", None)
+        if pool is not None:
+            pool.stop_event.set()
         self.log("Stopping after the current step...", "WARN")
 
     def connect_to(self, result, timeout, ping_host="1.1.1.1", settle=0, ping_count=3):
@@ -806,6 +825,26 @@ class WindscribeWorker:
                         continue
 
                 total = len(batch_tasks)
+                workers = int(opts.get("parallel_workers") or 1)
+                if workers > 1 and total > 1 and not is_probe:
+                    dok, dinfo = _docker_pool.docker_available()
+                    if dok:
+                        self.log(
+                            f"Running {total} tests concurrently across {workers} Docker workers ({dinfo})...",
+                            "INFO",
+                        )
+                        pool = _docker_pool.ParallelDockerPool(self.app, self.db, workers=workers)
+                        self._docker_pool = pool
+                        try:
+                            summary = pool.run(batch_tasks, opts)
+                        finally:
+                            if self._docker_pool is pool:
+                                self._docker_pool = None
+                        ok += summary.get("ok", 0)
+                        fail += summary.get("fail", 0)
+                        break
+                    self.log(f"Docker parallel mode unavailable ({dinfo}); using sequential mode.", "WARN")
+
                 # Whether this batch can be filtered at all. If the up-front account check failed and
                 # the first INVALID_LOC flips skip_paid mid-batch, the remaining paid nodes in THIS
                 # batch must still be skipped - but only when there is something left to run.
@@ -1013,7 +1052,7 @@ class WindscribeWorker:
                             cand_ok += 1
                             cand_protos.add(proto)
                             if (
-                                opts.get("stop_on_success")
+                                opts.get("quality_check")
                                 and quality_gate_active
                                 and host.diag.route_health(loss) <= 1
                                 and net_mod is not None
@@ -1028,15 +1067,18 @@ class WindscribeWorker:
                                     ttfb_ms = q.get("ttfb_ms")
                                     min_mbps = float(opts.get("min_speed_mbps", 0.5))
                                     if not q.get("ok") or (speed_mbps is not None and speed_mbps < min_mbps):
-                                        quality_ok = False
-                                        slow_rejects += 1
                                         detail = (f"{speed_mbps:.2f} Mbps < {min_mbps} Mbps"
                                                   if speed_mbps is not None else (q.get("error") or "no HTTPS"))
-                                        self.log(f"Route {route} failed quality check ({detail}); "
-                                                 f"keeping search going.", "WARN")
-                                        if slow_rejects >= 3 and q.get("ok"):
-                                            quality_gate_active = False
-                                            self.log("Quality speed gate paused for this run (slow base ISP).", "WARN")
+                                        if opts.get("stop_on_success"):
+                                            quality_ok = False
+                                            slow_rejects += 1
+                                            self.log(f"Route {route} failed quality check ({detail}); "
+                                                     f"keeping search going.", "WARN")
+                                            if slow_rejects >= 3 and q.get("ok"):
+                                                quality_gate_active = False
+                                                self.log("Quality speed gate paused for this run (slow base ISP).", "WARN")
+                                        else:
+                                            self.log(f"Quality check: slow ({detail})", "WARN")
                                     elif speed_mbps is not None:
                                         self.log(f"Quality check: {speed_mbps:.2f} Mbps "
                                                  f"(TTFB {ttfb_ms:.0f} ms)", "INFO")
@@ -1072,6 +1114,8 @@ class WindscribeWorker:
                                   duration, ping_avg, loss)
                     if reason and getattr(self.app, "set_result_reason", None):
                         self.app.post(self.app.set_result_reason, city, node, country, proto, port, reason)
+                    if speed_mbps is not None and getattr(self.app, "set_result_speed", None):
+                        self.app.post(self.app.set_result_speed, city, node, country, proto, port, speed_mbps)
 
                     if carried:
                         # An explicit Stop on a working tunnel means "keep this one", not "throw it

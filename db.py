@@ -152,6 +152,43 @@ class DatabaseManager:
             except Exception:
                 return {}
 
+    def fetch_best_for_network(self, net_fp="", limit=25):
+        """Return successful routes prioritizing *net_fp* matches, then low loss/ping and speed."""
+        with self.lock:
+            try:
+                self.cursor.execute(
+                    """
+                    SELECT city, location, country, protocol, port, ping, packet_loss,
+                           duration, speed_mbps, net_fp
+                    FROM tests
+                    WHERE status = 'SUCCESS' AND ping IS NOT NULL
+                    ORDER BY
+                        CASE WHEN ? <> '' AND net_fp = ? THEN 0 ELSE 1 END,
+                        COALESCE(packet_loss, 0) ASC,
+                        ping ASC,
+                        COALESCE(speed_mbps, 0) DESC
+                    LIMIT ?
+                    """,
+                    (net_fp or "", net_fp or "", max(1, int(limit or 25))),
+                )
+                return [
+                    {
+                        "city": city,
+                        "node": loc or "",
+                        "country": country,
+                        "proto": proto,
+                        "port": int(port),
+                        "ping": ping,
+                        "loss": loss,
+                        "duration": dur or 0.0,
+                        "speed_mbps": spd,
+                        "net_fp": fp or "",
+                    }
+                    for city, loc, country, proto, port, ping, loss, dur, spd, fp in self.cursor.fetchall()
+                ]
+            except Exception:
+                return []
+
     def export_to_csv(self, current_profile_name="Manual"):
         try:
             os.makedirs(self.reports_dir, exist_ok=True)

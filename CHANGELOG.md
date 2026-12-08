@@ -1,5 +1,36 @@
 # Changelog
 
+All notable changes to TunnelScout, newest first. Versions follow
+[Semantic Versioning](https://semver.org/): a patch release fixes behaviour without changing how the
+app is used, a minor release adds features, a major release changes or removes something existing
+setups rely on.
+
+## 1.7.1
+
+Quality-of-life fixes from live testing plus foundational system-tray and multi-container core.
+
+### Fixed
+
+- **Best routes health dots & ping scale.** Tuned ping thresholds (`< 250 ms` green, `< 450 ms` amber)
+  so healthy working VPN routes no longer look broken with red circles.
+- **Startup connection pill.** Opening TunnelScout while Windscribe is already connected now shows
+  the green `Connected` pill with the active server and protocol in the top bar.
+- **Quality check wiring & Speed visibility.** Fixed `start_job` reading the `Quality check` toggle,
+  allowed speed checks without requiring `Stop on first success`, and added live `Speed` columns to
+  `Results`, `Best routes`, `Starred`, and the Best route hero card.
+- **Starred tab polish.** Added status dots, dimmed failed (`Timed out`) rows, widened the `Route`
+  column so longer protocol ports stay unclipped, and aligned toolbar heights.
+- **Removed passive AmneziaWG UI clutter.** Dropped the read-only button/modal from the sidebar and
+  recorded any active AmneziaWG preset cleanly inside the diagnostic support report instead.
+
+### Added (Core Foundations)
+
+- **Native Windows system tray (`tray.py`)** and **"Minimize to tray on close"** option.
+- **Parallel Docker worker core (`docker_pool.py`, `docker/`)** wired into `worker.py` with automatic
+  sequential fallback when Docker is unavailable.
+- **Auto-failover watchdog & network ranking (`watchdog.py`, `db.fetch_best_for_network`)** for the
+  upcoming `1.8` / `1.9` releases.
+
 ## 1.7.0
 
 The Windscribe client grew controls, and the app now uses them instead of guessing.
@@ -23,13 +54,6 @@ The Windscribe client grew controls, and the app now uses them instead of guessi
 - Every Windscribe CLI call runs on a worker thread and paints its result through the UI queue. The
   status read happens once at startup, delayed past the first paint, and again whenever the
   connection changes. Reading it inline is what froze the window on a cold engine.
-
-# Changelog
-
-All notable changes to TunnelScout, newest first. Versions follow
-[Semantic Versioning](https://semver.org/): a patch release fixes behaviour without changing how the
-app is used, a minor release adds features, a major release changes or removes something existing
-setups rely on.
 
 ## 1.6.3
 
