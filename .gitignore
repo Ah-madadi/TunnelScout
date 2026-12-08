@@ -10,6 +10,8 @@ config.json
 config.json.bak
 config.json.tmp
 windscribe_results.db
+*.db-wal
+*.db-shm
 reports/
 
 # PyInstaller
