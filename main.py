@@ -60,6 +60,7 @@ import update_ops as _update_ops
 import starred_ops as _starred_ops
 import config_ops as _config_ops
 import connection_ops as _connection_ops
+import live_ops as _live_ops
 import window_ops as _window_ops
 import widgets as _widgets
 import i18n
@@ -740,6 +741,7 @@ class App(ctk.CTk):
         self._watchdog = None
         self._active_route = None
         self._current_net_fp = ""
+        self._log_line_count = 0
         self.network_only = False
         self.step = None
         self.run = None
@@ -994,6 +996,42 @@ class App(ctk.CTk):
                 Tooltip(seg, t("docker_status_missing"))
         if lbl is not None:
             lbl.configure(text=t("docker_status_missing"), text_color=BAD)
+
+    def update_network_fingerprint(self, net_fp, re_render=False):
+        """Updates the active physical network fingerprint and refreshes views if it changed."""
+        if not net_fp:
+            return
+        prev = self.__dict__.get("_current_net_fp", "")
+        if net_fp == prev:
+            return
+        self._current_net_fp = net_fp
+        if prev and hasattr(self, "log_message"):
+            self.log_message(f"Active network changed ({net_fp}); updated network filter.", "INFO")
+        if re_render and self.__dict__.get("network_only") and hasattr(self, "render_data"):
+            self.render_data()
+
+    def refresh_network_fingerprint_async(self, re_render=False):
+        """Refreshes the physical network fingerprint in background when not behind an active tunnel."""
+        if self.worker_running() or self.__dict__.get("connected_to"):
+            return
+        if self.__dict__.get("_net_fp_probing"):
+            return
+        self._net_fp_probing = True
+
+        def work():
+            try:
+                fp, _ = _net.network_fingerprint()
+            except Exception:
+                fp = ""
+            self.post(self._finish_network_fingerprint_probe, fp, re_render)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _finish_network_fingerprint_probe(self, net_fp, re_render=False):
+        self._net_fp_probing = False
+        if self.worker_running() or self.__dict__.get("connected_to"):
+            return
+        self.update_network_fingerprint(net_fp, re_render=re_render)
 
     # ---------------- thread-safe UI bridge ----------------
     def post(self, fn, *args, **kwargs):
@@ -2013,27 +2051,7 @@ class App(ctk.CTk):
             self.lbl_badge.pack_forget()
 
     def render_hero(self):
-        if self.worker_running():
-            self.show_hero("live")
-            return
-        best = self.best_result()
-        if best:
-            self.lbl_rec_name.configure(text=loc_name(best["city"], best["node"]))
-            self.lbl_rec_country.configure(text=best["country"])
-            self.lbl_rec_route.configure(text=f" {best['proto']}:{best['port']} ")
-            self.rec_stats["ping"].configure(text=f"{best['ping']:.0f} {t('ms')}", text_color=ping_color(best["ping"]))
-            self.rec_stats["loss"].configure(text=f"{best['loss']:.0f}%" if best["loss"] is not None else "–")
-            self.rec_stats["time"].configure(text=t("secs", v=f"{best['duration']:.1f}"))
-            if "speed" in self.rec_stats:
-                spd = best.get("speed_mbps")
-                self.rec_stats["speed"].configure(
-                    text=f"{spd:.1f} {t('mbps')}" if spd is not None else "–",
-                    text_color=speed_color(spd))
-            self.style_star_button(self.is_starred(best))
-            self.show_hero("rec")
-        else:
-            self.reset_live_idle()
-            self.show_hero("live")
+        _live_ops.render_hero(self, sys.modules[__name__])
 
     def reset_live_idle(self):
         title, sub = self.scope_summary()
@@ -2050,70 +2068,22 @@ class App(ctk.CTk):
         self.lbl_prog_right.configure(text=t("press_start"))
 
     def set_target(self, caption_key, city, node, country, route):
-        self.lbl_caption.configure(text=t(caption_key).upper(), text_color=ACCENT)
-        self.lbl_target.configure(text=loc_name(city, node))
-        self.lbl_target_sub.configure(text=country)
-        self.lbl_route.configure(text=f" {route} ")
-        self.lbl_route.pack(side=start(), padx=pads(8, 0))
-        self.lbl_ping.configure(text="–", text_color=TEXT)
-        self.lbl_ping_detail.configure(text=" ")
-        self.reset_phases()
+        _live_ops.set_target(self, sys.modules[__name__], caption_key, city, node, country, route)
 
     def reset_phases(self):
-        for bar, name_lbl, time_lbl in self.phase_widgets:
-            bar.show(0, BORDER_2)
-            name_lbl.configure(text_color=MUTED, font=sans(12))
-            time_lbl.configure(text="")
+        _live_ops.reset_phases(self, sys.modules[__name__])
 
     def set_phase(self, idx, state, secs=None, label_text=None):
-        bar, name_lbl, time_lbl = self.phase_widgets[idx]
-        if state == "active":
-            bar.busy(ACCENT)
-            name_lbl.configure(text_color=TEXT, font=sans(12, True))
-            time_lbl.configure(text="…", text_color=ACCENT)
-            return
-        bar.show(1, {"done": GOOD, "fail": BAD, "warn": WARN}.get(state, BORDER_2))
-        name_lbl.configure(text_color=TEXT_2, font=sans(12))
-        if state == "skip":
-            time_lbl.configure(text=t("skipped"), text_color=MUTED)
-        elif label_text is not None:
-            time_lbl.configure(text=label_text,
-                               text_color=BAD if state == "fail" else WARN if state == "warn" else GOOD)
-        elif state == "fail" and secs is None:
-            time_lbl.configure(text=t("failed_lc"), text_color=BAD)
-        else:
-            time_lbl.configure(text=t("secs", v=f"{secs:.1f}") if secs is not None else "",
-                               text_color=BAD if state == "fail" else MUTED)
+        _live_ops.set_phase(self, sys.modules[__name__], idx, state, secs=secs, label_text=label_text)
 
     def begin_test(self, i, total, executed, city, node, country, route):
-        self.step = (i, total, executed, time.time())
-        if self.run:
-            self.run.update(current=i, total=total)
-        self.set_target("cap_testing", city, node, country, route)
-        self.progress_bar.show((i - 1) / total)
-        self.lbl_prog_left.configure(text=t("test_progress", i=num(i), total=num(total),
-                                            pct=int((i - 1) / total * 100)))
-        self.title(f"{APP_NAME}  ·  {i}/{total}")
+        _live_ops.begin_test(self, sys.modules[__name__], i, total, executed, city, node, country, route)
 
     def set_ping(self, result):
-        if result:
-            self.lbl_ping.configure(text=f"{result['avg']:.0f}", text_color=ping_color(result["avg"]))
-            self.lbl_ping_detail.configure(text=t("ping_detail", a=f"{result['min']:.0f}", b=f"{result['max']:.0f}",
-                                                  c=f"{result['loss']:.0f}"))
-        else:
-            self.lbl_ping.configure(text="–", text_color=BAD)
-            self.lbl_ping_detail.configure(text=t("no_reply"))
+        _live_ops.set_ping(self, sys.modules[__name__], result)
 
     def set_connected(self, text):
-        self.connected_to = text
-        if text:
-            self.lbl_conn.configure(text=f"   ●  {t('connected_chip', x=text)}   ")
-            self.lbl_conn.grid()
-        else:
-            self.lbl_conn.grid_remove()
-        # The IP, the firewall and the data reading all change at exactly this moment, and the
-        # rotate-IP button is only useful while connected. One read here covers all three.
-        self.refresh_windscribe_state()
+        _live_ops.set_connected(self, sys.modules[__name__], text)
 
     def _tick(self):
         run = self.run
@@ -2142,53 +2112,10 @@ class App(ctk.CTk):
     CONNECTION_CHECK_SECONDS = 15
 
     def _maybe_verify_connection(self):
-        """Clears the Connected pill when Windscribe has dropped the tunnel behind our back.
-
-        The pill used to be set once and believed for ever: a tunnel killed by the client, the
-        network or a laptop sleep still showed Connected hours later. This asks the CLI on a slow
-        timer, on a daemon thread, and only while nothing else is using the client - a status
-        call during a run would fight the worker for it.
-        """
-        if not self.connected_to or self.worker_running():
-            return
-        if self.__dict__.get("_conn_check_busy"):
-            return                      # the previous probe has not answered yet
-        now = time.time()
-        last = self.__dict__.get("_conn_check_at", 0)
-        if now - last < self.CONNECTION_CHECK_SECONDS:
-            return
-        self._conn_check_at = now
-        self._conn_check_busy = True
-
-        def probe():
-            # probe_status, not run_cli: the latter shares the worker's output file and its
-            # hang counter, so a slow poll would both corrupt a run's log and count towards
-            # HUNG_TIMEOUT_STREAK. A stub without it falls back to the old call.
-            probe_fn = getattr(self.worker, "probe_status", None)
-            if probe_fn is not None:
-                out = probe_fn(timeout=6)
-            else:
-                out = ""
-                try:
-                    _, out = self.worker.run_cli(["status"], timeout=8)
-                except Exception:
-                    out = ""
-            self.post(self._connection_check_done, out)
-
-        threading.Thread(target=probe, daemon=True).start()
+        _live_ops.maybe_verify_connection(self, sys.modules[__name__])
 
     def _connection_check_done(self, out):
-        """The CLI answered (or did not). Runs on the Tk thread."""
-        self._conn_check_busy = False
-        if self.worker_running():
-            # A run started while the probe was in flight. Its answer describes the state before
-            # that run and would now be wrong - the run owns the client and the pill.
-            return
-        if not out or not self.connected_to:
-            return                      # no answer is not evidence of a drop
-        if WindscribeWorker.is_disconnected_output(out):
-            self.set_connected(None)
-            self.log_message("Windscribe reports the tunnel is down; clearing the indicator.", "WARN")
+        _live_ops.connection_check_done(self, sys.modules[__name__], out)
 
     # ---------------- updates ----------------
     UPDATE_CHECK_DELAY = 3000          # ms after launch; the window comes first
@@ -2544,6 +2471,8 @@ class App(ctk.CTk):
                 border_color=ACCENT_LINE if active else BORDER_2,
                 text_color=TEXT if active else TEXT_2,
             )
+        if self.network_only and hasattr(self, "refresh_network_fingerprint_async"):
+            self.refresh_network_fingerprint_async(re_render=True)
         self.render_data()
 
     def best_routes(self):
@@ -2713,15 +2642,25 @@ class App(ctk.CTk):
         _views.copy_selected(self, what)
 
     # ---------------- log (kept in English: it is technical output, handy for bug reports) ----------------
+    MAX_LOG_LINES = 2000
+    LOG_TRIM_BATCH = 200
+
     def log_message(self, msg, tag="INFO"):
         ts = datetime.datetime.now().strftime("%H:%M:%S  ")
+        lines_added = max(1, str(msg).count("\n") + 1)
+        count = self.__dict__.get("_log_line_count", 0) + lines_added
         self.log_box.configure(state="normal")
         self.log_box.insert("end", ts, "TS")
         self.log_box.insert("end", msg + "\n", tag)
+        if count > self.MAX_LOG_LINES + self.LOG_TRIM_BATCH:
+            trim = min(count - self.MAX_LOG_LINES, self.LOG_TRIM_BATCH)
+            self.log_box.delete("1.0", f"{trim + 1}.0")
+            count -= trim
+        self._log_line_count = count
         self.log_box.see("end")
         self.log_box.configure(state="disabled")
-        # Also keep it on disk: the widget is the only copy otherwise, and it is lost whenever the
-        # window is rebuilt (language change restarts the app) - which loses the evidence for a run.
+        # Also keep full history on disk: the widget is bounded for weak-PC memory, while the log
+        # file preserves every line of a multi-thousand-route sweep.
         if self.log_file is not None:
             try:
                 self.log_file.write(f"{datetime.datetime.now():%Y-%m-%d %H:%M:%S}  [{tag}] {msg}\n")
@@ -2733,6 +2672,7 @@ class App(ctk.CTk):
         self.log_box.configure(state="normal")
         self.log_box.delete("1.0", "end")
         self.log_box.configure(state="disabled")
+        self._log_line_count = 0
 
     def copy_log(self):
         self.clipboard_clear()

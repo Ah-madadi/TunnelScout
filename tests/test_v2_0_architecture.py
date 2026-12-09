@@ -5,6 +5,7 @@ import inspect
 import config_ops
 import i18n
 import connection_ops
+import live_ops
 import main
 import protocol_ops
 import starred_ops
@@ -15,7 +16,7 @@ import window_ops
 from test_starred_view_ui import needs_display
 
 def test_extracted_ops_modules_have_no_host_global_and_no_frozen_theme():
-    for mod in (update_ops, starred_ops, config_ops, connection_ops, window_ops, protocol_ops):
+    for mod in (update_ops, starred_ops, config_ops, connection_ops, window_ops, protocol_ops, live_ops):
         assert not hasattr(mod, "host"), f"{mod.__name__} must not introduce a module-global host"
         assert "from theme import" not in inspect.getsource(mod)
 
@@ -722,3 +723,90 @@ def test_clicking_a_best_heading_cycles_ascending_descending_smart_rank(real_app
             "the third click restores Smart Rank order"
     finally:
         real_app.best_sort_col, real_app.best_sort_desc = saved
+
+
+def test_update_network_fingerprint_rerenders_only_when_changed_and_skips_while_connected(monkeypatch):
+    class Stub:
+        update_network_fingerprint = main.App.update_network_fingerprint
+        refresh_network_fingerprint_async = main.App.refresh_network_fingerprint_async
+
+        def __init__(self):
+            self._current_net_fp = "fp-home"
+            self.network_only = True
+            self.connected_to = None
+            self.renders = 0
+            self.logs = []
+            self.threads = 0
+
+        def worker_running(self):
+            return False
+
+        def log_message(self, msg, tag="INFO"):
+            self.logs.append((msg, tag))
+
+        def render_data(self):
+            self.renders += 1
+
+    app = Stub()
+    app.update_network_fingerprint("fp-home", re_render=True)
+    assert app.renders == 0
+
+    app.update_network_fingerprint("fp-mobile", re_render=True)
+    assert app._current_net_fp == "fp-mobile"
+    assert app.renders == 1
+    assert app.logs
+
+    # While VPN is connected, async physical net_fp refresh must not run (socket would see VPN IP).
+    called = []
+    monkeypatch.setattr(main.threading, "Thread", lambda **kw: called.append(kw) or type("T", (), {"start": lambda s: None})())
+    app.connected_to = "Berlin"
+    app.refresh_network_fingerprint_async(re_render=True)
+    assert called == []
+
+
+def test_log_message_caps_widget_lines_while_preserving_disk_log(tmp_path):
+    deletes = []
+    inserted = []
+
+    class FakeLogBox:
+        def configure(self, **kw):
+            pass
+
+        def insert(self, idx, text, tag=None):
+            inserted.append((idx, text, tag))
+
+        def delete(self, start_idx, end_idx):
+            deletes.append((start_idx, end_idx))
+
+        def see(self, idx):
+            pass
+
+    disk_path = tmp_path / "full.log"
+
+    class Stub:
+        MAX_LOG_LINES = 5
+        LOG_TRIM_BATCH = 2
+        log_message = main.App.log_message
+        clear_logs = main.App.clear_logs
+
+        def __init__(self):
+            self.log_box = FakeLogBox()
+            self.log_file = open(disk_path, "w", encoding="utf-8")
+            self._log_line_count = 0
+
+    app = Stub()
+    try:
+        for i in range(8):
+            app.log_message(f"line-{i}", "INFO")
+        assert deletes == [("1.0", "3.0")]
+        assert app._log_line_count == 6
+    finally:
+        app.log_file.close()
+
+    disk_lines = disk_path.read_text(encoding="utf-8").splitlines()
+    assert len(disk_lines) == 8
+    assert "line-0" in disk_lines[0] and "line-7" in disk_lines[-1]
+
+    app.clear_logs()
+    assert app._log_line_count == 0
+

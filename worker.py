@@ -752,6 +752,8 @@ class WindscribeWorker:
                 net_fp, _ = net_mod.network_fingerprint()
             except Exception:
                 net_fp = ""
+        if net_fp and hasattr(self.app, "update_network_fingerprint"):
+            self.app.post(self.app.update_network_fingerprint, net_fp)
         quality_gate_active = bool(opts.get("quality_check"))
         slow_rejects = 0
         try:

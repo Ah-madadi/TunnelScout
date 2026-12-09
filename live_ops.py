@@ -1,0 +1,159 @@
+"""Live hero card, test-phase indicators, connection chip, and idle connection check."""
+
+import threading
+import time
+
+
+def render_hero(app, host):
+    """Updates either the best-route recommendation card or the idle live card."""
+    if app.worker_running():
+        app.show_hero("live")
+        return
+    best = app.best_result()
+    if best:
+        app.lbl_rec_name.configure(text=host.loc_name(best["city"], best["node"]))
+        app.lbl_rec_country.configure(text=best["country"])
+        app.lbl_rec_route.configure(text=f" {best['proto']}:{best['port']} ")
+        app.rec_stats["ping"].configure(
+            text=f"{best['ping']:.0f} {host.t('ms')}",
+            text_color=host.ping_color(best["ping"]),
+        )
+        app.rec_stats["loss"].configure(
+            text=f"{best['loss']:.0f}%" if best["loss"] is not None else "–"
+        )
+        app.rec_stats["time"].configure(
+            text=host.t("secs", v=f"{best['duration']:.1f}")
+        )
+        if "speed" in app.rec_stats:
+            spd = best.get("speed_mbps")
+            app.rec_stats["speed"].configure(
+                text=f"{spd:.1f} {host.t('mbps')}" if spd is not None else "–",
+                text_color=host.speed_color(spd),
+            )
+        app.style_star_button(app.is_starred(best))
+        app.show_hero("rec")
+    else:
+        app.reset_live_idle()
+        app.show_hero("live")
+
+
+def set_target(app, host, caption_key, city, node, country, route):
+    """Updates the live card header with the server and route currently being tested/connected."""
+    app.lbl_caption.configure(text=host.t(caption_key).upper(), text_color=host.ACCENT)
+    app.lbl_target.configure(text=host.loc_name(city, node))
+    app.lbl_target_sub.configure(text=country)
+    app.lbl_route.configure(text=f" {route} ")
+    app.lbl_route.pack(side=host.start(), padx=host.pads(8, 0))
+    app.lbl_ping.configure(text="–", text_color=host.TEXT)
+    app.lbl_ping_detail.configure(text=" ")
+    app.reset_phases()
+
+
+def reset_phases(app, host):
+    """Resets all five phase progress bars and timing labels to idle."""
+    for bar, name_lbl, time_lbl in app.phase_widgets:
+        bar.show(0, host.BORDER_2)
+        name_lbl.configure(text_color=host.MUTED, font=host.sans(12))
+        time_lbl.configure(text="")
+
+
+def set_phase(app, host, idx, state, secs=None, label_text=None):
+    """Updates a single phase indicator on the live card."""
+    bar, name_lbl, time_lbl = app.phase_widgets[idx]
+    if state == "active":
+        bar.busy(host.ACCENT)
+        name_lbl.configure(text_color=host.TEXT, font=host.sans(12, True))
+        time_lbl.configure(text="…", text_color=host.ACCENT)
+        return
+    bar.show(1, {"done": host.GOOD, "fail": host.BAD, "warn": host.WARN}.get(state, host.BORDER_2))
+    name_lbl.configure(text_color=host.TEXT_2, font=host.sans(12))
+    if state == "skip":
+        time_lbl.configure(text=host.t("skipped"), text_color=host.MUTED)
+    elif label_text is not None:
+        time_lbl.configure(
+            text=label_text,
+            text_color=host.BAD if state == "fail" else host.WARN if state == "warn" else host.GOOD,
+        )
+    elif state == "fail" and secs is None:
+        time_lbl.configure(text=host.t("failed_lc"), text_color=host.BAD)
+    else:
+        time_lbl.configure(
+            text=host.t("secs", v=f"{secs:.1f}") if secs is not None else "",
+            text_color=host.BAD if state == "fail" else host.MUTED,
+        )
+
+
+def begin_test(app, host, i, total, executed, city, node, country, route):
+    """Starts displaying a queued route test on the live progress card."""
+    app.step = (i, total, executed, time.time())
+    if app.run:
+        app.run.update(current=i, total=total)
+    app.set_target("cap_testing", city, node, country, route)
+    app.progress_bar.show((i - 1) / total)
+    app.lbl_prog_left.configure(
+        text=host.t("test_progress", i=host.num(i), total=host.num(total), pct=int((i - 1) / total * 100))
+    )
+    app.title(f"{host.APP_NAME}  ·  {i}/{total}")
+
+
+def set_ping(app, host, result):
+    """Updates the live ping metric and min/max/loss summary."""
+    if result:
+        app.lbl_ping.configure(text=f"{result['avg']:.0f}", text_color=host.ping_color(result["avg"]))
+        app.lbl_ping_detail.configure(
+            text=host.t("ping_detail", a=f"{result['min']:.0f}", b=f"{result['max']:.0f}", c=f"{result['loss']:.0f}")
+        )
+    else:
+        app.lbl_ping.configure(text="–", text_color=host.BAD)
+        app.lbl_ping_detail.configure(text=host.t("no_reply"))
+
+
+def set_connected(app, host, text):
+    """Shows or hides the top Connected pill and triggers an async Windscribe state refresh."""
+    app.connected_to = text
+    if text:
+        app.lbl_conn.configure(text=f"   ●  {host.t('connected_chip', x=text)}   ")
+        app.lbl_conn.grid()
+    else:
+        app.lbl_conn.grid_remove()
+    app.refresh_windscribe_state()
+
+
+def maybe_verify_connection(app, host):
+    """Clears the Connected pill when Windscribe dropped the tunnel behind our back."""
+    if not app.connected_to or app.worker_running():
+        return
+    if app.__dict__.get("_conn_check_busy"):
+        return
+    now = time.time()
+    last = app.__dict__.get("_conn_check_at", 0)
+    if now - last < app.CONNECTION_CHECK_SECONDS:
+        return
+    app._conn_check_at = now
+    app._conn_check_busy = True
+
+    def probe():
+        probe_fn = getattr(app.worker, "probe_status", None)
+        if probe_fn is not None:
+            out = probe_fn(timeout=6)
+        else:
+            out = ""
+            try:
+                _, out = app.worker.run_cli(["status"], timeout=8)
+            except Exception:
+                out = ""
+        app.post(app._connection_check_done, out)
+
+    threading.Thread(target=probe, daemon=True).start()
+
+
+def connection_check_done(app, host, out):
+    """Handles a background connection-verification read on the UI thread."""
+    app._conn_check_busy = False
+    if app.worker_running():
+        return
+    if not out or not app.connected_to:
+        return
+    if host.WindscribeWorker.is_disconnected_output(out):
+        app.set_connected(None)
+        app.log_message("Windscribe reports the tunnel is down; clearing the indicator.", "WARN")
