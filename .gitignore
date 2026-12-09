@@ -18,6 +18,4 @@ reports/
 build/
 dist/
 *.spec
-autoscribe.log
 tunnelscout.log
-windpath.log

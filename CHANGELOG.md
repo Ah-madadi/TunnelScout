@@ -261,8 +261,6 @@ accessibility gaps the project had written down.
 - `main.py` is split into `worker.py` (the test loop) and `widgets.py` (the phase bar, the hover
   hint, the location picker), roughly halving the file. Both read main's globals through `host`,
   so the existing tests - and the high-contrast palette - keep working unchanged.
-- The AutoScribe and WindPath log names are gone from `contrib/route_yield.py`; they belong to
-  versions that no longer exist.
 ## 1.3.0
 
 Adds a history-guided Quick Find, a one-click connect to the best starred route, and splits the

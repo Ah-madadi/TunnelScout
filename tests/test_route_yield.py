@@ -65,11 +65,7 @@ def test_the_summary_counts_per_route(tmp_path):
 
 
 def test_default_log_prefers_the_repo_copy_then_the_built_app(tmp_path, monkeypatch):
-    """Two candidates only: the log next to the source, then the built app's.
-
-    The AutoScribe and WindPath names are gone, so finding one of their logs would mean reading a
-    file from a version that no longer exists.
-    """
+    """Two candidates only: the log next to the source, then the built app's."""
     contrib_file = tmp_path / "contrib" / "route_yield.py"
     contrib_file.parent.mkdir()
     contrib_file.write_text("", encoding="utf-8")

@@ -2266,9 +2266,11 @@ class App(ctk.CTk):
     def add_result_row(self, city, node, country, proto, port, status, duration, ping, loss, reason="", speed_mbps=None):
         """Records a finished test, replacing the earlier row for the same route."""
         node = node or ""
+        fp = self.__dict__.get("_current_net_fp", type(self).__dict__.get("_current_net_fp", ""))
         fresh = {"city": city, "node": node, "country": country, "proto": proto, "port": port,
                  "status": status, "duration": duration or 0, "ping": ping, "loss": loss,
-                 "reason": reason or "", "speed_mbps": speed_mbps}
+                 "reason": reason or "", "speed_mbps": speed_mbps,
+                 "net_fp": fp}
         idx, key, idx_map = App._lookup_result_index(self, city, node, country, proto, port)
         if idx is not None:
             self.results[idx] = dict(fresh, id=self.results[idx]["id"])
@@ -2511,8 +2513,8 @@ class App(ctk.CTk):
     def visible_results(self):
         """Returns results filtered to the active network fingerprint when `network_only` is on."""
         rows = self.results
-        fp = self.__dict__.get("_current_net_fp", "")
-        if self.__dict__.get("network_only") and fp:
+        fp = self.__dict__.get("_current_net_fp", type(self).__dict__.get("_current_net_fp", ""))
+        if self.__dict__.get("network_only", type(self).__dict__.get("network_only", False)) and fp:
             return [r for r in rows if r.get("net_fp") == fp]
         return rows
 

@@ -226,3 +226,25 @@ def test_connection_and_window_ops_forward_live_host(monkeypatch):
     toasts[0][2]()
     assert opened == ["D:/custom/reports"]
 
+
+def test_add_result_row_stamps_active_network_fingerprint():
+    class Bare:
+        add_result_row = main.App.add_result_row
+        visible_results = main.App.visible_results
+        results = []
+        starred = []
+        network_only = True
+        _current_net_fp = "wifi-home-123"
+
+        def apply_live_starred(self, *a):
+            pass
+
+        def render_data(self):
+            pass
+
+    app = Bare()
+    app.add_result_row("Frankfurt", "Castle", "Germany", "wireguard", 443, "SUCCESS", 8.0, 95.0, 0.0)
+    assert app.results[0]["net_fp"] == "wifi-home-123"
+    assert len(app.visible_results()) == 1
+
+
