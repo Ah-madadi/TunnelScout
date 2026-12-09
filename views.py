@@ -30,12 +30,15 @@ def render_results(app):
     source_rows = app.visible_results() if hasattr(app, "visible_results") else app.results
     ok = sum(1 for r in source_rows if r["status"] == "SUCCESS")
     counts = {"All": len(source_rows), "Connected": ok, "Failed": len(source_rows) - ok}
-    for name, b in app.filter_buttons.items():
-        active = name == app.result_filter
-        b.configure(text=f"{host.t(app.FILTER_KEYS[name])}  {host.num(counts[name])}",
-                    fg_color=host.ACCENT_SOFT if active else "transparent",
-                    border_color=host.ACCENT_LINE if active else host.BORDER_2,
-                    text_color=host.TEXT if active else host.TEXT_2)
+    filter_sig = (app.result_filter, len(source_rows), ok, host.i18n.LANG)
+    if app.__dict__.get("_last_filter_sig") != filter_sig:
+        app.__dict__["_last_filter_sig"] = filter_sig
+        for name, b in app.filter_buttons.items():
+            active = name == app.result_filter
+            b.configure(text=f"{host.t(app.FILTER_KEYS[name])}  {host.num(counts[name])}",
+                        fg_color=host.ACCENT_SOFT if active else "transparent",
+                        border_color=host.ACCENT_LINE if active else host.BORDER_2,
+                        text_color=host.TEXT if active else host.TEXT_2)
 
     rows = []
     for r in source_rows:

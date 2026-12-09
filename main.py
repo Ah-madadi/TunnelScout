@@ -10,7 +10,7 @@ if sys.stderr is None:
 import csv  # noqa: F401  (kept on main for test monkeypatching of csv.writer)
 import ctypes
 import datetime
-import json
+import json  # noqa: F401  (kept on main for test monkeypatching of json.dump)
 import platform
 
 # worker.py reads these two through `host`, so they have to stay importable from here.
@@ -56,6 +56,8 @@ from theme import (ACCENT, ACCENT_HOVER, ACCENT_LINE, ACCENT_SOFT,  # noqa: F401
                     TEXT_2, UPDATE_BG, UPDATE_HOVER, UPDATE_TEXT, WARN, WARN_SOFT,
                     WARN_TEXT, apply_theme)
 import updater as _updater
+import update_ops as _update_ops
+import starred_ops as _starred_ops
 import tray as _tray
 import widgets as _widgets
 import i18n
@@ -2146,7 +2148,13 @@ class App(ctk.CTk):
                     text = t("estimating", elapsed=elapsed)
             self.lbl_prog_right.configure(text=text)
         self._maybe_verify_connection()
-        self.after(1000, self._tick)
+        hidden = False
+        try:
+            hidden = self.state() in ("withdrawn", "iconic")
+        except Exception:
+            pass
+        cadence_ms = 3000 if (hidden and not self.worker_running()) else 1000
+        self.after(cadence_ms, self._tick)
 
     CONNECTION_CHECK_SECONDS = 15
 
@@ -2233,53 +2241,12 @@ class App(ctk.CTk):
             self._check_updates(manual=True)
 
     def _check_updates(self, manual=False, retry_after_connect=True):
-        """Asks GitHub for the newest release. Silent unless `manual`.
-
-        `retry_after_connect` exists because of this app's own audience: on a censored network
-        api.github.com is unreachable until the VPN is up, so a failed quiet check is not an
-        error - it just has to be tried again once a tunnel works.
-        """
-        if self.__dict__.get("_update_check_busy"):
-            return
-        self._update_check_busy = True
-        if manual:
-            self.toast(t("update_checking"), "info", ms=2500)
-
-        def work():
-            release, reason = _updater.check(APP_VERSION)
-            self.post(self._update_checked, release, reason, manual, retry_after_connect)
-
-        threading.Thread(target=work, daemon=True).start()
+        _update_ops.check_updates(self, sys.modules[__name__], manual=manual,
+                                  retry_after_connect=retry_after_connect)
 
     def _update_checked(self, release, reason, manual, retry_after_connect):
-        """Runs on the Tk thread."""
-        self._update_check_busy = False
-        if release is None:
-            # A quiet check that fails is not news; it will be retried after a connection.
-            if reason == "unreachable" and retry_after_connect:
-                self.__dict__["_update_retry_pending"] = True
-            self._set_version_indicator()          # nothing to offer: restore the plain version
-            self.hide_update_pill()
-            if manual:
-                self.toast(t("update_uptodate", v=APP_VERSION) if reason in ("same", "older")
-                           else t("update_unreachable"),
-                           "success" if reason in ("same", "older") else "warn", ms=4200)
-            return
-        self.__dict__["_update_retry_pending"] = False
-        self._pending_release = release
-        version = release.get("tag_name", "")
-        self._set_version_indicator(f"v{APP_VERSION} → {version}", ACCENT)
-
-        if not _updater.can_self_update():
-            # A source run cannot replace itself; offer the page instead of downloading 14 MB
-            # the user would then have to unpack by hand.
-            self.show_update_pill(t("update_pill_version", v=version), "release")
-            return
-
-        # Start it without being asked. The user's decision point is the restart, not the
-        # download - and a toast here would interrupt a test run to announce a byte count.
-        self.show_update_pill(t("update_pill_downloading", v=version), "downloading")
-        self.download_update(quiet=True)
+        _update_ops.update_checked(self, sys.modules[__name__], release, reason,
+                                   manual, retry_after_connect)
 
     def on_tunnel_connected(self):
         """A quiet check that could not reach GitHub gets one more try once a VPN is up."""
@@ -2289,133 +2256,64 @@ class App(ctk.CTk):
         self._check_updates(manual=False, retry_after_connect=False)
 
     def download_update(self, quiet=False):
-        """Stages the archive in the background; the pill becomes "restart to update".
-
-        `quiet` is the automatic pass: it says nothing on success and nothing on failure, because
-        the pill already shows where things stand. A user who clicked is owed an explanation, so
-        quiet=False keeps the toasts.
-        """
-        release = self.__dict__.get("_pending_release")
-        if not release:
-            return
-        if self.__dict__.get("_update_downloading"):
-            return
-        self._update_downloading = True
-        if not quiet:
-            self.toast(t("update_downloading"), "info", ms=4000)
-
-        def work():
-            ok = self._stage_release(release)
-            self.post(self._update_staged, ok, release, quiet)
-
-        threading.Thread(target=work, daemon=True).start()
+        _update_ops.download_update(self, sys.modules[__name__], quiet=quiet)
 
     def _stage_release(self, release):
-        """Downloads and unpacks on a worker thread. Never touches user data."""
-        name = _updater.asset_name()
-        if not name:
-            return False
-        asset = next((a for a in release.get("assets") or [] if a.get("name") == name), None)
-        if not asset:
-            return False
-        blob_url = asset.get("browser_download_url")
-        if not blob_url:
-            return False
-        fd, path = tempfile.mkstemp(prefix="ts_release_", suffix=".zip")
-        os.close(fd)
-        try:
-            if not _updater.download_asset(blob_url, path):
-                return False
-            staged, got = _updater.stage(zip_path=path)
-            self.__dict__["_staged_update"] = staged
-            self.__dict__["_staged_names"] = got
-            return bool(staged)
-        finally:
-            try:
-                os.remove(path)
-            except OSError:
-                pass
+        return _update_ops.stage_release(self, sys.modules[__name__], release)
 
     def _update_staged(self, ok, release, quiet=False):
-        """Runs on the Tk thread once staging has finished."""
-        self._update_downloading = False
-        version = release.get("tag_name", "")
-        if not ok:
-            # The pill is the retry: one click asks again, and that click is not quiet.
-            self.show_update_pill(t("update_pill_version", v=version), "retry")
-            if not quiet:
-                self.toast(t("update_download_failed"), "error", ms=6000)
-            return
-        if not _updater.can_self_update():
-            # Running from source: replacing main.py's folder is not this button's business.
-            self.show_update_pill(t("update_pill_version", v=version), "release")
-            return
-        self._set_version_indicator(f"v{APP_VERSION} → {version}", GOOD)
-        self.show_update_pill(t("restart_to_update_pill"), "ready")
-        self.toast(t("update_ready", v=version), "success",
-                   action=self.restart_to_update, action_text=t("restart_to_update"), ms=0)
+        _update_ops.update_staged(self, sys.modules[__name__], ok, release, quiet=quiet)
 
     def restart_to_update(self):
-        """Saves settings and hands over to the detached swap script."""
-        staged = self.__dict__.get("_staged_update")
-        if not staged:
-            return
-        if self.worker_running():
-            # The script waits for this PID; killing a run to install an update is not a trade the
-            # user asked for, and the banner stays up so the click is not lost.
-            self.toast(t("update_busy"), "warn", ms=5000)
-            return
-        try:
-            _updater.close_other_instances()
-        except Exception:
-            pass
-        script = _updater.stage_windows_swap(staged)
-        if not script or not _updater.launch_swap(script):
-            self.toast(t("update_download_failed"), "error", ms=6000)
-            return
-        self._updating = True
-        self.on_close()
+        _update_ops.restart_to_update(self, sys.modules[__name__])
 
     # ---------------- results ----------------
-    def add_result_row(self, city, node, country, proto, port, status, duration, ping, loss, reason="", speed_mbps=None):
-        """Records a finished test, replacing the earlier row for the same route.
+    @staticmethod
+    def _lookup_result_index(app, city, node, country, proto, port):
+        key = (city, node or "", country, proto, port)
+        idx_map = app.__dict__.get("_result_index")
+        if (idx_map is None
+                or app.__dict__.get("_result_index_len") != len(app.results)
+                or app.__dict__.get("_result_index_lid") != id(app.results)):
+            idx_map = {
+                (r["city"], r.get("node") or "", r["country"], r["proto"], r["port"]): i
+                for i, r in enumerate(app.results)
+            }
+            app.__dict__["_result_index"] = idx_map
+            app.__dict__["_result_index_len"] = len(app.results)
+            app.__dict__["_result_index_lid"] = id(app.results)
+        return idx_map.get(key), key, idx_map
 
-        The database already keys on (location, city, country, protocol, port) and uses INSERT OR
-        REPLACE, but the in-memory list did not: re-testing a starred route left the old row beside
-        the new one, so Results showed the same route twice with two different verdicts.
-        """
+    def add_result_row(self, city, node, country, proto, port, status, duration, ping, loss, reason="", speed_mbps=None):
+        """Records a finished test, replacing the earlier row for the same route."""
         node = node or ""
         fresh = {"city": city, "node": node, "country": country, "proto": proto, "port": port,
                  "status": status, "duration": duration or 0, "ping": ping, "loss": loss,
                  "reason": reason or "", "speed_mbps": speed_mbps}
-        for i, r in enumerate(self.results):
-            if (r["city"] == city and r["node"] == node and r["country"] == country
-                    and r["proto"] == proto and r["port"] == port):
-                self.results[i] = dict(fresh, id=r["id"])
-                break
+        idx, key, idx_map = App._lookup_result_index(self, city, node, country, proto, port)
+        if idx is not None:
+            self.results[idx] = dict(fresh, id=self.results[idx]["id"])
         else:
-            self.results.append(dict(fresh, id=len(self.results)))
+            idx = len(self.results)
+            self.results.append(dict(fresh, id=idx))
+            idx_map[key] = idx
+            self.__dict__["_result_index_len"] = len(self.results)
         self.render_data()
         self.apply_live_starred(city, node, country, proto, port, status, ping)
 
     def set_result_reason(self, city, node, country, proto, port, reason):
         """Attaches a failure reason key to a recorded row and refreshes Results."""
-        node = node or ""
-        for r in self.results:
-            if (r["city"] == city and r["node"] == node and r["country"] == country
-                    and r["proto"] == proto and r["port"] == port):
-                r["reason"] = reason or ""
-                self._refresh_view("Results")
-                return
+        idx, _key, _map = App._lookup_result_index(self, city, node, country, proto, port)
+        if idx is not None:
+            self.results[idx]["reason"] = reason or ""
+            self._refresh_view("Results")
 
     def set_result_speed(self, city, node, country, proto, port, speed_mbps):
         """Attaches a measured HTTPS throughput (Mbps) to a recorded row and refreshes views."""
         node = node or ""
-        for r in self.results:
-            if (r["city"] == city and r["node"] == node and r["country"] == country
-                    and r["proto"] == proto and r["port"] == port):
-                r["speed_mbps"] = speed_mbps
-                break
+        idx, _key, _map = App._lookup_result_index(self, city, node, country, proto, port)
+        if idx is not None:
+            self.results[idx]["speed_mbps"] = speed_mbps
         if getattr(self, "starred", None):
             key = f"{country}|{city}|{node}|{proto}:{port}"
             for entry in self.starred:
@@ -2450,6 +2348,7 @@ class App(ctk.CTk):
 
     def reload_results_table(self):
         self.results = []
+        idx_map = {}
         db_mgr = self.worker.db
         if hasattr(db_mgr, "fetch_extras"):
             extras = db_mgr.fetch_extras()
@@ -2461,12 +2360,16 @@ class App(ctk.CTk):
             node_s = node or ""
             key = (city, node_s, country, proto, port)
             extra = extras.get(key, {})
-            self.results.append({"id": len(self.results), "city": city, "node": node_s, "country": country,
+            idx = len(self.results)
+            idx_map[key] = idx
+            self.results.append({"id": idx, "city": city, "node": node_s, "country": country,
                                  "proto": proto, "port": port, "status": status, "duration": duration or 0,
                                  "ping": ping, "loss": loss,
                                  "reason": reasons.get(key, ""),
                                  "net_fp": extra.get("net_fp", ""),
                                  "speed_mbps": extra.get("speed_mbps")})
+        self.__dict__["_result_index"] = idx_map
+        self.__dict__["_result_index_len"] = len(self.results)
         self.render_data()
 
     #: view name -> the method that draws it. Only tables are lazy; stats and insights are a
@@ -2875,58 +2778,10 @@ class App(ctk.CTk):
             self.lbl_no_locations.pack(fill="x", padx=16, pady=(6, 0), after=self.locations_hint_anchor)
 
     def update_locations(self):
-        if getattr(self, "_updating_locations", False):
-            return
-        self._updating_locations = True
-        buttons = [self.btn_update_list]
-        if self._picker is not None and self._picker.winfo_exists():
-            buttons.append(self._picker.btn_update)
-        for b in buttons:
-            b.configure(state="disabled", text=t("updating"))
-
-        def work():
-            try:
-                LocationManager.download()
-                self.post(self.locations_updated, None)
-            except Exception as e:
-                self.post(self.locations_updated, str(e) or e.__class__.__name__)
-
-        threading.Thread(target=work, daemon=True).start()
+        _starred_ops.update_locations(self, sys.modules[__name__])
 
     def locations_updated(self, error):
-        self._updating_locations = False
-        self.btn_update_list.configure(state="normal", text=t("update_list"))
-        picker = self._picker if self._picker is not None and self._picker.winfo_exists() else None
-        if picker:
-            picker.btn_update.configure(state="normal", text=t("update_list"))
-        if error:
-            self.log_message(f"Server list update failed: {error}", "FAILURE")
-            self.toast(t("update_failed", e=error), "error", ms=7000)
-            return
-
-        old_keys = self.all_keys
-        self.locations = LocationManager.load_locations()
-        self.all_keys = {loc_key(l) for l in self.locations}
-        added, removed = len(self.all_keys - old_keys), len(old_keys - self.all_keys)
-        had_selection = bool(self.selected_keys)
-        self.selected_keys &= self.all_keys
-        if picker:
-            picker.set_locations(self.locations)
-        self.refresh_locations_info()
-        self.update_scope_preview(user_change=True)
-        self.save_all_config()
-
-        countries = len({l["country"] for l in self.locations})
-        msg = t("list_updated", n=num(len(self.locations)), c=num(countries))
-        changes = [x for x in (t("changes_new", n=added) if added else "",
-                               t("changes_removed", n=removed) if removed else "") if x]
-        sep = "، " if i18n.RTL else ", "
-        msg += f" ({sep.join(changes)})." if changes and old_keys else "."
-        if had_selection and not self.selected_keys:
-            msg += t("selection_gone")
-        self.log_message(f"Server list updated: {len(self.locations)} servers, {added} new, {removed} removed.",
-                         "SUCCESS")
-        self.toast(msg, "success", ms=6000)
+        _starred_ops.locations_updated(self, sys.modules[__name__], error)
 
     def on_locations_chosen(self, keys):
         # An empty set from the picker means the user unticked everything, and turning that into a
@@ -2988,141 +2843,20 @@ class App(ctk.CTk):
         self.save_all_config()
 
     def toggle_favourite(self, result):
-        """Stars or unstars a route (server + proto:port) and saves it.
-
-        Any route can be starred, including one that failed this time: the user may want to keep it
-        and re-test it later with Test Starred.
-        """
-        route = route_from_result(result)
-        if not route:
-            return
-        key = route_key(route)
-        starred_now = any(route_key(r) == key for r in self.starred)
-        name = f"{loc_name(route['city'], route['node'])} · {route['proto']}:{route['port']}"
-        if starred_now:
-            self.starred = [r for r in self.starred if route_key(r) != key]
-            self.toast(t("favourite_removed", name=name), "info", ms=2400)
-        else:
-            self.starred.append(route)
-            self.toast(t("favourite_added", name=name), "success", ms=2400)
-        self.forget_client_favourites()
-        self.save_all_config()
-        # A run in progress keeps its queue; the filter only affects the next build.
-        if not self.worker_running():
-            self.update_scope_preview()
-        self.render_hero()
-        # The user acted on the starred list itself, so its table is redrawn now rather
-        # than waiting for a switch - that is the feedback the click is supposed to give.
-        self.render_results()
-        self.render_starred()
+        _starred_ops.toggle_favourite(self, sys.modules[__name__], result)
 
     def is_starred(self, result):
         route = route_from_result(result)
         return bool(route) and any(route_key(r) == route_key(route) for r in self.starred)
 
     def test_selected_routes(self, tree):
-        """Run exactly the routes the user selected in Results or Starred.
-
-        The picker is not the only place a scope comes from: a Shift-click on five rows is the user
-        saying "these five", and until now the only actions on those rows were Connect, Star and Copy.
-        The routes go straight to start_job, which already accepts an explicit list and refuses to
-        re-expand it into locations x plan.
-        """
-        rows = []
-        for iid in tree.selection():
-            row = self.result_at(tree, iid)
-            # A synced client favourite has no protocol yet, so it names a server but not a route -
-            # exactly what the starred-run path refuses with a message of its own.
-            if row and row.get("proto") and row.get("port"):
-                rows.append(row)
-        if not rows:
-            self.toast(t("nothing_to_test"), "warn", ms=3600)
-            return
-        if self.worker.running:
-            self.toast(t("wait_run"), "warn")
-            return
-        self.start_job(routes=[{"city": r["city"], "node": r.get("node", ""), "country": r["country"],
-                                "proto": r["proto"], "port": int(r["port"])} for r in rows])
+        _starred_ops.test_selected_routes(self, sys.modules[__name__], tree)
 
     def test_starred_routes(self):
-        """Quick health check: test only the saved routes, and refresh their pings from the results."""
-        # Give every routeless entry a route first, not only when nothing else is testable. A synced
-        # client favourite has no protocol until we give it one, and gating this on `not routes` meant
-        # that as soon as one starred route existed the newly synced favourites were silently skipped.
-        plan = self.get_plan()
-        routeless = [r for r in self.starred if not (r.get("proto") and r.get("port"))]
-        if routeless and plan:
-            proto = next(iter(plan))
-            port = plan[proto][0]
-            for r in routeless:
-                r["proto"], r["port"] = proto, port
-            self.save_all_config()
-        routes = self.valid_starred()
-        if not routes:
-            self.toast(t("nothing_to_test"), "warn", ms=3600)
-            return
-        self.reload_results_table()
-        # start_job also sets this when the run covers a starred route, but it is set here too because
-        # this method is the one place that knows the whole list is starred: the flag has to be true
-        # even when start_job is stubbed out or a route list came pre-filled.
-        self._testing_starred = True
-        self.start_job(routes=routes)
-        # Only claim a starred run is in progress if the run actually started: start_job returns early
-        # for a missing CLI or a bad timeout, and a flag left set would make the end of some later run
-        # save the starred list for no reason.
-        self._testing_starred = self.worker.running
+        _starred_ops.test_starred_routes(self, sys.modules[__name__])
 
     def connect_best_starred(self):
-        """Connect to the best starred route instead of testing them all.
-
-        Three tiers, because each one answers a different question. Results first: they are this
-        session's live measurements. Then starred entries that succeeded before, ranked by the ping
-        saved in config.json - the only evidence left after "Start fresh" clears the results table,
-        and without this the order would collapse to however the user happened to star them.
-        Finally the untested and previously failed ones, so a stale entry still gets a chance
-        rather than being excluded outright.
-        """
-        if self.worker.running:
-            return
-        starred = self.valid_starred()
-        if not starred:
-            self.toast(t("favourite_no_route"), "warn", ms=4200)
-            return
-
-        def rkey(row):
-            return (row.get("city", ""), row.get("node", ""), row.get("proto", ""),
-                    int(row.get("port") or 0))
-
-        by_route = {rkey(r): r for r in starred}
-        ordered, used = [], set()
-
-        def take(row):
-            key = rkey(row)
-            if key in by_route and key not in used:
-                used.add(key)
-                ordered.append(by_route[key])
-
-        for row in diag.rank_best_routes(self.results):
-            take(row)
-        for row in diag.rank_best_routes(starred):
-            take(row)
-        for r in starred:
-            take(r)
-
-        routes = [{"city": r.get("city", ""), "node": r.get("node", ""),
-                   "country": r.get("country", ""), "proto": r["proto"], "port": int(r["port"]),
-                   "is_free": bool(r.get("is_free"))} for r in ordered]
-        if not routes:
-            self.toast(t("nothing_to_test"), "warn", ms=3600)
-            return
-
-        self.reload_results_table()
-        self._testing_starred = True
-        # The order IS the feature here. chaos_mode would shuffle the ranked starred routes and
-        # spend the run on a slow one, which is the opposite of "connect to the best".
-        self.start_job(routes=routes, force_stop_on_success=True,
-                       overrides={"chaos_mode": False})
-        self._testing_starred = self.worker.running
+        _starred_ops.connect_best_starred(self, sys.modules[__name__])
 
     def sync_starred_pings(self):
         """Persists any Starred updates recorded during a sweep or single route connection."""
@@ -3137,49 +2871,10 @@ class App(ctk.CTk):
             self._refresh_view("Starred")
 
     def export_starred(self):
-        """Writes the starred routes to a JSON file the user picks."""
-        if not self.starred:
-            self.toast(t("nothing_to_test"), "warn", ms=3000)
-            return
-        path = filedialog.asksaveasfilename(
-            parent=self, title=t("export_starred"), defaultextension=".json",
-            initialfile="starred-routes.json", filetypes=[("JSON", "*.json"), ("All files", "*.*")])
-        if not path:
-            return
-        try:
-            with open(path, "w", encoding="utf-8") as f:
-                json.dump({"starred_routes": self.starred}, f, ensure_ascii=False, indent=2)
-        except OSError as e:
-            self.toast(t("import_failed", e=str(e)), "error", ms=3600)
-            return
-        self.toast(t("starred_exported", n=num(len(self.starred)), f=os.path.basename(path)),
-                   "success", ms=3000)
+        _starred_ops.export_starred(self, sys.modules[__name__])
 
     def import_starred(self):
-        """Adds routes from a JSON file, ignoring ones already starred."""
-        path = filedialog.askopenfilename(
-            parent=self, title=t("import_starred"),
-            filetypes=[("JSON", "*.json"), ("All files", "*.*")])
-        if not path:
-            return
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                raw = json.load(f)
-        except (OSError, ValueError) as e:
-            self.toast(t("import_failed", e=str(e)), "error", ms=3600)
-            return
-        if isinstance(raw, dict):
-            raw = raw.get("starred_routes") or []
-        incoming = normalise_starred(raw)
-        have = {route_key(r) for r in self.starred}
-        added = [r for r in incoming if route_key(r) not in have]
-        if added:
-            self.starred.extend(added)
-            self.save_all_config()
-            self.update_scope_preview()
-            self._refresh_view("Starred")
-            self._refresh_view("Results")
-        self.toast(t("starred_imported", n=num(len(added))), "success", ms=3000)
+        _starred_ops.import_starred(self, sys.modules[__name__])
 
     def starred_keys(self):
         """The loc_keys the "favourites only" filter accepts: client favourites AND starred routes.
