@@ -19,8 +19,6 @@ server, protocol and port you pick, connects to each one, measures ping and pack
 tunnel, and ranks the combinations that work best. It is built for networks where VPNs are filtered or
 throttled and you would otherwise have to test routes by hand.
 
-> **Attribution:** TunnelScout v1 builds upon [AutoScribe](https://github.com/rasool-mrr/AutoScribe) by Russell, expanded with Starred route management, Windscribe favourites sync, automatic Free/Pro handling, multi-select actions, layout-independent shortcuts, smarter tunnel-check probing, and automated tests.
-
 ## Features
 
 - **Quick Find (one click)** – tries the server+protocol pairs that have carried traffic
