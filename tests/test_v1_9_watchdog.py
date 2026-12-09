@@ -212,3 +212,26 @@ def test_worker_delegates_to_docker_pool_when_available_and_falls_back(monkeypat
 
 def test_default_settings_includes_watchdog_flag():
     assert main.ConfigManager.default_settings()["watchdog_enabled"] is False
+
+
+def test_watchdog_disarms_on_manual_disconnect_without_reconnecting():
+    import diagnostics as diag
+    events = []
+    failovers = []
+
+    assert diag.saw_manual_disconnect('{"msg": "ConnectionManager::clickDisconnect()"}') is True
+    assert diag.saw_manual_disconnect('{"msg": "tunnel timed out"}') is False
+
+    wd = watchdog.TunnelWatchdog(
+        check_fn=lambda: False,
+        candidates_fn=lambda: [{"city": "A", "node": "a", "country": "X", "proto": "udp", "port": 53}],
+        on_failover=failovers.append,
+        on_event=lambda k, p: events.append((k, p)),
+        status_fn=lambda: "manual_disconnect",
+        max_failures=1,
+    )
+    res = wd.run_once()
+    assert res == "manual_disconnect"
+    assert failovers == []
+    assert any(k == "manual_disconnect" for k, _ in events)
+

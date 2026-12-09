@@ -159,6 +159,13 @@ def connect_best_starred(app, host):
     routes = [{"city": r.get("city", ""), "node": r.get("node", ""),
                "country": r.get("country", ""), "proto": r["proto"], "port": int(r["port"]),
                "is_free": bool(r.get("is_free"))} for r in ordered]
+    active = app.__dict__.get("_active_route", type(app).__dict__.get("_active_route"))
+    if isinstance(active, dict) and len(routes) > 1:
+        active_key = (active.get("city", ""), active.get("node", ""),
+                      active.get("proto", ""), int(active.get("port") or 0))
+        others = [r for r in routes if (r["city"], r["node"], r["proto"], r["port"]) != active_key]
+        if others:
+            routes = others
     if not routes:
         app.toast(host.t("nothing_to_test"), "warn", ms=3600)
         return

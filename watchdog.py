@@ -184,12 +184,21 @@ class TunnelWatchdog:
                 return "failover"
             return "recovered"
 
-        # Respect Windscribe's own connecting / checking handshake window before declaring a drop.
+        # Respect Windscribe's own connecting / checking handshake window, or an explicit manual
+        # disconnect in Windscribe itself (so the watchdog stops instead of reconnecting).
         if self._status_fn is not None:
             try:
                 st = self._status_fn()
             except Exception:
                 st = None
+            if st == "manual_disconnect":
+                with self._lock:
+                    self._failures = 0
+                    self._waiting_for_net = False
+                    self._stop.set()
+                    route = self._current
+                self._emit("manual_disconnect", route)
+                return "manual_disconnect"
             if st == "grace":
                 return "grace"
 

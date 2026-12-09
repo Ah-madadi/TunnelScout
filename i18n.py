@@ -478,6 +478,7 @@ STRINGS = {
     "col_connect": {"en": "Connect", "fa": "اتصال", "ru": "Подкл."},
     "col_ping": {"en": "Ping", "fa": "پینگ", "ru": "Пинг"},
     "col_loss": {"en": "Loss", "fa": "اتلاف", "ru": "Потери"},
+    "today_at": {"en": "Today {hm}", "fa": "امروز {hm}", "ru": "Сегодня {hm}"},
     "col_speed": {"en": "Speed", "fa": "سرعت", "ru": "Скорость"},
     "status_SUCCESS": {"en": "Connected", "fa": "متصل شد", "ru": "Подключено"},
     "status_FAILURE": {"en": "Timed out", "fa": "پایان مهلت", "ru": "Тайм-аут"},
@@ -676,4 +677,15 @@ STRINGS = {
     "quit": {"en": "Quit", "fa": "خروج", "ru": "Выход"},
     "quit_q": {"en": "A test is still running. Stop it and quit?", "fa": "تستی در حال اجراست. متوقف شود و خارج شوید؟",
                "ru": "Тест ещё идёт. Остановить его и выйти?"},
+    "watchdog_manual_disarmed": {
+        "en": "Windscribe disconnected manually — auto-failover paused for this session.",
+        "fa": "اتصال دستی در Windscribe قطع شد — جابه‌جایی خودکار متوقف گردید.",
+        "ru": "Отключено вручную в Windscribe — автопереключение остановлено.",
+    },
+    "next_faster": {"en": "Switch faster", "fa": "مسیر سریع‌تر", "ru": "Быстрее"},
+    "next_faster_tip": {
+        "en": "Switch to the next proven faster route (skips the current connection)",
+        "fa": "انتقال به بهترین مسیر سریع‌تر بعدی (مسیر فعلی نادیده گرفته می‌شود)",
+        "ru": "Переключиться на следующий более быстрый проверенный маршрут",
+    },
 }

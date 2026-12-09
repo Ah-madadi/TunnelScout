@@ -10,12 +10,71 @@ methods with the same names and signatures, so `app.render_results()` and code t
 `main.App.render_results` onto a stub keep working unchanged.
 """
 
+import datetime
 import tkinter as tk
 
 import i18n
 
 
 host = None     # set by main.py to the main module itself
+
+
+def _has_sort_value(col, r):
+    """True when *r* has a real sortable value for *col* (missing rows stay at the bottom)."""
+    if col == "time":
+        return r.get("status") == "SUCCESS" and r.get("duration") is not None
+    if col == "ping":
+        return r.get("ping") is not None
+    if col == "loss":
+        return r.get("loss") is not None
+    if col == "speed":
+        return r.get("speed_mbps") is not None
+    if col == "tested":
+        return bool(r.get("tested_at"))
+    return True
+
+
+def _sort_missing_last(rows, col, key_fn, reverse):
+    """Sorts *rows* by *key_fn* while keeping rows with missing numeric/time values at the bottom."""
+    present = [r for r in rows if _has_sort_value(col, r)]
+    missing = [r for r in rows if not _has_sort_value(col, r)]
+    present.sort(key=key_fn, reverse=reverse)
+    return present + missing
+
+
+def _format_tested_display(ts):
+    """Formats a stored ISO timestamp cleanly for the Starred table without losing precision on disk."""
+    if not ts:
+        return host.t("never_tested")
+    text = str(ts).strip()
+    if len(text) >= 16 and text[4] == "-" and text[7] == "-":
+        today = datetime.date.today().strftime("%Y-%m-%d")
+        hm = text[11:16]
+        if text[:10] == today:
+            return host.t("today_at", hm=hm)
+        return f"{text[5:10]} {hm}"
+    return text
+
+
+def _cycle_sort_state(current_col, current_desc, clicked_col):
+    """Cycles 3-state sorting; Speed opens descending (highest Mbps first), others ascending."""
+    default_desc = clicked_col == "speed"
+    if current_col == clicked_col:
+        if current_desc != default_desc:
+            return None, False
+        return clicked_col, (not default_desc)
+    return clicked_col, default_desc
+
+
+def _paint_sort_headers(app, tree, columns, active_col, active_desc):
+    """Updates column header sort arrows across RTL and LTR layouts."""
+    for key, text, _, _ in columns:
+        arrow = ("  ↓" if active_desc else "  ↑") if key == active_col else ""
+        title = host.vis(host.t(text))
+        tree.heading(
+            app.tree_key(key),
+            text=(arrow.strip() + "  " + title) if arrow and i18n.RTL else title + arrow,
+        )
 
 # Colours are NOT imported from theme: the palette is swapped at runtime by apply_theme(), so a
 # from-import here would freeze the dark values and high contrast would never reach the tables.
@@ -50,7 +109,7 @@ def render_results(app):
             continue
         rows.append(r)
     if app.sort_col:
-        rows.sort(key=app.SORT_KEYS[app.sort_col], reverse=app.sort_desc)
+        rows = _sort_missing_last(rows, app.sort_col, app.SORT_KEYS[app.sort_col], app.sort_desc)
     else:
         rows.reverse()  # newest first
 
@@ -106,7 +165,7 @@ def search_matches(app, r, query):
 
 
 def render_starred(app):
-    """Fills the Starred view: server, country, the route, its last result, and the ping."""
+    """Fills the Starred view: server, country, route, result, ping, loss, speed, and tested time."""
     if not hasattr(app, "starred_tree"):
         return
     app.starred_tree.delete(*app.starred_tree.get_children())
@@ -115,44 +174,65 @@ def render_starred(app):
         app.lbl_starred_empty.place(relx=0.5, rely=0.5, anchor="center")
         return
     app.lbl_starred_empty.place_forget()
-    entries = list(app.starred)
+
+    live_by_key = {}
+    for row in getattr(app, "results", ()) or ():
+        rk = host.route_from_result(row)
+        if rk:
+            live_by_key[host.route_key(rk)] = row
+
+    entries = []
+    for orig in app.starred:
+        rk = host.route_from_result(orig)
+        live = live_by_key.get(host.route_key(rk)) if rk else None
+        if live is not None and orig.get("loss") is None and live.get("loss") is not None:
+            merged = dict(orig, loss=live.get("loss"))
+        else:
+            merged = orig
+        entries.append((orig, merged))
+
     if app.starred_sort_col == "tested":
-        # Two passes so the never-tested rows stay at the bottom whichever direction is asked for:
-        # reverse=True on a (bool, stamp) key would put them on top.
-        tested = [r for r in entries if r.get("tested_at")]
-        untested = [r for r in entries if not r.get("tested_at")]
-        tested.sort(key=lambda r: r["tested_at"], reverse=app.starred_sort_desc)
-        entries = tested + untested
+        tested_items = [pair for pair in entries if pair[1].get("tested_at")]
+        untested_items = [pair for pair in entries if not pair[1].get("tested_at")]
+        tested_items.sort(key=lambda pair: pair[1]["tested_at"], reverse=app.starred_sort_desc)
+        entries = tested_items + untested_items
     elif app.starred_sort_col:
-        entries.sort(key=app.starred_sort_key, reverse=app.starred_sort_desc)
+        present = [pair for pair in entries if _has_sort_value(app.starred_sort_col, pair[1])]
+        missing = [pair for pair in entries if not _has_sort_value(app.starred_sort_col, pair[1])]
+        present.sort(key=lambda pair: app.starred_sort_key(pair[1]), reverse=app.starred_sort_desc)
+        entries = present + missing
+
     # Sorted order is not the list order, and equal dicts are indistinguishable by value.
     true_index = {id(r): i for i, r in enumerate(app.starred)}
     dots = getattr(app, "dots", {})
-    for n, r in enumerate(entries):
+    for n, (orig, r) in enumerate(entries):
         route = f"{r['proto']}:{r['port']}" if r["proto"] else "–"
         ping = f"{r['ping']} {host.t('ms')}" if r.get("ping") is not None else "–"
+        loss_val = r.get("loss")
+        loss_txt = f"{loss_val:.0f}%" if loss_val is not None else "–"
         spd = r.get("speed_mbps")
         speed = f"{spd:.1f} {host.t('mbps')}" if spd is not None else "–"
         raw_status = r.get("status")
         status = app.status_label(raw_status) if raw_status else "–"
-        # "never" rather than a dash: a dash next to a column of times reads like a value.
-        tested = r.get("tested_at") or host.t("never_tested")
+        tested = _format_tested_display(r.get("tested_at"))
         tags = ["odd" if n % 2 else "even"]
         if raw_status and raw_status != "SUCCESS":
             tags.append("muted")
         dot = dots.get(raw_status, dots.get("UNTESTED"))
-        # The iid must be the row itself. list.index(r) returns the FIRST dict equal to r, so
-        # two starred routes with the same fields produced the same iid and one row vanished.
-        app.tree_insert(app.starred_tree, str(true_index.get(id(r), 0)),
-                        f"★  {host.loc_name(r['city'], r['node'])}",
-                        dot, (r["country"], route, status, ping, speed, tested),
+        app.tree_insert(app.starred_tree, str(true_index.get(id(orig), 0)),
+                        host.loc_name(r["city"], r["node"]),
+                        dot, (r["country"], route, status, ping, loss_txt, speed, tested),
                         tuple(tags))
 
 
 def render_best(app):
-    rows = app.best_routes()
+    rows = app.best_routes()[:100]
+    best_col = app.__dict__.get("best_sort_col", type(app).__dict__.get("best_sort_col"))
+    best_desc = app.__dict__.get("best_sort_desc", type(app).__dict__.get("best_sort_desc", False))
+    if best_col and hasattr(app, "SORT_KEYS") and best_col in app.SORT_KEYS:
+        rows = _sort_missing_last(rows, best_col, app.SORT_KEYS[best_col], best_desc)
     app.best_tree.delete(*app.best_tree.get_children())
-    for n, r in enumerate(rows[:100], 1):
+    for n, r in enumerate(rows, 1):
         health = host.diag.route_health(r.get("loss"))
         dot_key = "slow" if health > 1 else host.ping_quality(r["ping"])
         spd = r.get("speed_mbps")
@@ -281,20 +361,27 @@ def _render_tip(app, stats):
 
 
 def on_sort(app, col):
-    if app.sort_col == col:
-        if app.sort_desc:
-            app.sort_col, app.sort_desc = None, False  # third click: back to newest first
-        else:
-            app.sort_desc = True
-    else:
-        app.sort_col, app.sort_desc = col, False
-    for key, text, _, _ in app.RESULT_COLUMNS:
-        arrow = ("  ↓" if app.sort_desc else "  ↑") if key == app.sort_col else ""
-        title = host.vis(host.t(text))
-        app.tree.heading(app.tree_key(key),
-                         text=(arrow.strip() + "  " + title) if arrow and i18n.RTL
-                         else title + arrow)
+    app.sort_col, app.sort_desc = _cycle_sort_state(app.sort_col, app.sort_desc, col)
+    _paint_sort_headers(app, app.tree, app.RESULT_COLUMNS, app.sort_col, app.sort_desc)
     render_results(app)
+
+
+def on_best_sort(app, col):
+    """Three-state column sorting for Best routes; third click restores Smart Rank order."""
+    cur_col = app.__dict__.get("best_sort_col", type(app).__dict__.get("best_sort_col"))
+    cur_desc = app.__dict__.get("best_sort_desc", type(app).__dict__.get("best_sort_desc", False))
+    app.best_sort_col, app.best_sort_desc = _cycle_sort_state(cur_col, cur_desc, col)
+    _paint_sort_headers(app, app.best_tree, app.BEST_COLUMNS, app.best_sort_col, app.best_sort_desc)
+    render_best(app)
+
+
+def on_starred_sort(app, col):
+    """Three-state column sorting for Starred; missing values stay at the bottom."""
+    app.starred_sort_col, app.starred_sort_desc = _cycle_sort_state(
+        app.starred_sort_col, app.starred_sort_desc, col
+    )
+    _paint_sort_headers(app, app.starred_tree, app.STARRED_COLUMNS, app.starred_sort_col, app.starred_sort_desc)
+    render_starred(app)
 
 
 def build_row_menu(app, connect_label, connect_ok, test_label, star_label):

@@ -770,3 +770,14 @@ def read_active_amneziawg(path=None, tail_bytes=262144):
     except OSError:
         return {"id": "", "name": ""}
     return parse_active_amneziawg(text)
+
+
+def saw_manual_disconnect(log_text):
+    """Return True if appended Windscribe client.log lines show an explicit user disconnect."""
+    if not log_text:
+        return False
+    lines = log_text.splitlines() if isinstance(log_text, str) else log_text
+    for line in lines:
+        if "clickdisconnect(" in _raw_client_log_msg(line).lower():
+            return True
+    return False

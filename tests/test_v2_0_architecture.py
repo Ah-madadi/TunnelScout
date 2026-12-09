@@ -236,7 +236,7 @@ def test_add_result_row_stamps_active_network_fingerprint():
         network_only = True
         _current_net_fp = "wifi-home-123"
 
-        def apply_live_starred(self, *a):
+        def apply_live_starred(self, *a, **kw):
             pass
 
         def render_data(self):
@@ -246,5 +246,77 @@ def test_add_result_row_stamps_active_network_fingerprint():
     app.add_result_row("Frankfurt", "Castle", "Germany", "wireguard", 443, "SUCCESS", 8.0, 95.0, 0.0)
     assert app.results[0]["net_fp"] == "wifi-home-123"
     assert len(app.visible_results()) == 1
+
+
+def test_three_tab_sorting_keeps_missing_last_and_speed_highest_first():
+    rows = [
+        {"id": 0, "city": "Slow", "node": "a", "country": "X", "proto": "tcp", "port": 443,
+         "status": "SUCCESS", "duration": 10.0, "ping": 200.0, "loss": 10.0, "speed_mbps": 5.0},
+        {"id": 1, "city": "NoneRow", "node": "b", "country": "X", "proto": "tcp", "port": 80,
+         "status": "FAILURE", "duration": 0.0, "ping": None, "loss": None, "speed_mbps": None},
+        {"id": 2, "city": "Fast", "node": "c", "country": "X", "proto": "udp", "port": 53,
+         "status": "SUCCESS", "duration": 5.0, "ping": 60.0, "loss": 0.0, "speed_mbps": 42.0},
+    ]
+
+    # Speed opens descending (fastest Mbps first), and missing stays last in BOTH directions!
+    col, desc = views._cycle_sort_state(None, False, "speed")
+    assert (col, desc) == ("speed", True)
+    ordered = views._sort_missing_last(rows, col, main.App.SORT_KEYS[col], desc)
+    assert [r["city"] for r in ordered] == ["Fast", "Slow", "NoneRow"]
+
+    col, desc = views._cycle_sort_state(col, desc, "speed")
+    assert (col, desc) == ("speed", False)
+    ordered = views._sort_missing_last(rows, col, main.App.SORT_KEYS[col], desc)
+    assert [r["city"] for r in ordered] == ["Slow", "Fast", "NoneRow"]
+
+    # Ping opens ascending, and descending STILL keeps NoneRow at the bottom.
+    col, desc = views._cycle_sort_state(None, False, "ping")
+    col, desc = views._cycle_sort_state(col, desc, "ping")
+    assert (col, desc) == ("ping", True)
+    ordered = views._sort_missing_last(rows, col, main.App.SORT_KEYS[col], desc)
+    assert [r["city"] for r in ordered] == ["Slow", "Fast", "NoneRow"]
+
+
+def test_starred_columns_include_loss_and_compact_tested():
+    cols = [k for k, *_ in main.App.STARRED_COLUMNS]
+    assert cols[:5] == ["#0", "country", "route", "status", "ping"]
+    assert "loss" in cols
+    assert views._format_tested_display("2025-04-03 14:22:59") == "04-03 14:22"
+    today_ts = views.datetime.date.today().strftime("%Y-%m-%d") + " 09:15:42"
+    assert "09:15" in views._format_tested_display(today_ts) and ":42" not in views._format_tested_display(today_ts)
+
+
+def test_switch_faster_route_skips_active_route(monkeypatch):
+    started = []
+
+    class Stub:
+        switch_faster_route = main.App.switch_faster_route
+        worker = type("W", (), {"running": False})()
+        _active_route = {"city": "Slow", "node": "s1", "country": "US", "proto": "udp", "port": 53}
+        results = [
+            {"id": 0, "city": "Slow", "node": "s1", "country": "US", "proto": "udp", "port": 53,
+             "status": "SUCCESS", "duration": 6.0, "ping": 80.0, "loss": 0.0, "speed_mbps": 4.0},
+            {"id": 1, "city": "Fast", "node": "f1", "country": "DE", "proto": "wireguard", "port": 443,
+             "status": "SUCCESS", "duration": 7.0, "ping": 95.0, "loss": 0.0, "speed_mbps": 55.0},
+        ]
+
+        def visible_results(self):
+            return self.results
+
+        def start_job(self, routes=None, force_stop_on_success=None, overrides=None):
+            started.append((routes, force_stop_on_success))
+
+        def start_quick_find(self):
+            started.append(("quick_find",))
+
+        def toast(self, *a, **kw):
+            pass
+
+    Stub().switch_faster_route()
+    assert len(started) == 1
+    routes, stop_ok = started[0]
+    assert stop_ok is True
+    assert [r["city"] for r in routes] == ["Fast"]
+
 
 

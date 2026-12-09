@@ -293,12 +293,13 @@ def test_starred_tab_renders_status_dots_muted_failures_and_speed():
 
     views.render_starred(DummyApp())
     assert inserted[0][1] == "GREEN"
-    assert "5.2" in inserted[0][2][4]
+    assert inserted[0][2][4] == "–"
+    assert "5.2" in inserted[0][2][5]
     assert "muted" not in inserted[0][3]
 
     assert inserted[1][1] == "RED"
     assert "muted" in inserted[1][3]
-    assert inserted[1][2][4] == "–"
+    assert inserted[1][2][5] == "–"
 
     assert inserted[2][1] == "DIM"
     assert "muted" not in inserted[2][3]

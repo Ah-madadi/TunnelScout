@@ -667,10 +667,10 @@ class App(ctk.CTk):
                     ("route", "col_route", 114, False), ("ping", "col_ping", 72, True),
                     ("loss", "col_loss", 60, True), ("time", "col_connect", 74, True),
                     ("speed", "col_speed", 76, True)]
-    STARRED_COLUMNS = [("#0", "col_location", 205, False), ("country", "col_country", 105, False),
-                       ("route", "col_route", 118, False), ("status", "col_result", 104, False),
-                       ("ping", "col_ping", 72, True), ("speed", "col_speed", 74, True),
-                       ("tested", "col_tested", 132, True)]
+    STARRED_COLUMNS = [("#0", "col_location", 200, False), ("country", "col_country", 100, False),
+                       ("route", "col_route", 114, False), ("status", "col_result", 100, False),
+                       ("ping", "col_ping", 68, True), ("loss", "col_loss", 56, True),
+                       ("speed", "col_speed", 72, True), ("tested", "col_tested", 104, True)]
     SORT_KEYS = {
         "#0": lambda r: (r["city"].lower(), r["node"].lower()),
         "country": lambda r: r["country"].lower(),
@@ -720,6 +720,8 @@ class App(ctk.CTk):
         self.port_buttons = {}
         self.results = []
         self.sort_col = None
+        self.best_sort_col = None
+        self.best_sort_desc = False
         self.starred_sort_col = None
         self.starred_sort_desc = False
         self.sort_desc = False
@@ -1752,6 +1754,13 @@ class App(ctk.CTk):
         self.sw_best_country.pack(side=start())
         if self.best_per_country:
             self.sw_best_country.select()
+        self.btn_next_faster = ctk.CTkButton(
+            self.best_tools, text=t("next_faster"), command=self.switch_faster_route,
+            width=self.text_width(t("next_faster"), sans(12)) + 30, height=30,
+            corner_radius=8, fg_color=ACCENT_SOFT, hover_color=HOVER, border_width=1,
+            border_color=ACCENT_LINE, text_color=TEXT, font=sans(12, True))
+        self.btn_next_faster.pack(side=end())
+        Tooltip(self.btn_next_faster, t("next_faster_tip"))
 
         # Starred tab toolbar: re-test the saved routes, or move them between machines.
         self.starred_tools = frame(tb, fg_color=CARD)
@@ -1789,6 +1798,8 @@ class App(ctk.CTk):
 
         bf = frame(body, fg_color=CARD)
         self.best_tree = self.make_tree(bf, self.BEST_COLUMNS)
+        for key, *_ in self.BEST_COLUMNS:
+            self.best_tree.heading(self.tree_key(key), command=lambda k=key: self.on_best_sort(k))
         self.views["Best routes"] = bf
 
         sf = frame(body, fg_color=CARD)
@@ -2280,7 +2291,7 @@ class App(ctk.CTk):
             idx_map[key] = idx
             self.__dict__["_result_index_len"] = len(self.results)
         App._schedule_or_render(self)
-        self.apply_live_starred(city, node, country, proto, port, status, ping)
+        self.apply_live_starred(city, node, country, proto, port, status, ping, speed_mbps, loss)
 
     def set_result_reason(self, city, node, country, proto, port, reason):
         """Attaches a failure reason key to a recorded row and refreshes Results."""
@@ -2304,7 +2315,7 @@ class App(ctk.CTk):
                     break
         App._schedule_or_render(self)
 
-    def apply_live_starred(self, city, node, country, proto, port, status, ping, speed_mbps=None):
+    def apply_live_starred(self, city, node, country, proto, port, status, ping, speed_mbps=None, loss=None):
         """Updates a starred route the moment its test returns, so the Starred tab shows progress.
 
         A failure clears the ping: showing "179 ms" next to "Timed out" is a contradiction the user
@@ -2317,6 +2328,10 @@ class App(ctk.CTk):
             if route_key(entry) == key:
                 entry["status"] = status
                 entry["ping"] = int(round(ping)) if (status == "SUCCESS" and ping is not None) else None
+                if status == "SUCCESS" and loss is not None:
+                    entry["loss"] = loss
+                elif status != "SUCCESS":
+                    entry.pop("loss", None)
                 if speed_mbps is not None:
                     entry["speed_mbps"] = speed_mbps
                 elif status != "SUCCESS":
@@ -2588,25 +2603,17 @@ class App(ctk.CTk):
             return (r["proto"] or "", int(r["port"] or 0))
         if col == "status":
             return r.get("status") or ""
+        if col == "loss":
+            return r["loss"] if r.get("loss") is not None else float("inf")
         if col == "speed":
             return r["speed_mbps"] if r.get("speed_mbps") is not None else -1.0
         return r["ping"] if r.get("ping") is not None else float("inf")
+
     def on_starred_sort(self, col):
-        """Same three-state cycle as the Results table: ascending, descending, newest first."""
-        if self.starred_sort_col == col:
-            if self.starred_sort_desc:
-                self.starred_sort_col, self.starred_sort_desc = None, False
-            else:
-                self.starred_sort_desc = True
-        else:
-            self.starred_sort_col, self.starred_sort_desc = col, False
-        for key, text, _, _ in self.STARRED_COLUMNS:
-            arrow = ("  ↓" if self.starred_sort_desc else "  ↑") if key == self.starred_sort_col else ""
-            title = vis(t(text))
-            self.starred_tree.heading(self.tree_key(key),
-                                      text=(arrow.strip() + "  " + title) if arrow and i18n.RTL
-                                      else title + arrow)
-        self.render_starred()
+        _views.on_starred_sort(self, col)
+
+    def on_best_sort(self, col):
+        _views.on_best_sort(self, col)
 
     def render_best(self):
         _views.render_best(self)
@@ -3384,6 +3391,9 @@ class App(ctk.CTk):
 
     def connect_selected(self, tree):
         _connection_ops.connect_selected(self, tree)
+
+    def switch_faster_route(self):
+        _connection_ops.switch_faster_route(self, sys.modules[__name__])
 
     def connect_result(self, r):
         _connection_ops.connect_result(self, sys.modules[__name__], r)

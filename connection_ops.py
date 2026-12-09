@@ -66,6 +66,7 @@ def arm_watchdog(app, host, route):
     net_mod = getattr(host, "_net", _net)
     diag_mod = getattr(host, "diag", _diag)
     wd_mod = getattr(host, "_watchdog", _watchdog)
+    log_offset = diag_mod.client_log_offset() if hasattr(diag_mod, "client_log_offset") else (0, 0)
 
     def check_fn():
         if app.worker_running():
@@ -79,6 +80,14 @@ def arm_watchdog(app, host, route):
 
     def status_fn():
         st = app.worker.read_full_status(retries=0)
+        if (
+            not st.get("connected")
+            and hasattr(diag_mod, "read_client_log_since")
+            and hasattr(diag_mod, "saw_manual_disconnect")
+        ):
+            tail = diag_mod.read_client_log_since(log_offset)
+            if diag_mod.saw_manual_disconnect(tail):
+                return "manual_disconnect"
         conn_low = (st.get("connection") or "").lower()
         if "connecting" in conn_low or "checking the connection" in conn_low:
             return "grace"
@@ -119,16 +128,77 @@ def arm_watchdog(app, host, route):
 
         app.post(_switch)
 
+    def on_event(kind, _payload):
+        if kind == "manual_disconnect":
+            def _disarm_ui():
+                app._disarm_watchdog()
+                app._active_route = None
+                app.set_connected(None)
+                if hasattr(app, "log_message"):
+                    app.log_message("Windscribe disconnected manually; auto-failover watchdog disarmed.", "INFO")
+                app.toast(host.t("watchdog_manual_disarmed"), "info", ms=3500)
+
+            app.post(_disarm_ui)
+
     wd = wd_mod.TunnelWatchdog(
         check_fn=check_fn,
         candidates_fn=candidates_fn,
         on_failover=on_failover,
+        on_event=on_event,
         status_fn=status_fn,
         net_check_fn=net_check_fn,
         allow_country_switch=False,
     )
     app._watchdog = wd
     wd.start(current_route=dict(route))
+
+
+def switch_faster_route(app, host):
+    """Tests and connects to the next fastest proven route, skipping the current active route."""
+    if app.worker.running:
+        app.toast(host.t("wait_run"), "warn")
+        return
+    diag_mod = getattr(host, "diag", _diag)
+    pool = app.visible_results() if hasattr(app, "visible_results") else app.results
+    ranked = diag_mod.rank_best_routes(pool, per_country=False)
+
+    # Prefer routes with higher measured throughput when available, keeping healthy tier first.
+    ranked.sort(
+        key=lambda r: (
+            diag_mod.route_health(r.get("loss")),
+            -(r.get("speed_mbps") or 0.0),
+            diag_mod.route_score(r["ping"], r.get("loss")),
+        )
+    )
+
+    active = app.__dict__.get("_active_route", type(app).__dict__.get("_active_route"))
+    active_key = (
+        (active.get("city", ""), active.get("node", ""), active.get("proto", ""), int(active.get("port") or 0))
+        if isinstance(active, dict) and active.get("proto") and active.get("port")
+        else None
+    )
+    routes = []
+    seen = set()
+    for r in ranked:
+        if not r.get("proto") or not r.get("port"):
+            continue
+        k = (r.get("city", ""), r.get("node", ""), r["proto"], int(r["port"]))
+        if k == active_key or k in seen:
+            continue
+        seen.add(k)
+        routes.append({
+            "city": r.get("city", ""),
+            "node": r.get("node", ""),
+            "country": r.get("country", ""),
+            "proto": r["proto"],
+            "port": int(r["port"]),
+        })
+
+    if not routes:
+        app.start_quick_find()
+        return
+
+    app.start_job(routes=routes, force_stop_on_success=True, overrides={"chaos_mode": False})
 
 
 def disarm_watchdog(app):
