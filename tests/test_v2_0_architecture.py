@@ -2,6 +2,7 @@
 
 import inspect
 
+import config_ops
 import main
 import starred_ops
 import update_ops
@@ -9,9 +10,46 @@ import views
 
 
 def test_extracted_ops_modules_have_no_host_global_and_no_frozen_theme():
-    for mod in (update_ops, starred_ops):
+    for mod in (update_ops, starred_ops, config_ops):
         assert not hasattr(mod, "host"), f"{mod.__name__} must not introduce a module-global host"
         assert "from theme import" not in inspect.getsource(mod)
+
+
+def test_schedule_render_coalesces_large_active_sweeps():
+    class Dummy:
+        schedule_render = main.App.schedule_render
+        _flush_render = main.App._flush_render
+
+        def __init__(self, running, count):
+            self._running = running
+            self.results = [{}] * count
+            self.renders = 0
+            self.afters = []
+
+        def worker_running(self):
+            return self._running
+
+        def render_data(self):
+            self.renders += 1
+
+        def after(self, ms, fn):
+            self.afters.append((ms, fn))
+            return len(self.afters)
+
+    # Small list or idle renders synchronously at once.
+    idle = Dummy(running=False, count=50)
+    idle.schedule_render()
+    assert idle.renders == 1 and idle.afters == []
+
+    # Large active sweep coalesces multiple calls into one timer callback.
+    busy = Dummy(running=True, count=30)
+    busy.schedule_render()
+    busy.schedule_render()
+    busy.schedule_render()
+    assert busy.renders == 0
+    assert len(busy.afters) == 1
+    busy.afters[0][1]()
+    assert busy.renders == 1
 
 
 def test_update_and_starred_forwarders_pass_live_main_module(monkeypatch):

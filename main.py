@@ -26,7 +26,7 @@ import tkinter as tk
 # network.py does the fetching now, but the tests redirect it through main.urllib.request,
 # so the name has to stay importable from here.
 import urllib.request  # noqa: F401
-from tkinter import filedialog, ttk
+from tkinter import filedialog, ttk  # noqa: F401  (filedialog stays on main for test patches)
 from tkinter import font as tkfont
 
 import customtkinter as ctk
@@ -58,6 +58,7 @@ from theme import (ACCENT, ACCENT_HOVER, ACCENT_LINE, ACCENT_SOFT,  # noqa: F401
 import updater as _updater
 import update_ops as _update_ops
 import starred_ops as _starred_ops
+import config_ops as _config_ops
 import tray as _tray
 import widgets as _widgets
 import i18n
@@ -1029,7 +1030,8 @@ class App(ctk.CTk):
         return int(measure(font, text) / self.scale)
 
     def worker_running(self):
-        return hasattr(self, "worker") and self.worker.running
+        worker = self.__dict__.get("worker")
+        return bool(worker and worker.running)
 
     def scope_locations(self):
         if self.selected_keys:
@@ -2284,6 +2286,14 @@ class App(ctk.CTk):
             app.__dict__["_result_index_lid"] = id(app.results)
         return idx_map.get(key), key, idx_map
 
+    @staticmethod
+    def _schedule_or_render(app):
+        fn = getattr(type(app), "schedule_render", None)
+        if fn is not None:
+            fn(app)
+        else:
+            app.render_data()
+
     def add_result_row(self, city, node, country, proto, port, status, duration, ping, loss, reason="", speed_mbps=None):
         """Records a finished test, replacing the earlier row for the same route."""
         node = node or ""
@@ -2298,7 +2308,7 @@ class App(ctk.CTk):
             self.results.append(dict(fresh, id=idx))
             idx_map[key] = idx
             self.__dict__["_result_index_len"] = len(self.results)
-        self.render_data()
+        App._schedule_or_render(self)
         self.apply_live_starred(city, node, country, proto, port, status, ping)
 
     def set_result_reason(self, city, node, country, proto, port, reason):
@@ -2321,7 +2331,7 @@ class App(ctk.CTk):
                     entry["speed_mbps"] = speed_mbps
                     self._starred_dirty = True
                     break
-        self.render_data()
+        App._schedule_or_render(self)
 
     def apply_live_starred(self, city, node, country, proto, port, status, ping, speed_mbps=None):
         """Updates a starred route the moment its test returns, so the Starred tab shows progress.
@@ -2393,6 +2403,25 @@ class App(ctk.CTk):
             self.__dict__.setdefault("_dirty_views", set()).discard(name)
         else:
             self.__dict__.setdefault("_dirty_views", set()).add(name)
+
+    RENDER_COALESCE_MS = 180
+
+    def schedule_render(self):
+        """Coalesce Treeview redraws during active sweeps (>25 rows) to protect weak CPUs."""
+        if not self.worker_running() or len(self.results) <= 25 or not hasattr(self, "after"):
+            self.render_data()
+            return
+        if self.__dict__.get("_render_after") is not None:
+            return
+        try:
+            self._render_after = self.after(App.RENDER_COALESCE_MS, self._flush_render)
+        except Exception:
+            self._render_after = None
+            self.render_data()
+
+    def _flush_render(self):
+        self._render_after = None
+        self.render_data()
 
     def render_data(self):
         """Refreshes the shared panels and whichever table is actually visible.
@@ -2995,44 +3024,13 @@ class App(ctk.CTk):
 
     # ---------------- CLI ----------------
     def refresh_cli_status(self):
-        path = resolve_cli(self.entry_cli.get())
-        if path:
-            self.cli_pill.configure(fg_color=GOOD_SOFT, border_color=GOOD_LINE)
-            self.cli_dot.configure(text_color=GOOD)
-            self.cli_text.configure(text=t("cli_ready"), text_color=GOOD_TEXT)
-            self.rail_dot.configure(text_color=GOOD)
-            if hasattr(self, "worker") and not self.worker.running:
-                self.worker.cli_cmd = path
-        else:
-            self.cli_pill.configure(fg_color=BAD_SOFT, border_color=BAD_LINE)
-            self.cli_dot.configure(text_color=BAD)
-            self.cli_text.configure(text=t("cli_missing"), text_color=BAD_TEXT)
-            self.rail_dot.configure(text_color=BAD)
-        return path
+        return _config_ops.refresh_cli_status(self, sys.modules[__name__])
 
     def focus_cli_entry(self):
-        if resolve_cli(self.entry_cli.get()):
-            return
-        if not self.sidebar_open:
-            self.toggle_sidebar()
-        self.toggle_timing(True)
-        try:
-            self.sidebar_scroll._parent_canvas.yview_moveto(1.0)
-        except Exception:
-            pass
-        self.entry_cli.focus_set()
-        self.entry_cli.configure(border_color=BAD)
-        self.toast(t("set_cli_path"), "warn")
+        _config_ops.focus_cli_entry(self, sys.modules[__name__])
 
     def browse_cli(self):
-        types = [("windscribe-cli", "windscribe-cli.exe"), (vis(t("all_files")), "*.*")] if IS_WINDOWS \
-            else [(vis(t("all_files")), "*")]
-        path = filedialog.askopenfilename(title=vis(t("locate_cli")), filetypes=types)
-        if path:
-            self.set_entry(self.entry_cli, os.path.normpath(path))
-            self.entry_cli.configure(border_color=BORDER_2)
-            if self.refresh_cli_status():
-                self.toast(t("cli_found"), "success", ms=2200)
+        _config_ops.browse_cli(self, sys.modules[__name__])
 
     # ---------------- config / profiles ----------------
     @staticmethod
@@ -3093,85 +3091,25 @@ class App(ctk.CTk):
         self.refresh_protocol_list()
 
     def gather_config_data(self):
-        data = {
-            "timeout": self.entry_timeout.get().strip(),
-            "settle": self.entry_settle.get().strip(),
-            "ping_host": self.entry_ping_host.get().strip(),
-            "ping_count": self.entry_ping_count.get().strip(),
-            "selected": sorted(self.selected_keys),
-            # These two are owned by the location picker; read from the live filters when it is open.
-            "show_favourites": self._picker_flag("show_favourites"),
-            "starred_routes": self.starred,
-            "client_favourites": sorted(self.client_favs),
-            "filter_favourites": self.filter_favourites,
-            "best_per_country": self.__dict__.get("best_per_country", False),
-            # hasattr-guarded: the stub Apps in the tests have no picker widget.
-            "parallel_workers": clamp_workers(self.__dict__.get("parallel_workers", 1)),
-            "priority_order": list(self.priority_order),
-            "protocols": {},
-        }
-        for proto, p_var in self.protocol_vars.items():
-            data["protocols"][proto] = {
-                "enabled": bool(p_var.get()),
-                "ports": {str(p): bool(v.get()) for p, v in self.port_vars[proto].items()},
-            }
-        for attr, key in SWITCH_SETTINGS:
-            data[key] = bool(getattr(self, attr).get())
-        return data
+        return _config_ops.gather_config_data(self, sys.modules[__name__])
 
     def _picker_flag(self, key):
-        """A filter tick owned by the location picker, or the saved value when it is closed."""
-        picker = self._picker
-        if picker is not None and picker.winfo_exists():
-            return bool(picker.var_fav.get())
-        return bool(self.last_settings.get(key, False))
+        return _config_ops.picker_flag(self, key)
 
     def save_all_config(self):
-        self.config_data["last_settings"] = self.gather_config_data()
-        # last_settings is what the location picker reads its filters and favourites back from, so it
-        # has to follow the save. Without this the dialog reopened with an empty favourites list and
-        # the user had to re-sync from the client after every close.
-        self.last_settings = self.config_data["last_settings"]
-        self.config_data["cli_path"] = self.entry_cli.get().strip()
-        self.config_data["sidebar_open"] = self.sidebar_open
-        ConfigManager.save_config(self.config_data)
+        _config_ops.save_all_config(self, sys.modules[__name__])
 
     def ask_profile_name(self):
         _dialogs.ask_profile_name(self)
 
     def save_profile(self, name):
-        self.saved_profiles[name] = self.gather_config_data()
-        self.config_data["saved_profiles"] = self.saved_profiles
-        self.save_all_config()
-        self.combo_profiles.configure(values=list(self.saved_profiles.keys()))
-        self.combo_profiles.set(name)
-        self.current_profile_name = name
-        self.log_message(f"Saved profile: {name}", "INFO")
-        self.toast(t("profile_saved", n=name), "success")
+        _config_ops.save_profile(self, sys.modules[__name__], name)
 
     def load_profile(self, choice=None):
-        name = choice or self.combo_profiles.get()
-        if name in self.saved_profiles:
-            self.apply_config_to_ui(self.saved_profiles[name])
-            self.current_profile_name = name
-            self.log_message(f"Loaded profile: {name}", "INFO")
-            self.toast(t("profile_loaded", n=name), "info", ms=2200)
+        _config_ops.load_profile(self, sys.modules[__name__], choice=choice)
 
     def delete_profile(self):
-        name = self.combo_profiles.get()
-        if name not in self.saved_profiles:
-            self.toast(t("choose_to_delete"), "warn")
-            return
-        if not ask_yes_no(self, t("delete_profile"), t("delete_profile_q", n=name)):
-            return
-        del self.saved_profiles[name]
-        self.config_data["saved_profiles"] = self.saved_profiles
-        ConfigManager.save_config(self.config_data)
-        self.combo_profiles.configure(values=list(self.saved_profiles.keys()))
-        self.set_profile_placeholder()
-        self.current_profile_name = "Manual"
-        self.log_message(f"Deleted profile: {name}", "WARN")
-        self.toast(t("profile_deleted", n=name), "info")
+        _config_ops.delete_profile(self, sys.modules[__name__])
 
     # ---------------- job control ----------------
     def get_plan(self):
@@ -3436,6 +3374,12 @@ class App(ctk.CTk):
             self.run.update(finished=datetime.datetime.now(), stopped=stopped, kept=kept_connection)
         self.title(APP_NAME)
         self.set_running_ui(False)
+        pending_render = self.__dict__.pop("_render_after", None)
+        if pending_render is not None:
+            try:
+                self.after_cancel(pending_render)
+            except Exception:
+                pass
         self.render_header()
         self.render_data()
         # These routes have verdicts now, so with "Skip already tested" on there is less to do.
@@ -3809,6 +3753,8 @@ class App(ctk.CTk):
             tray = self._get_tray()
             if tray.start():
                 self._update_tray_tooltip(self.__dict__.get("connected_to"))
+                if hasattr(self, "log_message"):
+                    self.log_message("Minimized to system tray (right-click tray icon -> Exit to quit).", "INFO")
                 self.withdraw()
                 return
         self._end_quick_find()
