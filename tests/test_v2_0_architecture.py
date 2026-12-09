@@ -3,14 +3,16 @@
 import inspect
 
 import config_ops
+import connection_ops
 import main
 import starred_ops
 import update_ops
 import views
+import window_ops
 
 
 def test_extracted_ops_modules_have_no_host_global_and_no_frozen_theme():
-    for mod in (update_ops, starred_ops, config_ops):
+    for mod in (update_ops, starred_ops, config_ops, connection_ops, window_ops):
         assert not hasattr(mod, "host"), f"{mod.__name__} must not introduce a module-global host"
         assert "from theme import" not in inspect.getsource(mod)
 
@@ -198,3 +200,29 @@ def test_render_results_skips_redundant_filter_button_reconfigures():
     app.entry_search.q = "det"
     views.render_results(app)
     assert len(reconfigs) == first_count
+
+
+def test_connection_and_window_ops_forward_live_host(monkeypatch):
+    toasts = []
+    opened = []
+
+    class FakeDB:
+        def export_to_csv(self, profile):
+            return 3, "reports/out.csv"
+
+    class Stub:
+        export_csv = main.App.export_csv
+        worker = type("W", (), {"db": FakeDB()})()
+        current_profile_name = "Default"
+
+        def toast(self, msg, kind="info", action=None, action_text=None, ms=4000):
+            toasts.append((msg, kind, action))
+
+    monkeypatch.setattr(main, "REPORTS_DIR", "D:/custom/reports")
+    monkeypatch.setattr(main, "open_path", lambda p: opened.append(p))
+
+    Stub().export_csv()
+    assert len(toasts) == 1 and toasts[0][1] == "success"
+    toasts[0][2]()
+    assert opened == ["D:/custom/reports"]
+

@@ -39,7 +39,6 @@ import views as _views
 import dialogs as _dialogs
 import probe as _probe
 import docker_pool
-import watchdog as _watchdog
 import theme as _theme
 # ACCENT_LINE / ACCENT_SOFT moved to views.py, which reads them through `host` (this module).
 # They stay imported here for the same reason CHIP does: the name has to exist on the host.
@@ -59,7 +58,8 @@ import updater as _updater
 import update_ops as _update_ops
 import starred_ops as _starred_ops
 import config_ops as _config_ops
-import tray as _tray
+import connection_ops as _connection_ops
+import window_ops as _window_ops
 import widgets as _widgets
 import i18n
 from i18n import num, t, vis
@@ -1964,38 +1964,7 @@ class App(ctk.CTk):
 
     # ---------------- toasts ----------------
     def toast(self, msg, kind="info", action=None, action_text=None, ms=4000):
-        if self._toast is not None:
-            try:
-                self._toast.destroy()
-            except tk.TclError:
-                pass
-        color = {"info": ACCENT, "success": GOOD, "error": BAD, "warn": WARN}.get(kind, ACCENT)
-        toast = ctk.CTkFrame(self, fg_color=INPUT, corner_radius=10, border_width=1, border_color=BORDER_2)
-        ctk.CTkFrame(toast, fg_color=color, width=4, height=1, corner_radius=2).pack(
-            side=start(), fill="y", padx=pads(10, 0), pady=10)
-        label(toast, msg, 12, wraplength=360).pack(side=start(), padx=12, pady=10)
-
-        def close():
-            try:
-                toast.destroy()
-            except tk.TclError:
-                pass
-
-        if action:
-            ghost_button(toast, action_text, lambda: (action(), close()),
-                         width=max(90, self.text_width(action_text, sans(12)) + 28), height=28,
-                         fg_color=INPUT).pack(side=start(), padx=pads(0, 10))
-        if i18n.RTL:
-            toast.place(relx=0.0, rely=1.0, x=24, y=-24, anchor="sw")
-        else:
-            toast.place(relx=1.0, rely=1.0, x=-24, y=-24, anchor="se")
-        toast.lift()
-        toast.bind("<Button-1>", lambda _e: close())
-        self._toast = toast
-        # ms=0 (or None) means 'stay until replaced or clicked', which is what a persistent
-        # update banner needs. after(0, ...) would close it before it was ever drawn.
-        if ms:
-            self.after(int(ms), close)
+        _window_ops.toast(self, sys.modules[__name__], msg, kind=kind, action=action, action_text=action_text, ms=ms)
 
     # ---------------- header / hero ----------------
     def render_header(self):
@@ -3412,45 +3381,10 @@ class App(ctk.CTk):
         self.bell()
 
     def connect_selected(self, tree):
-        """Connect to the row the user right-clicked.
-
-        The entry reads "Connect (one route at a time)" when several rows are selected, so that is
-        what it has to do: connect to the one under the cursor, not refuse and not pick a row at
-        random. selected_result() resolves the focus row, which right-click and double-click both
-        set. Double-click comes through here too, so the behaviour is the same either way.
-        """
-        self.connect_result(self.selected_result(tree))
+        _connection_ops.connect_selected(self, tree)
 
     def connect_result(self, r):
-        if not r:
-            return
-        if not r.get("proto") or not r.get("port"):
-            # An old plain-location favourite: it names a server but not the route that worked.
-            self.toast(t("favourite_no_route"), "warn", ms=3200)
-            return
-        if self.worker.running:
-            self.toast(t("wait_run"), "warn")
-            return
-        # A deliberate single-route Connect ends any Quick Find chain: the user has taken over.
-        self._end_quick_find()
-        cli = self.refresh_cli_status()
-        if not cli:
-            self.focus_cli_entry()
-            return
-        settings = self.read_run_settings()
-        if settings is None:
-            return                       # the bad field is already flagged in the sidebar
-        timeout, settle, ping_count = settings
-        host = self.entry_ping_host.get().strip() or "1.1.1.1"
-        if not self.worker.connect_to(r, timeout, host, settle, ping_count):
-            return                       # already testing something; keep the current state
-        self.set_connected(None)
-        self.set_running_ui(True)
-        self.show_hero("live")
-        self.set_target("cap_connecting", r["city"], r["node"], r["country"], f"{r['proto']}:{r['port']}")
-        self.progress_bar.show(0)
-        self.lbl_prog_left.configure(text=t("manual_connection"))
-        self.lbl_prog_right.configure(text="")
+        _connection_ops.connect_result(self, sys.modules[__name__], r)
 
     def manual_connect_finished(self, r, connected, ping_res=None, duration=0.0,
                                 status_str=None, reason="", attempted=True):
@@ -3494,293 +3428,58 @@ class App(ctk.CTk):
         self.render_hero()
 
     def on_watchdog_toggle(self):
-        sw = self.__dict__.get("sw_watchdog")
-        if sw is None or not sw.get():
-            self._disarm_watchdog()
-        elif self.__dict__.get("connected_to") and self.__dict__.get("_active_route"):
-            self._arm_watchdog(self._active_route)
+        _connection_ops.on_watchdog_toggle(self)
 
     def _arm_watchdog(self, route):
-        """Arms the safe recovery watchdog after a manual connection when enabled."""
-        if os.environ.get("PYTEST_CURRENT_TEST"):
-            return
-        sw = self.__dict__.get("sw_watchdog")
-        if sw is None or not sw.get():
-            return
-        self._disarm_watchdog()
-
-        def check_fn():
-            if self.worker_running():
-                return True
-            info = self.worker.read_full_status(retries=0)
-            if not info.get("connected"):
-                return False
-            host_name = self.entry_ping_host.get().strip() or "1.1.1.1"
-            res, _err = self.worker.pinger.run(host_name, 2)
-            return bool(res)
-
-        def status_fn():
-            st = self.worker.read_full_status(retries=0)
-            conn_low = (st.get("connection") or "").lower()
-            if "connecting" in conn_low or "checking the connection" in conn_low:
-                return "grace"
-            return "ok"
-
-        def net_check_fn():
-            try:
-                info = self.worker.read_full_status(retries=0)
-                if "no internet" in (info.get("connection") or "").lower():
-                    return False
-                if (info.get("internet") or "").strip().lower() in ("no", "offline", "disconnected"):
-                    return False
-            except Exception:
-                pass
-            try:
-                fp, _ = _net.network_fingerprint()
-                return bool(fp)
-            except Exception:
-                return True
-
-        def candidates_fn():
-            fp = ""
-            try:
-                fp, _ = _net.network_fingerprint()
-            except Exception:
-                fp = ""
-            rows = self.worker.db.fetch_best_for_network(fp) if hasattr(self.worker.db, "fetch_best_for_network") else []
-            return rows or diag.rank_best_routes(self.results)
-
-        def on_failover(next_route):
-            def _switch():
-                label = (
-                    f"{loc_name(next_route.get('city', ''), next_route.get('node', ''))}"
-                    f" · {next_route.get('proto')}:{next_route.get('port')}"
-                )
-                self.toast(t("watchdog_switched", route=label), "warn", ms=4500)
-                self.connect_result(next_route)
-
-            self.post(_switch)
-
-        wd = _watchdog.TunnelWatchdog(
-            check_fn=check_fn,
-            candidates_fn=candidates_fn,
-            on_failover=on_failover,
-            status_fn=status_fn,
-            net_check_fn=net_check_fn,
-            allow_country_switch=False,
-        )
-        self._watchdog = wd
-        wd.start(current_route=dict(route))
+        _connection_ops.arm_watchdog(self, sys.modules[__name__], route)
 
     def _disarm_watchdog(self):
-        wd = self.__dict__.get("_watchdog")
-        if wd is not None:
-            self._watchdog = None
-            try:
-                wd.stop()
-            except Exception:
-                pass
+        _connection_ops.disarm_watchdog(self)
 
     def disconnect_vpn(self):
-        self._disarm_watchdog()
-        if self.worker.running:
-            return
-        cli = self.refresh_cli_status()
-        if not cli:
-            self.focus_cli_entry()
-            return
-        self.worker.cli_cmd = cli
-        if not self.worker.disconnect():
-            return
-        self.set_running_ui(True, stoppable=False)
-        self.btn_stop.configure(text=t("disconnecting"))
+        _connection_ops.disconnect_vpn(self, sys.modules[__name__])
 
     def disconnect_finished(self, done):
-        self.set_running_ui(False)
-        if done:
-            self._active_route = None
-            self.set_connected(None)
-        self.toast(t("disconnected") if done else t("could_not_disconnect"), "info" if done else "error", ms=2200)
+        _connection_ops.disconnect_finished(self, sys.modules[__name__], done)
 
     def refresh_locations_quietly(self):
-        """Re-downloads the server list in the background, only when it is missing or a day old.
-
-        The list is normally fetched while the user is online but the VPN is not, which is exactly the
-        state where api.windscribe.com is blocked. A tunnel that is up is the one moment the download
-        reliably works, so the refresh rides on it. Failures are swallowed on purpose: this is
-        housekeeping, and an error toast over a working connection would be noise.
-        """
-        stamp = LocationManager.last_updated()
-        if stamp is not None and (datetime.datetime.now() - stamp) < datetime.timedelta(days=1):
-            return
-
-        def work():
-            try:
-                LocationManager.download()
-            except Exception:
-                return
-            self.post(self.reload_locations)
-
-        threading.Thread(target=work, daemon=True).start()
+        _connection_ops.refresh_locations_quietly(self, sys.modules[__name__])
 
     def reload_locations(self):
-        """Re-reads locations.json after a background download. Runs on the Tk thread."""
-        try:
-            fresh = LocationManager.load_locations()
-        except Exception:
-            return
-        if not fresh:
-            return
-        self.locations = fresh
-        # The quiet refresh used to swap the list and stop there, so every key, the selection and
-        # the scope count still described the previous list - a server added by the download was
-        # untickable until the next restart, and a removed one stayed in the selection.
-        old_keys = self.all_keys
-        self.all_keys = {loc_key(l) for l in fresh}
-        self.selected_keys &= self.all_keys
-        self.refresh_locations_info()
-        self.render_header()
-        self.update_scope_preview()
-        self.log_message(t("locations_refreshed", n=num(len(fresh))), "INFO")
-        if old_keys != self.all_keys:
-            self.save_all_config()
+        _connection_ops.reload_locations(self, sys.modules[__name__])
 
     def export_csv(self):
-        count, path = self.worker.db.export_to_csv(self.current_profile_name)
-        if count == -1:
-            self.toast(t("csv_failed", e=path), "error", ms=6000)
-        else:
-            self.toast(t("exported", n=num(count), f=os.path.basename(path)), "success",
-                       action=lambda: open_path(REPORTS_DIR), action_text=t("open_folder"), ms=7000)
+        _connection_ops.export_csv(self, sys.modules[__name__])
 
     # ---------------- window ----------------
-    # Virtual-key codes, not characters. Tk resolves <Control-e> against the active layout, so every
-    # one of these was dead for a user typing in Persian or Russian - the same bug Ctrl+A had.
     SHORTCUT_KEYS = {69: "export", 83: "save", 76: "locations", 66: "sidebar", 70: "find"}
 
     def bind_shortcuts(self):
-        self.bind("<Control-Return>", lambda _e: self.start_job())
-        self.bind("<F5>", lambda _e: self.start_job())
-        self.bind("<Escape>", lambda _e: self.stop_job())
-        # Ctrl+E/S/L/B/F are not bound as characters at all: the key-code dispatch below covers both
-        # a Latin layout and a Persian one, and binding the character too would run the action twice.
-        self.bind_all("<KeyPress>", self._on_shortcut, add="+")
+        _window_ops.bind_shortcuts(self)
 
     def _on_shortcut(self, event):
-        """The Ctrl+letter shortcuts, matched by key code so the keyboard layout cannot disable them."""
-        if not (event.state & 0x4):         # 0x4 = Ctrl
-            return None
-        action = self.SHORTCUT_KEYS.get(event.keycode)
-        if action is None:
-            return None
-        try:
-            if event.widget.winfo_toplevel() is not self:
-                return None                 # a dialog owns the key
-        except AttributeError:
-            pass
-        focused = self.focus_get()
-        # event.widget matters for the same reason as in _on_ctrl_a_table: focus_get() is None
-        # when the window has lost the OS focus, and Ctrl+F in a text box must still stay put.
-        if action == "find" and (is_text_widget(event.widget) or is_text_widget(focused)):
-            return None                     # Ctrl+F in a text box means the entry's own behaviour
-        {"export": self.export_csv, "save": self.ask_profile_name,
-         "locations": self.open_location_picker, "sidebar": self.toggle_sidebar,
-         "find": lambda: (self.set_view("Results"), self.entry_search.focus_set())}[action]()
-        return "break"
+        return _window_ops.on_shortcut(self, sys.modules[__name__], event)
 
     def restore_window(self):
-        geo = self.config_data.get("window") or ""
-        if re.fullmatch(r"\d+x\d+[+-]-?\d+[+-]-?\d+", geo):
-            try:
-                self.geometry(geo)
-            except tk.TclError:
-                pass
+        _window_ops.restore_window(self)
 
     def _get_tray(self):
-        tray = self.__dict__.get("_tray")
-        if tray is None:
-            tray = _tray.TrayController(
-                dispatch=self.post,
-                icon_path=_icon_path("tunnelscout.ico"),
-                labels={
-                    "show": vis(t("tray_show")),
-                    "quick_find": vis(t("tray_quick_find")),
-                    "disconnect": vis(t("tray_disconnect")),
-                    "exit": vis(t("tray_exit")),
-                },
-                callbacks={
-                    "show": self.show_from_tray,
-                    "quick_find": self._tray_quick_find,
-                    "disconnect": self.disconnect_vpn,
-                    "exit": self.quit_from_tray,
-                },
-            )
-            self._tray = tray
-        return tray
+        return _window_ops.get_tray(self, sys.modules[__name__])
 
     def _update_tray_tooltip(self, conn_text):
-        tray = self.__dict__.get("_tray")
-        if tray is not None:
-            tip = f"{APP_NAME} · {t('connected_chip', x=conn_text)}" if conn_text else APP_NAME
-            tray.update_tooltip(tip)
+        _window_ops.update_tray_tooltip(self, sys.modules[__name__], conn_text)
 
     def show_from_tray(self):
-        """Restore and focus the main window from the system tray."""
-        try:
-            self.deiconify()
-            self.lift()
-            self.focus_force()
-        except Exception:
-            pass
+        _window_ops.show_from_tray(self)
 
     def _tray_quick_find(self):
-        self.show_from_tray()
-        self.start_quick_find()
+        _window_ops.tray_quick_find(self)
 
     def quit_from_tray(self):
-        self.on_close(force=True)
+        _window_ops.quit_from_tray(self)
 
     def on_close(self, force=False):
-        want_tray = (
-            not force
-            and not self.__dict__.get("_updating")
-            and not self.__dict__.get("relaunch")
-            and not os.environ.get("PYTEST_CURRENT_TEST")
-            and bool(getattr(self, "sw_tray", None) and self.sw_tray.get())
-            and _tray.is_supported()
-        )
-        if want_tray:
-            tray = self._get_tray()
-            if tray.start():
-                self._update_tray_tooltip(self.__dict__.get("connected_to"))
-                if hasattr(self, "log_message"):
-                    self.log_message("Minimized to system tray (right-click tray icon -> Exit to quit).", "INFO")
-                self.withdraw()
-                return
-        self._end_quick_find()
-        try:
-            self.worker.cleanup()
-        except Exception:
-            pass        # closing must never fail on tidying
-        if self.worker.running:
-            if not ask_yes_no(self, t("quit"), t("quit_q")):
-                return
-            self.worker.stop_event.set()
-        if self.__dict__.get("_watchdog") is not None:
-            self._disarm_watchdog()
-        tray = self.__dict__.get("_tray")
-        if tray is not None:
-            try:
-                tray.stop()
-            except Exception:
-                pass
-        try:
-            if self.state() == "normal":
-                self.config_data["window"] = self.geometry()
-            self.save_all_config()
-        except Exception as e:
-            print(f"Close Error: {e}")
-        self.destroy()
+        _window_ops.on_close(self, sys.modules[__name__], force=force)
 
 
 def restart():
