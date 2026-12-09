@@ -3,16 +3,19 @@
 import inspect
 
 import config_ops
+import i18n
 import connection_ops
 import main
+import protocol_ops
 import starred_ops
 import update_ops
 import views
 import window_ops
 
+from test_starred_view_ui import needs_display
 
 def test_extracted_ops_modules_have_no_host_global_and_no_frozen_theme():
-    for mod in (update_ops, starred_ops, config_ops, connection_ops, window_ops):
+    for mod in (update_ops, starred_ops, config_ops, connection_ops, window_ops, protocol_ops):
         assert not hasattr(mod, "host"), f"{mod.__name__} must not introduce a module-global host"
         assert "from theme import" not in inspect.getsource(mod)
 
@@ -318,5 +321,404 @@ def test_switch_faster_route_skips_active_route(monkeypatch):
     assert stop_ok is True
     assert [r["city"] for r in routes] == ["Fast"]
 
+# ---------------------------------------------------------------------------
+# protocol_ops: the priority list and the port summary
+# ---------------------------------------------------------------------------
+
+class OrderStub:
+    move = main.App.move
+    update_summary = main.App.update_summary
+
+    def __init__(self, order):
+        self.priority_order = list(order)
+        self.port_vars = {}
+        self.port_buttons = {}
+        self.refreshes = 0
+
+    def refresh_protocol_list(self):
+        # the forwarder would hit protocol_ops; count instead of rebuilding widgets
+        self.refreshes += 1
 
 
+def test_move_swaps_within_the_list():
+    app = OrderStub(["ikev2", "tcp", "udp", "stealth"])
+    protocol_ops.move(app, "tcp", -1)
+    assert app.priority_order == ["tcp", "ikev2", "udp", "stealth"]
+    assert app.refreshes == 1, "a real move must rebuild the rows"
+
+
+def test_move_off_either_end_is_a_no_op():
+    app = OrderStub(["ikev2", "tcp", "udp"])
+    protocol_ops.move(app, "ikev2", -1)      # already first
+    protocol_ops.move(app, "udp", 1)         # already last
+    assert app.priority_order == ["ikev2", "tcp", "udp"]
+    assert app.refreshes == 0, "nothing moved, so nothing to rebuild"
+
+
+def test_move_ignores_an_unknown_protocol():
+    app = OrderStub(["ikev2", "tcp"])
+    try:
+        protocol_ops.move(app, "wireguard", 1)
+    except ValueError:
+        pass                                  # list.index raises; either is acceptable
+    assert app.priority_order == ["ikev2", "tcp"]
+    assert app.refreshes == 0
+
+
+class SummaryStub:
+    update_summary = main.App.update_summary
+
+    def __init__(self, ports):
+        self.port_vars = {"tcp": ports}
+        self.port_buttons = {"tcp": self.Btn()}
+
+    class Btn:
+        def __init__(self):
+            self.text = None
+            self.colour = None
+
+        def configure(self, **kw):
+            self.text = kw.get("text", self.text)
+            self.colour = kw.get("text_color", self.colour)
+
+
+def _flag(value):
+    return type("V", (), {"get": lambda self: value})()
+
+
+def test_update_summary_says_none_when_nothing_is_ticked():
+    i18n.set_language("en")
+    app = SummaryStub({"500": _flag(False), "4500": _flag(False), "443": _flag(False)})
+    protocol_ops.update_summary(app, main, "tcp")
+    btn = app.port_buttons["tcp"]
+    assert btn.text == i18n.t("ports_none")
+    assert btn.colour == main.WARN, "an empty port set is a warning, not a value"
+
+
+def test_update_summary_lists_at_most_two_ports_by_name():
+    i18n.set_language("en")
+    app = SummaryStub({"500": _flag(True), "4500": _flag(False), "443": _flag(False)})
+    protocol_ops.update_summary(app, main, "tcp")
+    assert app.port_buttons["tcp"].text == "500"
+    assert app.port_buttons["tcp"].colour == main.TEXT_2
+
+    app = SummaryStub({"500": _flag(True), "4500": _flag(True), "443": _flag(False)})
+    protocol_ops.update_summary(app, main, "tcp")
+    assert app.port_buttons["tcp"].text == "500, 4500"
+
+
+def test_update_summary_counts_a_partial_selection():
+    i18n.set_language("en")
+    app = SummaryStub({"500": _flag(True), "4500": _flag(True), "443": _flag(True),
+                       "80": _flag(False), "53": _flag(False)})
+    protocol_ops.update_summary(app, main, "tcp")
+    assert app.port_buttons["tcp"].text == "3 of 5"
+
+
+def test_update_summary_says_all_only_above_two_ports():
+    i18n.set_language("en")
+    app = SummaryStub({"500": _flag(True), "4500": _flag(True), "443": _flag(True)})
+    protocol_ops.update_summary(app, main, "tcp")
+    assert app.port_buttons["tcp"].text == "all 3"
+
+    # Two ports, both on: naming them reads better than "all 2", and the rule says total > 2.
+    app = SummaryStub({"500": _flag(True), "4500": _flag(True)})
+    protocol_ops.update_summary(app, main, "tcp")
+    assert app.port_buttons["tcp"].text == "500, 4500"
+
+
+def test_update_summary_survives_a_protocol_with_no_button_yet():
+    app = SummaryStub({"500": _flag(True)})
+    app.port_buttons = {}
+    protocol_ops.update_summary(app, main, "tcp")     # must not raise
+
+
+# ---------------------------------------------------------------------------
+# config_ops: profiles
+# ---------------------------------------------------------------------------
+
+class ProfileStub:
+    save_profile = main.App.save_profile
+    load_profile = main.App.load_profile
+    delete_profile = main.App.delete_profile
+
+    def __init__(self):
+        self.saved_profiles = {}
+        self.config_data = {"saved_profiles": self.saved_profiles}
+        self.current_profile_name = "Manual"
+        self.applied = []
+        self.toasts = []
+        self.logs = []
+        self.combo = self.Combo()
+        self.combo_profiles = self.combo
+
+    class Combo:
+        def __init__(self):
+            self.values = []
+            self.value = ""
+
+        def configure(self, **kw):
+            self.values = kw.get("values", self.values)
+
+        def set(self, v):
+            self.value = v
+
+        def get(self):
+            return self.value
+
+    def gather_config_data(self):
+        return {"parallel_workers": 2, "profile": self.current_profile_name}
+
+    def save_all_config(self):
+        return True
+
+    def apply_config_to_ui(self, settings):
+        self.applied.append(settings)
+
+    def set_profile_placeholder(self):
+        pass
+
+    def log_message(self, msg, tag="INFO"):
+        self.logs.append((msg, tag))
+
+    def toast(self, msg, kind="info", ms=4000):
+        self.toasts.append((msg, kind))
+
+
+def test_save_profile_stores_and_selects_it():
+    i18n.set_language("en")
+    app = ProfileStub()
+    config_ops.save_profile(app, main, "Home")
+    assert app.saved_profiles["Home"]["parallel_workers"] == 2
+    assert app.config_data["saved_profiles"] is app.saved_profiles
+    assert app.combo.value == "Home" and app.combo.values == ["Home"]
+    assert app.current_profile_name == "Home"
+    assert app.toasts and "Home" in app.toasts[0][0]
+
+
+def test_load_profile_applies_the_saved_settings():
+    i18n.set_language("en")
+    app = ProfileStub()
+    app.saved_profiles["Work"] = {"parallel_workers": 4}
+    app.combo.set("Work")
+    config_ops.load_profile(app, main)
+    assert app.applied == [{"parallel_workers": 4}]
+    assert app.current_profile_name == "Work"
+
+
+def test_load_profile_ignores_an_unknown_name():
+    app = ProfileStub()
+    app.combo.set("Nope")
+    config_ops.load_profile(app, main)
+    assert app.applied == []
+
+
+def test_delete_profile_asks_first_and_respects_no(monkeypatch):
+    i18n.set_language("en")
+    app = ProfileStub()
+    app.saved_profiles["Old"] = {}
+    app.combo.set("Old")
+    monkeypatch.setattr(main, "ask_yes_no", lambda *a, **k: False)
+    config_ops.delete_profile(app, main)
+    assert "Old" in app.saved_profiles, "declining the question must keep the profile"
+
+
+def test_delete_profile_removes_it_on_yes(monkeypatch):
+    i18n.set_language("en")
+    saved = []
+    app = ProfileStub()
+    app.saved_profiles["Old"] = {}
+    app.combo.set("Old")
+    monkeypatch.setattr(main, "ask_yes_no", lambda *a, **k: True)
+    monkeypatch.setattr(main.ConfigManager, "save_config",
+                        staticmethod(lambda data: saved.append(data)))
+    config_ops.delete_profile(app, main)
+    assert "Old" not in app.saved_profiles
+    assert app.current_profile_name == "Manual"
+    assert saved, "the removal must reach disk"
+
+
+# ---------------------------------------------------------------------------
+# connection_ops
+# ---------------------------------------------------------------------------
+
+class WatchdogStub:
+    on_watchdog_toggle = main.App.on_watchdog_toggle
+    disconnect_finished = main.App.disconnect_finished
+
+    def __init__(self, switch=None, connected=None, route=None):
+        self.sw_watchdog = None if switch is None else type("S", (), {"get": lambda s: switch})()
+        self.connected_to = connected
+        self._active_route = route
+        self.armed = []
+        self.disarmed = 0
+        self.running_flags = []
+        self.toasts = []
+
+    def _disarm_watchdog(self):
+        self.disarmed += 1
+
+    def _arm_watchdog(self, route):
+        self.armed.append(route)
+
+    def set_running_ui(self, flag, stoppable=False):
+        self.running_flags.append(flag)
+
+    def set_connected(self, text):
+        self.connected_to = text
+
+    def toast(self, msg, kind="info", ms=4000):
+        self.toasts.append((msg, kind))
+
+
+def test_toggling_the_watchdog_off_disarms_it():
+    i18n.set_language("en")
+    app = WatchdogStub(switch=False, connected="Berlin")
+    connection_ops.on_watchdog_toggle(app)
+    assert app.disarmed == 1 and app.armed == []
+
+
+def test_a_missing_switch_disarms_rather_than_crashes():
+    app = WatchdogStub(switch=None)
+    connection_ops.on_watchdog_toggle(app)
+    assert app.disarmed == 1
+
+
+def test_toggling_on_arms_only_when_already_connected():
+    route = {"city": "Berlin", "proto": "tcp", "port": 443}
+    app = WatchdogStub(switch=True, connected="Berlin", route=route)
+    connection_ops.on_watchdog_toggle(app)
+    assert app.armed == [route]
+
+    # Switched on while disconnected: nothing to watch yet, so nothing is armed.
+    idle = WatchdogStub(switch=True, connected=None, route=None)
+    connection_ops.on_watchdog_toggle(idle)
+    assert idle.armed == [] and idle.disarmed == 0
+
+
+def test_disconnect_finished_clears_the_active_route():
+    i18n.set_language("en")
+    app = WatchdogStub(connected="Berlin", route={"city": "Berlin"})
+    connection_ops.disconnect_finished(app, main, True)
+    assert app.running_flags == [False]
+    assert app._active_route is None
+    assert app.connected_to is None
+    assert app.toasts == [(i18n.t("disconnected"), "info")]
+
+
+def test_disconnect_failure_is_reported_and_keeps_the_route():
+    i18n.set_language("en")
+    route = {"city": "Berlin"}
+    app = WatchdogStub(connected="Berlin", route=route)
+    connection_ops.disconnect_finished(app, main, False)
+    assert app._active_route is route, "a failed disconnect is still connected"
+    assert app.connected_to == "Berlin"
+    assert app.toasts == [(i18n.t("could_not_disconnect"), "error")]
+
+
+# ---------------------------------------------------------------------------
+# window_ops: shortcuts are dispatched by keycode, not by character
+# ---------------------------------------------------------------------------
+
+class ShortcutStub:
+    _on_shortcut = main.App._on_shortcut
+    SHORTCUT_KEYS = main.App.SHORTCUT_KEYS
+
+    def __init__(self):
+        self.calls = []
+        self.widget = type("W", (), {"winfo_toplevel": lambda s: self})()
+
+    def focus_get(self):
+        return None
+
+    def export_csv(self):
+        self.calls.append("export")
+
+    def ask_profile_name(self):
+        self.calls.append("save")
+
+    def open_location_picker(self):
+        self.calls.append("locations")
+
+    def toggle_sidebar(self):
+        self.calls.append("sidebar")
+
+    def set_view(self, name):
+        self.calls.append(("view", name))
+
+    entry_search = type("E", (), {"focus_set": lambda s: None})()
+
+
+def _event(keycode, ctrl=True, char="", widget=None):
+    return type("E", (), {
+        "keycode": keycode, "state": 0x4 if ctrl else 0, "char": char,
+        "widget": widget,
+    })()
+
+
+def test_shortcuts_are_dispatched_by_keycode_whatever_the_layout():
+    """Tk resolves <Control-b> against the keyboard layout; a Persian layout would miss it."""
+    for char in ("b", "\u0628", "\u0438", ""):
+        app = ShortcutStub()
+        app._on_shortcut(_event(66, char=char, widget=app.widget))
+        assert app.calls == ["sidebar"], f"keycode 66 should be sidebar regardless of {char!r}"
+
+
+def test_every_shortcut_key_reaches_its_handler():
+    expected = {69: "export", 83: "save", 76: "locations", 66: "sidebar"}
+    for keycode, action in expected.items():
+        app = ShortcutStub()
+        app._on_shortcut(_event(keycode, widget=app.widget))
+        assert app.calls == [action], (keycode, action)
+
+
+def test_a_shortcut_without_ctrl_is_ignored():
+    app = ShortcutStub()
+    app._on_shortcut(_event(66, ctrl=False, widget=app.widget))
+    assert app.calls == []
+
+
+def test_an_unbound_keycode_is_ignored():
+    app = ShortcutStub()
+    app._on_shortcut(_event(90, widget=app.widget))
+    assert app.calls == []
+
+
+def test_find_is_left_alone_while_typing():
+    """Ctrl+F in the search box belongs to the entry, not to the table."""
+    class Entry:
+        def winfo_toplevel(self):
+            return None
+
+    app = ShortcutStub()
+    entry = Entry()
+    app._on_shortcut(_event(70, widget=entry))
+    assert app.calls == []
+
+
+# ---------------------------------------------------------------------------
+# Best routes: the column headings are clickable
+# ---------------------------------------------------------------------------
+
+@needs_display
+def test_best_route_headings_carry_sort_commands(real_app):
+    """A heading is clickable only if it was given a command when the tree was built."""
+    for key, _text, _width, _sortable in main.App.BEST_COLUMNS:
+        command = real_app.best_tree.heading(real_app.tree_key(key), "command")
+        assert command, f"the {key!r} heading has no click handler"
+
+
+@needs_display
+def test_clicking_a_best_heading_cycles_ascending_descending_smart_rank(real_app):
+    saved = (real_app.__dict__.get("best_sort_col"), real_app.__dict__.get("best_sort_desc"))
+    try:
+        real_app.best_sort_col, real_app.best_sort_desc = None, False
+        real_app.on_best_sort("country")
+        assert (real_app.best_sort_col, real_app.best_sort_desc) == ("country", False)
+        real_app.on_best_sort("country")
+        assert (real_app.best_sort_col, real_app.best_sort_desc) == ("country", True)
+        real_app.on_best_sort("country")
+        assert (real_app.best_sort_col, real_app.best_sort_desc) == (None, False), \
+            "the third click restores Smart Rank order"
+    finally:
+        real_app.best_sort_col, real_app.best_sort_desc = saved

@@ -38,6 +38,7 @@ import worker as _worker
 import views as _views
 import dialogs as _dialogs
 import probe as _probe
+import protocol_ops as _protocol_ops
 import docker_pool
 import theme as _theme
 # ACCENT_LINE / ACCENT_SOFT moved to views.py, which reads them through `host` (this module).
@@ -2921,86 +2922,29 @@ class App(ctk.CTk):
 
     # ---------------- protocols / priority ----------------
     def refresh_protocol_list(self):
-        for w in self.protocol_container.winfo_children():
-            w.destroy()
-        self.port_buttons = {}
-        last = len(self.priority_order) - 1
-        for i, proto in enumerate(self.priority_order):
-            row = ctk.CTkFrame(self.protocol_container, fg_color=ROW, corner_radius=9 if i in (0, last) else 0)
-            row.pack(fill="x", padx=1, pady=(1 if i == 0 else 0, 1))
-            ctk.CTkCheckBox(row, text=PROTO_NAMES[proto], variable=self.protocol_vars[proto], font=sans(12, True),
-                            text_color=TEXT, checkbox_width=17, checkbox_height=17, border_width=2, corner_radius=4,
-                            fg_color=ACCENT, hover_color=ACCENT_HOVER, border_color=DIM,
-                            checkmark_color=ON_ACCENT, width=100).pack(side=start(), padx=pads(10, 4), pady=8)
-            down = icon_button(row, "down", lambda p=proto: self.move(p, 1), size=24, icon_size=10,
-                               fg_color="transparent", border_color=ROW, text_color=MUTED,
-                               state="normal" if i < last else "disabled")
-            down.pack(side=end(), padx=pads(0, 6))
-            up = icon_button(row, "up", lambda p=proto: self.move(p, -1), size=24, icon_size=10,
-                             fg_color="transparent", border_color=ROW, text_color=MUTED,
-                             state="normal" if i > 0 else "disabled")
-            up.pack(side=end())
-            btn = ghost_button(row, "", lambda p=proto: self.open_port_dialog(p), width=60, height=24,
-                               font=mono(10), fg_color="transparent", corner_radius=6)
-            btn.pack(side=end(), padx=pads(0, 4))
-            Tooltip(btn, t("ports_tip"))
-            self.port_buttons[proto] = btn
-            self.update_summary(proto)
-        self.update_scope_preview()
+        _protocol_ops.refresh_protocol_list(self, sys.modules[__name__])
 
     def move(self, proto, delta):
-        idx = self.priority_order.index(proto)
-        new = idx + delta
-        if 0 <= new < len(self.priority_order):
-            self.priority_order[idx], self.priority_order[new] = self.priority_order[new], self.priority_order[idx]
-            self.refresh_protocol_list()
+        _protocol_ops.move(self, proto, delta)
 
     def open_port_dialog(self, proto):
         _dialogs.open_port_dialog(self, proto)
 
     def update_summary(self, proto):
-        active = [p for p, v in self.port_vars[proto].items() if v.get()]
-        total = len(self.port_vars[proto])
-        if not active:
-            txt = t("ports_none")
-        elif len(active) == total and total > 2:
-            txt = t("ports_all", n=total)
-        elif len(active) <= 2:
-            txt = ", ".join(str(p) for p in active)
-        else:
-            txt = t("ports_some", a=len(active), b=total)
-        btn = self.port_buttons.get(proto)
-        if btn is not None:
-            btn.configure(text=txt, text_color=TEXT_2 if active else WARN)
+        _protocol_ops.update_summary(self, sys.modules[__name__], proto)
 
-    # ---------------- sidebar ----------------
     def toggle_sidebar(self):
-        self.sidebar_open = not self.sidebar_open
-        self.apply_sidebar_state()
+        _protocol_ops.toggle_sidebar(self)
 
     def apply_sidebar_state(self):
-        if self.sidebar_open:
-            self.rail.grid_remove()
-            self.sidebar.grid()
-        else:
-            self.sidebar.grid_remove()
-            self.rail.grid()
+        _protocol_ops.apply_sidebar_state(self)
 
     def toggle_timing(self, force_open=None):
-        self.timing_open = (not self.timing_open) if force_open is None else force_open
-        if self.timing_open:
-            self.timing_frame.pack(fill="x", after=self.btn_timing)
-        else:
-            self.timing_frame.pack_forget()
-        self.update_timing_summary()
+        _protocol_ops.toggle_timing(self, force_open)
 
     def update_timing_summary(self):
-        arrow = "▾" if self.timing_open else ("◂" if i18n.RTL else "▸")
-        summary = t("timing_summary", host=self.entry_ping_host.get().strip() or "?",
-                    count=self.entry_ping_count.get().strip(), timeout=self.entry_timeout.get().strip())
-        self.btn_timing.configure(text=f"{arrow}   {summary}")
+        _protocol_ops.update_timing_summary(self, sys.modules[__name__])
 
-    # ---------------- CLI ----------------
     def refresh_cli_status(self):
         return _config_ops.refresh_cli_status(self, sys.modules[__name__])
 
