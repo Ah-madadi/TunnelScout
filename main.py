@@ -32,7 +32,7 @@ from tkinter import font as tkfont
 import customtkinter as ctk
 
 import db as _db
-import diagnostics as diag
+import diagnostics as diag  # noqa: F401  (read by worker, views, and ops modules through host)
 import network as _net
 import worker as _worker
 import views as _views
@@ -62,6 +62,7 @@ import starred_ops as _starred_ops
 import config_ops as _config_ops
 import connection_ops as _connection_ops
 import live_ops as _live_ops
+import results_ops as _results_ops
 import window_ops as _window_ops
 import widgets as _widgets
 import i18n
@@ -2152,124 +2153,29 @@ class App(ctk.CTk):
     # ---------------- results ----------------
     @staticmethod
     def _lookup_result_index(app, city, node, country, proto, port):
-        key = (city, node or "", country, proto, port)
-        idx_map = app.__dict__.get("_result_index")
-        if (idx_map is None
-                or app.__dict__.get("_result_index_len") != len(app.results)
-                or app.__dict__.get("_result_index_lid") != id(app.results)):
-            idx_map = {
-                (r["city"], r.get("node") or "", r["country"], r["proto"], r["port"]): i
-                for i, r in enumerate(app.results)
-            }
-            app.__dict__["_result_index"] = idx_map
-            app.__dict__["_result_index_len"] = len(app.results)
-            app.__dict__["_result_index_lid"] = id(app.results)
-        return idx_map.get(key), key, idx_map
+        return _results_ops.lookup_result_index(app, city, node, country, proto, port)
 
     @staticmethod
     def _schedule_or_render(app):
-        fn = getattr(type(app), "schedule_render", None)
-        if fn is not None:
-            fn(app)
-        else:
-            app.render_data()
+        _results_ops.schedule_or_render(app)
 
     def add_result_row(self, city, node, country, proto, port, status, duration, ping, loss, reason="", speed_mbps=None):
-        """Records a finished test, replacing the earlier row for the same route."""
-        node = node or ""
-        fp = self.__dict__.get("_current_net_fp", type(self).__dict__.get("_current_net_fp", ""))
-        fresh = {"city": city, "node": node, "country": country, "proto": proto, "port": port,
-                 "status": status, "duration": duration or 0, "ping": ping, "loss": loss,
-                 "reason": reason or "", "speed_mbps": speed_mbps,
-                 "net_fp": fp}
-        idx, key, idx_map = App._lookup_result_index(self, city, node, country, proto, port)
-        if idx is not None:
-            self.results[idx] = dict(fresh, id=self.results[idx]["id"])
-        else:
-            idx = len(self.results)
-            self.results.append(dict(fresh, id=idx))
-            idx_map[key] = idx
-            self.__dict__["_result_index_len"] = len(self.results)
-        App._schedule_or_render(self)
-        self.apply_live_starred(city, node, country, proto, port, status, ping, speed_mbps, loss)
+        _results_ops.add_result_row(self, sys.modules[__name__], city, node, country, proto, port,
+                                    status, duration, ping, loss, reason=reason, speed_mbps=speed_mbps)
 
     def set_result_reason(self, city, node, country, proto, port, reason):
-        """Attaches a failure reason key to a recorded row and refreshes Results."""
-        idx, _key, _map = App._lookup_result_index(self, city, node, country, proto, port)
-        if idx is not None:
-            self.results[idx]["reason"] = reason or ""
-            self._refresh_view("Results")
+        _results_ops.set_result_reason(self, city, node, country, proto, port, reason)
 
     def set_result_speed(self, city, node, country, proto, port, speed_mbps):
-        """Attaches a measured HTTPS throughput (Mbps) to a recorded row and refreshes views."""
-        node = node or ""
-        idx, _key, _map = App._lookup_result_index(self, city, node, country, proto, port)
-        if idx is not None:
-            self.results[idx]["speed_mbps"] = speed_mbps
-        if getattr(self, "starred", None):
-            key = f"{country}|{city}|{node}|{proto}:{port}"
-            for entry in self.starred:
-                if route_key(entry) == key:
-                    entry["speed_mbps"] = speed_mbps
-                    self._starred_dirty = True
-                    break
-        App._schedule_or_render(self)
+        _results_ops.set_result_speed(self, sys.modules[__name__], city, node, country, proto, port, speed_mbps)
 
     def apply_live_starred(self, city, node, country, proto, port, status, ping, speed_mbps=None, loss=None):
-        """Updates a starred route the moment its test returns, so the Starred tab shows progress.
-
-        A failure clears the ping: showing "179 ms" next to "Timed out" is a contradiction the user
-        reads as a bug. The old ping is history, and history is not what the row is for.
-        """
-        if not self.starred:
-            return
-        key = f"{country}|{city}|{node or ''}|{proto}:{port}"
-        for entry in self.starred:
-            if route_key(entry) == key:
-                entry["status"] = status
-                entry["ping"] = int(round(ping)) if (status == "SUCCESS" and ping is not None) else None
-                if status == "SUCCESS" and loss is not None:
-                    entry["loss"] = loss
-                elif status != "SUCCESS":
-                    entry.pop("loss", None)
-                if speed_mbps is not None:
-                    entry["speed_mbps"] = speed_mbps
-                elif status != "SUCCESS":
-                    entry.pop("speed_mbps", None)
-                entry["tested_at"] = now_iso()
-                self._starred_dirty = True
-                if self.view == "Starred":
-                    self.render_starred()
-                return
+        _results_ops.apply_live_starred(self, sys.modules[__name__], city, node, country, proto, port,
+                                        status, ping, speed_mbps=speed_mbps, loss=loss)
 
     def reload_results_table(self):
-        self.results = []
-        idx_map = {}
-        db_mgr = self.worker.db
-        if hasattr(db_mgr, "fetch_extras"):
-            extras = db_mgr.fetch_extras()
-            reasons = {k: v.get("reason", "") for k, v in extras.items()}
-        else:
-            extras = {}
-            reasons = db_mgr.fetch_reasons() if hasattr(db_mgr, "fetch_reasons") else {}
-        for city, node, country, proto, port, status, duration, ping, loss in db_mgr.fetch_results():
-            node_s = node or ""
-            key = (city, node_s, country, proto, port)
-            extra = extras.get(key, {})
-            idx = len(self.results)
-            idx_map[key] = idx
-            self.results.append({"id": idx, "city": city, "node": node_s, "country": country,
-                                 "proto": proto, "port": port, "status": status, "duration": duration or 0,
-                                 "ping": ping, "loss": loss,
-                                 "reason": reasons.get(key, ""),
-                                 "net_fp": extra.get("net_fp", ""),
-                                 "speed_mbps": extra.get("speed_mbps")})
-        self.__dict__["_result_index"] = idx_map
-        self.__dict__["_result_index_len"] = len(self.results)
-        self.render_data()
+        _results_ops.reload_results_table(self)
 
-    #: view name -> the method that draws it. Only tables are lazy; stats and insights are a
-    #: handful of labels and stay up to date regardless of which tab is open.
     VIEW_RENDERERS = {
         "Results": "render_results",
         "Best routes": "render_best",
@@ -2277,212 +2183,61 @@ class App(ctk.CTk):
     }
 
     def _refresh_view(self, name):
-        """Draws `name` if it is on screen, otherwise marks it for the next visit.
-
-        `view` is read through __dict__ on purpose: a test stub subclassing App without building a
-        window has no `view`, and plain attribute access would fall through to Tk's __getattr__,
-        which recurses on a widget that was never initialised.
-        """
-        view = self.__dict__.get("view")
-        if name == view:
-            getattr(self, self.VIEW_RENDERERS[name])()
-            self.__dict__.setdefault("_dirty_views", set()).discard(name)
-        else:
-            self.__dict__.setdefault("_dirty_views", set()).add(name)
+        _results_ops.refresh_view(self, name)
 
     RENDER_COALESCE_MS = 180
 
     def schedule_render(self):
-        """Coalesce Treeview redraws during active sweeps (>25 rows) to protect weak CPUs."""
-        if not self.worker_running() or len(self.results) <= 25 or not hasattr(self, "after"):
-            self.render_data()
-            return
-        if self.__dict__.get("_render_after") is not None:
-            return
-        try:
-            self._render_after = self.after(App.RENDER_COALESCE_MS, self._flush_render)
-        except Exception:
-            self._render_after = None
-            self.render_data()
+        _results_ops.schedule_render(self, sys.modules[__name__])
 
     def _flush_render(self):
-        self._render_after = None
-        self.render_data()
+        _results_ops.flush_render(self)
 
     def render_data(self):
-        """Refreshes the shared panels and whichever table is actually visible.
-
-        The hidden tables are marked dirty instead of rebuilt. `set_view` draws a dirty table when
-        the user switches to it, so the cost lands on the switch rather than on every finished
-        route - and a route finishing never pays for three Treeviews nobody can see.
-        """
-        view = self.__dict__.get("view")
-        dirty = self.__dict__.setdefault("_dirty_views", set())
-        for name, method in self.VIEW_RENDERERS.items():
-            if name == view:
-                getattr(self, method)()
-                dirty.discard(name)
-            else:
-                dirty.add(name)
-        self.render_stats()
-        self.render_insights()
-        if not self.worker_running():
-            self.render_hero()
+        _results_ops.render_data(self)
 
     def star_selected(self, tree):
-        """Star every selected row, or unstar all of them if they are already starred.
-        This used to toggle row by row, so a mixed selection (some starred, some not) flipped every
-        entry: the starred ones lost their star and the others gained one. One action, one direction:
-        if any row is unstarred the whole selection is starred, otherwise it is cleared.
-        """
-        sel = tree.selection()
-        if tree is getattr(self, "starred_tree", None):
-            picked = [self.starred[int(i)] for i in sel if i.isdigit() and int(i) < len(self.starred)]
-        else:
-            picked = [self.results[int(i)] for i in sel if i.isdigit() and int(i) < len(self.results)]
-        if not picked:
-            return
-        routes = [route_from_result(r) for r in picked]
-        routes = [r for r in routes if r]     # a row that names no route has no key to compare
-        if not routes:
-            return
-        keys = {route_key(r) for r in routes}
-        all_starred = all(any(route_key(s) == k for s in self.starred) for k in keys)
-        for r in picked:
-            route = route_from_result(r)
-            if not route:
-                continue
-            key = route_key(route)
-            is_on = any(route_key(s) == key for s in self.starred)
-            if all_starred and is_on:
-                self.starred = [s for s in self.starred if route_key(s) != key]
-            elif not all_starred and not is_on:
-                self.starred.append(route)
-        self.forget_client_favourites()
-        self.save_all_config()
-        if not self.worker_running():
-            self.update_scope_preview()
-        self.render_hero()
-        # The user acted on the starred list itself, so its table is redrawn now rather
-        # than waiting for a switch - that is the feedback the click is supposed to give.
-        self.render_results()
-        self.render_starred()
+        _results_ops.star_selected(self, sys.modules[__name__], tree)
 
     def unstar_selected(self, tree):
-        """Unstars every selected row (Delete in the Starred tab, or the row menu)."""
-        if tree is getattr(self, "starred_tree", None):
-            picked = [self.starred[int(iid)] for iid in tree.selection()
-                      if iid.isdigit() and int(iid) < len(self.starred)]
-        else:
-            picked = []
-            for iid in tree.selection():
-                r = self.results[int(iid)] if iid.isdigit() and int(iid) < len(self.results) else None
-                route = route_from_result(r) if r else None
-                if route:
-                    key = route_key(route)
-                    picked.extend(s for s in self.starred if route_key(s) == key)
-        if not picked:
-            return
-        gone = {route_key(r) for r in picked}
-        self.starred = [s for s in self.starred if route_key(s) not in gone]
-        self.forget_client_favourites()
-        self.save_all_config()
-        if not self.worker_running():
-            self.update_scope_preview()
-        self.render_hero()
-        self._refresh_view("Results")
-        self._refresh_view("Starred")
+        _results_ops.unstar_selected(self, sys.modules[__name__], tree)
 
     def forget_client_favourites(self):
-        """Drop from client_favs any server with no starred route left.
-        client_favs is what the favourites filter reads and what survives a restart, so a server that
-        lost its last starred route must leave it too. Without this the server stayed in the filter and
-        came back as a protocol-less entry on the next start - a favourite the user had already removed,
-        with no way to tell it apart from one added in the client.
-        """
-        still = {f"{s['country']}|{s['city']}|{s['node']}" for s in self.starred
-                 if s.get("country") and s.get("node")}
-        self.client_favs = {k for k in self.client_favs if k in still}
+        _results_ops.forget_client_favourites(self)
 
     SEARCH_DELAY_MS = 120    # long enough to swallow a burst of keys, short enough to feel live
 
     def schedule_search(self):
-        """Redraws the Results table soon, not now.
-
-        Every keystroke used to rebuild the whole Treeview: on a 5,000-route run that is a visible
-        stutter while typing. The redraw is coalesced so a burst of keys costs one render. Calls to
-        render_results() itself are untouched - only typing goes through here.
-        """
-        pending = self.__dict__.get("_search_after")
-        if pending is not None:
-            try:
-                self.after_cancel(pending)
-            except (tk.TclError, AttributeError):
-                pass
-        self._search_after = self.after(self.SEARCH_DELAY_MS, self._run_scheduled_search)
+        _results_ops.schedule_search(self)
 
     def _run_scheduled_search(self):
-        self._search_after = None
-        self.render_results()
+        _results_ops.run_scheduled_search(self)
 
     def visible_results(self):
-        """Returns results filtered to the active network fingerprint when `network_only` is on."""
-        rows = self.results
-        fp = self.__dict__.get("_current_net_fp", type(self).__dict__.get("_current_net_fp", ""))
-        if self.__dict__.get("network_only", type(self).__dict__.get("network_only", False)) and fp:
-            return [r for r in rows if r.get("net_fp") == fp]
-        return rows
+        return _results_ops.visible_results(self)
 
     def toggle_network_filter(self):
-        self.network_only = not bool(self.__dict__.get("network_only"))
-        btn = self.__dict__.get("btn_net_filter")
-        if btn is not None:
-            active = self.network_only
-            btn.configure(
-                fg_color=ACCENT_SOFT if active else "transparent",
-                border_color=ACCENT_LINE if active else BORDER_2,
-                text_color=TEXT if active else TEXT_2,
-            )
-        if self.network_only and hasattr(self, "refresh_network_fingerprint_async"):
-            self.refresh_network_fingerprint_async(re_render=True)
-        self.render_data()
+        _results_ops.toggle_network_filter(self, sys.modules[__name__])
 
     def best_routes(self):
-        return diag.rank_best_routes(self.visible_results(), per_country=self.__dict__.get("best_per_country", False))
+        return _results_ops.best_routes(self, sys.modules[__name__])
 
     def toggle_best_per_country(self):
-        self.best_per_country = bool(self.sw_best_country.get())
-        self.save_all_config()
-        # The switch lives on this tab, so the table is redrawn now: the user is watching it.
-        self.render_best()
+        _results_ops.toggle_best_per_country(self)
 
     def best_result(self):
-        rows = diag.rank_best_routes(self.visible_results(), per_country=False)
-        return rows[0] if rows else None
+        return _results_ops.best_result(self, sys.modules[__name__])
 
     @staticmethod
     def status_label(status):
-        key = f"status_{status}"
-        return t(key) if key in i18n.STRINGS else status
+        return _results_ops.status_label(sys.modules[__name__], status)
 
     @classmethod
     def status_text(cls, r):
-        """The Status column: one clean word, nothing else.
-
-        The failure reason used to be appended here ("Timed out · Handshake blocked"), which made
-        the widest column in the table wrap and pushed the ping and loss columns out of view. The
-        reason is still diagnosed and stored - it goes to the log, the database, the CSV and the
-        support report - but the table shows the verdict only.
-        """
-        return cls.status_label(r["status"])
+        return _results_ops.status_text(cls, r)
 
     def result_values(self, r):
-        spd = r.get("speed_mbps")
-        return (r["country"], f"{r['proto']}:{r['port']}", self.status_text(r),
-                t("secs", v=f"{r['duration']:.1f}") if r["status"] == "SUCCESS" else "–",
-                f"{r['ping']:.0f} {t('ms')}" if r["ping"] is not None else "–",
-                f"{r['loss']:.0f}%" if r["loss"] is not None else "–",
-                f"{spd:.1f} {t('mbps')}" if spd is not None else "–")
+        return _results_ops.result_values(self, sys.modules[__name__], r)
 
     # ---------------- tables and the row menu: implemented in views.py ----------------
     # Thin forwarders on purpose. Tests bind these onto stubs (`show_row_menu = main.App.show_row_menu`),
@@ -2918,6 +2673,8 @@ class App(ctk.CTk):
             self.btn_quick.configure(state="disabled" if running else "normal")
         if hasattr(self, "btn_connect_best"):
             self.btn_connect_best.configure(state="disabled" if running else "normal")
+        if hasattr(self, "btn_next_faster"):
+            self.btn_next_faster.configure(state="disabled" if running else "normal")
 
     # ---------------- Quick Find (v1.2) ----------------
     def _end_quick_find(self):
@@ -3146,7 +2903,18 @@ class App(ctk.CTk):
         if probed:
             self.apply_probe_results(probed, stopped=stopped)
         if kept_connection:
+            matched_route = None
+            for r in reversed(self.results):
+                if r.get("status") == "SUCCESS" and f"{loc_name(r['city'], r['node'])} · {r['proto']}:{r['port']}" == kept_connection:
+                    matched_route = dict(r)
+                    break
+            if matched_route is not None:
+                self._active_route = matched_route
             self.set_connected(kept_connection)
+            if matched_route is not None:
+                arm = getattr(type(self), "_arm_watchdog", None)
+                if arm is not None:
+                    arm(self, matched_route)
             self.log_message("Job finished (connection kept).", "HEADER")
             self.toast(t("connected_to", x=kept_connection), "success")
             self.refresh_locations_quietly()   # a live tunnel is the only reliable moment to fetch

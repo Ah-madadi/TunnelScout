@@ -8,6 +8,7 @@ import connection_ops
 import live_ops
 import main
 import protocol_ops
+import results_ops
 import scope_ops
 import starred_ops
 import update_ops
@@ -19,7 +20,7 @@ from test_starred_view_ui import needs_display
 
 def test_extracted_ops_modules_have_no_host_global_and_no_frozen_theme():
     for mod in (update_ops, starred_ops, config_ops, connection_ops, window_ops,
-                protocol_ops, live_ops, scope_ops):
+                protocol_ops, live_ops, scope_ops, results_ops):
         assert not hasattr(mod, "host"), f"{mod.__name__} must not introduce a module-global host"
         assert "from theme import" not in inspect.getsource(mod)
 
@@ -812,6 +813,91 @@ def test_log_message_caps_widget_lines_while_preserving_disk_log(tmp_path):
 
     app.clear_logs()
     assert app._log_line_count == 0
+
+
+def test_job_finished_updates_active_route_for_subsequent_faster_switch():
+    armed = []
+
+    class Btn:
+        def __init__(self):
+            self.state = None
+
+        def configure(self, **kw):
+            if "state" in kw:
+                self.state = kw["state"]
+
+        def grid(self):
+            pass
+
+        def grid_remove(self):
+            pass
+
+    class DummyWorker:
+        stop_event = type("E", (), {"is_set": staticmethod(lambda: False)})()
+
+    class Stub:
+        job_finished = main.App.job_finished
+        set_running_ui = main.App.set_running_ui
+
+        def __init__(self):
+            self.worker = DummyWorker()
+            self.run = {}
+            self.results = [
+                {"id": 0, "city": "Frankfurt", "node": "Castle", "country": "Germany",
+                 "proto": "wireguard", "port": 443, "status": "SUCCESS", "duration": 6.0,
+                 "ping": 80.0, "loss": 0.0}
+            ]
+            self._active_route = None
+            self.btn_start = Btn()
+            self.btn_stop = Btn()
+            self.btn_disconnect = Btn()
+            self.btn_connect_best = Btn()
+            self.btn_next_faster = Btn()
+
+        def title(self, *_a):
+            pass
+
+        def on_tunnel_connected(self):
+            pass
+
+        def render_header(self):
+            pass
+
+        def render_data(self):
+            pass
+
+        def update_scope_preview(self):
+            pass
+
+        def sync_starred_pings(self):
+            pass
+
+        def set_connected(self, text):
+            self.connected_to = text
+
+        def _arm_watchdog(self, route):
+            armed.append(route["city"])
+
+        def log_message(self, *_a):
+            pass
+
+        def toast(self, *_a, **_kw):
+            pass
+
+        def refresh_locations_quietly(self):
+            pass
+
+        def bell(self):
+            pass
+
+    app = Stub()
+    app.set_running_ui(True)
+    assert app.btn_next_faster.state == "disabled"
+    app.job_finished("Frankfurt – Castle · wireguard:443", 1, 0)
+    assert app.btn_next_faster.state == "normal"
+    assert app._active_route is not None and app._active_route["city"] == "Frankfurt"
+    assert armed == ["Frankfurt"]
+
 
 
 # ---------------------------------------------------------------------------
