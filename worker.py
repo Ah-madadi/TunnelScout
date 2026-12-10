@@ -1058,7 +1058,6 @@ class WindscribeWorker:
                             cand_protos.add(proto)
                             if (
                                 opts.get("quality_check")
-                                and quality_gate_active
                                 and host.diag.route_health(loss) <= 1
                                 and net_mod is not None
                                 and hasattr(net_mod, "measure_tunnel_quality")
@@ -1078,7 +1077,7 @@ class WindscribeWorker:
                                         bar_txt = (f"{speed_mbps:.1f} {host.t('mbps')}"
                                                    if speed_mbps is not None else host.t("no_https"))
                                         self.phase(self.SPEED, "fail", None, bar_txt)
-                                        if opts.get("stop_on_success"):
+                                        if opts.get("stop_on_success") and quality_gate_active:
                                             quality_ok = False
                                             reason = "quality_slow"
                                             slow_rejects += 1

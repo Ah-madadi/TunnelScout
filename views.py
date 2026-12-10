@@ -66,10 +66,86 @@ def _cycle_sort_state(current_col, current_desc, clicked_col):
     return clicked_col, default_desc
 
 
-def _paint_sort_headers(app, tree, columns, active_col, active_desc):
-    """Updates column header sort arrows across RTL and LTR layouts."""
+def _cycle_multi_sort(specs, clicked_col, add=False):
+    """Updates an ordered list of *(col, desc)* sort specs.
+
+    Plain click replaces with a 3-state single-column cycle; Shift+Click (*add=True*) appends a
+    secondary tie-breaker, flips it on the second Shift+Click, and removes it on the third.
+    """
+    specs = list(specs or ())
+    default_desc = clicked_col == "speed"
+    if not add:
+        if len(specs) > 1:
+            return [(clicked_col, default_desc)]
+        cur_col, cur_desc = specs[0] if specs else (None, False)
+        nc, nd = _cycle_sort_state(cur_col, cur_desc, clicked_col)
+        return [(nc, nd)] if nc else []
+    for idx, (col, desc) in enumerate(specs):
+        if col == clicked_col:
+            if desc == default_desc:
+                specs[idx] = (col, not default_desc)
+            else:
+                specs.pop(idx)
+            return specs
+    specs.append((clicked_col, default_desc))
+    return specs
+
+
+def _resolve_sort_specs(app, specs_attr, col_attr, desc_attr):
+    """Resolves active *(col, desc)* sort list while staying compatible with single-column attributes."""
+    d = app.__dict__
+    cls_d = type(app).__dict__
+    col = d.get(col_attr, cls_d.get(col_attr))
+    if not col:
+        return []
+    desc = bool(d.get(desc_attr, cls_d.get(desc_attr, False)))
+    specs = d.get(specs_attr)
+    if specs and specs[0][0] == col:
+        return [(col, desc)] + list(specs[1:])
+    return [(col, desc)]
+
+
+def _apply_sort_specs(app, specs_attr, col_attr, desc_attr, specs):
+    """Persists multi-column specs alongside legacy single-column *(col, desc)* attributes."""
+    clean = list(specs)
+    setattr(app, specs_attr, clean)
+    setattr(app, col_attr, clean[0][0] if clean else None)
+    setattr(app, desc_attr, clean[0][1] if clean else False)
+
+
+def _starred_fallback_key(col, r):
+    """Default per-column key for Starred entries when sorting multiple columns."""
+    if col == "#0":
+        return (r["city"].lower(), r["node"].lower())
+    if col == "country":
+        return r["country"].lower()
+    if col == "route":
+        return (r["proto"] or "", int(r["port"] or 0))
+    if col == "status":
+        return r.get("status") or ""
+    if col == "loss":
+        return r["loss"] if r.get("loss") is not None else float("inf")
+    if col == "speed":
+        return r["speed_mbps"] if r.get("speed_mbps") is not None else -1.0
+    return r["ping"] if r.get("ping") is not None else float("inf")
+
+
+def _paint_sort_headers(app, tree, columns, active_specs, active_desc=False):
+    """Updates column header sort arrows (plus priority rank when multi-sorting) across RTL/LTR."""
+    if isinstance(active_specs, (list, tuple)):
+        specs = list(active_specs)
+    elif active_specs:
+        specs = [(active_specs, bool(active_desc))]
+    else:
+        specs = []
+    multi = len(specs) > 1
+    by_col = {col: (rank, desc) for rank, (col, desc) in enumerate(specs, 1)}
     for key, text, _, _ in columns:
-        arrow = ("  ↓" if active_desc else "  ↑") if key == active_col else ""
+        arrow = ""
+        if key in by_col:
+            rank, desc = by_col[key]
+            sym = "↓" if desc else "↑"
+            arrow = f"  {sym}{rank}" if multi else f"  {sym}"
         title = host.vis(host.t(text))
         tree.heading(
             app.tree_key(key),
@@ -108,8 +184,10 @@ def render_results(app):
         if query and not search_matches(app, r, query):
             continue
         rows.append(r)
-    if app.sort_col:
-        rows = _sort_missing_last(rows, app.sort_col, app.SORT_KEYS[app.sort_col], app.sort_desc)
+    sort_specs = _resolve_sort_specs(app, "sort_specs", "sort_col", "sort_desc")
+    if sort_specs:
+        for col, desc in reversed(sort_specs):
+            rows = _sort_missing_last(rows, col, app.SORT_KEYS[col], desc)
     else:
         rows.reverse()  # newest first
 
@@ -191,16 +269,22 @@ def render_starred(app):
             merged = orig
         entries.append((orig, merged))
 
-    if app.starred_sort_col == "tested":
-        tested_items = [pair for pair in entries if pair[1].get("tested_at")]
-        untested_items = [pair for pair in entries if not pair[1].get("tested_at")]
-        tested_items.sort(key=lambda pair: pair[1]["tested_at"], reverse=app.starred_sort_desc)
-        entries = tested_items + untested_items
-    elif app.starred_sort_col:
-        present = [pair for pair in entries if _has_sort_value(app.starred_sort_col, pair[1])]
-        missing = [pair for pair in entries if not _has_sort_value(app.starred_sort_col, pair[1])]
-        present.sort(key=lambda pair: app.starred_sort_key(pair[1]), reverse=app.starred_sort_desc)
-        entries = present + missing
+    starred_specs = _resolve_sort_specs(app, "starred_sort_specs", "starred_sort_col", "starred_sort_desc")
+    use_custom_key = len(starred_specs) == 1 and hasattr(app, "starred_sort_key")
+    for col, desc in reversed(starred_specs):
+        if col == "tested":
+            tested_items = [pair for pair in entries if pair[1].get("tested_at")]
+            untested_items = [pair for pair in entries if not pair[1].get("tested_at")]
+            tested_items.sort(key=lambda pair: pair[1]["tested_at"], reverse=desc)
+            entries = tested_items + untested_items
+        else:
+            present = [pair for pair in entries if _has_sort_value(col, pair[1])]
+            missing = [pair for pair in entries if not _has_sort_value(col, pair[1])]
+            if use_custom_key and col == app.__dict__.get("starred_sort_col"):
+                present.sort(key=lambda pair: app.starred_sort_key(pair[1]), reverse=desc)
+            else:
+                present.sort(key=lambda pair, c=col: _starred_fallback_key(c, pair[1]), reverse=desc)
+            entries = present + missing
 
     # Sorted order is not the list order, and equal dicts are indistinguishable by value.
     true_index = {id(r): i for i, r in enumerate(app.starred)}
@@ -227,10 +311,11 @@ def render_starred(app):
 
 def render_best(app):
     rows = app.best_routes()[:100]
-    best_col = app.__dict__.get("best_sort_col", type(app).__dict__.get("best_sort_col"))
-    best_desc = app.__dict__.get("best_sort_desc", type(app).__dict__.get("best_sort_desc", False))
-    if best_col and hasattr(app, "SORT_KEYS") and best_col in app.SORT_KEYS:
-        rows = _sort_missing_last(rows, best_col, app.SORT_KEYS[best_col], best_desc)
+    best_specs = _resolve_sort_specs(app, "best_sort_specs", "best_sort_col", "best_sort_desc")
+    if best_specs and hasattr(app, "SORT_KEYS"):
+        for col, desc in reversed(best_specs):
+            if col in app.SORT_KEYS:
+                rows = _sort_missing_last(rows, col, app.SORT_KEYS[col], desc)
     app.best_tree.delete(*app.best_tree.get_children())
     for n, r in enumerate(rows, 1):
         health = host.diag.route_health(r.get("loss"))
@@ -360,27 +445,29 @@ def _render_tip(app, stats):
         app.lbl_tip.pack_forget()
 
 
-def on_sort(app, col):
-    app.sort_col, app.sort_desc = _cycle_sort_state(app.sort_col, app.sort_desc, col)
-    _paint_sort_headers(app, app.tree, app.RESULT_COLUMNS, app.sort_col, app.sort_desc)
+def on_sort(app, col, add=False):
+    cur = _resolve_sort_specs(app, "sort_specs", "sort_col", "sort_desc")
+    specs = _cycle_multi_sort(cur, col, add=add)
+    _apply_sort_specs(app, "sort_specs", "sort_col", "sort_desc", specs)
+    _paint_sort_headers(app, app.tree, app.RESULT_COLUMNS, specs)
     render_results(app)
 
 
-def on_best_sort(app, col):
-    """Three-state column sorting for Best routes; third click restores Smart Rank order."""
-    cur_col = app.__dict__.get("best_sort_col", type(app).__dict__.get("best_sort_col"))
-    cur_desc = app.__dict__.get("best_sort_desc", type(app).__dict__.get("best_sort_desc", False))
-    app.best_sort_col, app.best_sort_desc = _cycle_sort_state(cur_col, cur_desc, col)
-    _paint_sort_headers(app, app.best_tree, app.BEST_COLUMNS, app.best_sort_col, app.best_sort_desc)
+def on_best_sort(app, col, add=False):
+    """Three-state column sorting for Best routes; Shift+Click appends secondary tie-breakers."""
+    cur = _resolve_sort_specs(app, "best_sort_specs", "best_sort_col", "best_sort_desc")
+    specs = _cycle_multi_sort(cur, col, add=add)
+    _apply_sort_specs(app, "best_sort_specs", "best_sort_col", "best_sort_desc", specs)
+    _paint_sort_headers(app, app.best_tree, app.BEST_COLUMNS, specs)
     render_best(app)
 
 
-def on_starred_sort(app, col):
-    """Three-state column sorting for Starred; missing values stay at the bottom."""
-    app.starred_sort_col, app.starred_sort_desc = _cycle_sort_state(
-        app.starred_sort_col, app.starred_sort_desc, col
-    )
-    _paint_sort_headers(app, app.starred_tree, app.STARRED_COLUMNS, app.starred_sort_col, app.starred_sort_desc)
+def on_starred_sort(app, col, add=False):
+    """Three-state column sorting for Starred; Shift+Click appends secondary tie-breakers."""
+    cur = _resolve_sort_specs(app, "starred_sort_specs", "starred_sort_col", "starred_sort_desc")
+    specs = _cycle_multi_sort(cur, col, add=add)
+    _apply_sort_specs(app, "starred_sort_specs", "starred_sort_col", "starred_sort_desc", specs)
+    _paint_sort_headers(app, app.starred_tree, app.STARRED_COLUMNS, specs)
     render_starred(app)
 
 

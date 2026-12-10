@@ -404,9 +404,9 @@ def network_fingerprint():
 
 
 def measure_tunnel_quality(
-    speed_url="https://speed.cloudflare.com/__down?bytes=200000",
+    speed_url="https://speed.cloudflare.com/__down?bytes=350000",
     probe_url="https://www.gstatic.com/generate_204",
-    timeout=5.0,
+    timeout=7.0,
 ):
     """Measure real HTTPS connectivity and download throughput (Mbps) through the active tunnel."""
     headers = {"User-Agent": "TunnelScout/1.7"}
@@ -414,14 +414,17 @@ def measure_tunnel_quality(
     try:
         req = urllib.request.Request(speed_url, headers=headers)
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            ttfb_ms = (time.monotonic() - t0) * 1000.0
+            t_body = time.monotonic()
+            ttfb_ms = (t_body - t0) * 1000.0
             total = 0
-            while total < 250000:
+            while total < 400000:
                 chunk = resp.read(32768)
                 if not chunk:
                     break
                 total += len(chunk)
-        elapsed = max(0.01, time.monotonic() - t0)
+        # Measure body transfer separately from DNS/TCP/TLS handshake latency (TTFB)
+        # so high-RTT tunnels don't artificially fail small throughput probes.
+        elapsed = max(0.05, time.monotonic() - t_body)
         mbps = (total * 8.0) / (elapsed * 1_000_000.0)
         if total > 0:
             return {"ok": True, "mbps": round(mbps, 2), "ttfb_ms": round(ttfb_ms, 1), "error": ""}

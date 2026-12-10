@@ -25,6 +25,10 @@ def connect_result(app, host, r):
         app.toast(host.t("wait_run"), "warn")
         return
     app._end_quick_find()
+    if callable(getattr(type(app), "_disarm_watchdog", None)):
+        app._disarm_watchdog()
+    else:
+        disarm_watchdog(app)
     cli = app.refresh_cli_status()
     if not cli:
         app.focus_cli_entry()
@@ -79,6 +83,8 @@ def arm_watchdog(app, host, route):
         return bool(res)
 
     def status_fn():
+        if app.worker_running():
+            return "grace"
         st = app.worker.read_full_status(retries=0)
         if (
             not st.get("connected")

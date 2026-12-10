@@ -235,3 +235,109 @@ def test_watchdog_disarms_on_manual_disconnect_without_reconnecting():
     assert failovers == []
     assert any(k == "manual_disconnect" for k, _ in events)
 
+
+def test_arm_watchdog_returns_grace_while_worker_is_running(monkeypatch):
+    import connection_ops
+    import diagnostics as diag
+
+    captured = {}
+
+    class FakeWatchdog:
+        def __init__(self, **kw):
+            captured.update(kw)
+
+        def start(self, current_route=None):
+            pass
+
+        def stop(self):
+            pass
+
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr(connection_ops._watchdog, "TunnelWatchdog", FakeWatchdog)
+    monkeypatch.setattr(diag, "client_log_offset", lambda: 0)
+    monkeypatch.setattr(diag, "read_client_log_since", lambda off: "clickDisconnect")
+    monkeypatch.setattr(diag, "saw_manual_disconnect", lambda txt: True)
+
+    class AppStub:
+        def __init__(self):
+            self.config_data = {"watchdog_enabled": True}
+            self.sw_watchdog = type("SW", (), {"get": lambda _s: 1})()
+            self.worker = type(
+                "W", (), {"read_full_status": lambda _s, retries=0: {"connected": False, "connection": ""}}
+            )()
+
+        def worker_running(self):
+            return True
+
+        def best_routes(self):
+            return []
+
+        def _disarm_watchdog(self):
+            pass
+
+        def _handle_watchdog_event(self, k, p):
+            pass
+
+        def _on_watchdog_failover(self, route):
+            pass
+
+        def post(self, fn, *a, **k):
+            pass
+
+    app = AppStub()
+    connection_ops.arm_watchdog(app, main, {"city": "A", "node": "a", "country": "X", "proto": "udp", "port": 53})
+    assert captured["status_fn"]() == "grace"
+
+
+def test_connect_result_disarms_watchdog_before_connecting(monkeypatch):
+    import connection_ops
+
+    calls = []
+
+    class WorkerStub:
+        running = False
+
+        def connect_to(self, route, *a):
+            calls.append(("connect_to", route["city"]))
+
+    class AppStub:
+        def __init__(self):
+            self.worker = WorkerStub()
+            self.entry_ping_host = type("E", (), {"get": lambda _s: "1.1.1.1"})()
+            self.btn_connect = type("B", (), {"configure": lambda _s, **kw: None})()
+            self.lbl_caption = type("L", (), {"configure": lambda _s, **kw: None})()
+
+        def worker_running(self):
+            return False
+
+        def read_run_settings(self):
+            return (10, 0, 2)
+
+        def _end_quick_find(self):
+            calls.append(("end_qf",))
+
+        def _disarm_watchdog(self):
+            calls.append(("disarm",))
+
+        def refresh_cli_status(self):
+            return {"ready": True, "msg": "ok"}
+
+        def set_running_ui(self, r, stoppable=True):
+            pass
+
+        def set_connect_target(self, *a, **k):
+            pass
+
+        def post(self, fn, *a, **k):
+            pass
+
+        def manual_connect_finished(self, *a, **k):
+            pass
+
+        def toast(self, *a, **k):
+            pass
+
+    app = AppStub()
+    connection_ops.connect_result(app, main, {"city": "Miami", "node": "Vice", "country": "US", "proto": "stealth", "port": 8443})
+    assert calls.index(("disarm",)) < calls.index(("connect_to", "Miami"))
+

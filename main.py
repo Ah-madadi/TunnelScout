@@ -725,11 +725,15 @@ class App(ctk.CTk):
         self.port_buttons = {}
         self.results = []
         self.sort_col = None
+        self.sort_desc = False
+        self.sort_specs = []
         self.best_sort_col = None
         self.best_sort_desc = False
+        self.best_sort_specs = []
         self.starred_sort_col = None
         self.starred_sort_desc = False
-        self.sort_desc = False
+        self.starred_sort_specs = []
+        self._heading_shift = False
         self.result_filter = "All"
         self.view = "Results"
         # Tables that were changed while hidden. Rebuilding a Treeview nobody is looking at costs
@@ -1838,6 +1842,7 @@ class App(ctk.CTk):
         self.views["Log"] = lf
 
         for tree in (self.tree, self.best_tree, self.starred_tree):
+            tree.bind("<Button-1>", lambda e, tr=tree: self._track_heading_shift(e, tr), add="+")
             tree.bind("<Double-1>", lambda _e, tr=tree: self.connect_selected(tr))
             tree.bind("<Button-3>", lambda e, tr=tree: self.show_row_menu(e, tr))
             if platform.system() == "Darwin":
@@ -2267,11 +2272,22 @@ class App(ctk.CTk):
             return r["speed_mbps"] if r.get("speed_mbps") is not None else -1.0
         return r["ping"] if r.get("ping") is not None else float("inf")
 
-    def on_starred_sort(self, col):
-        _views.on_starred_sort(self, col)
+    def _track_heading_shift(self, event, tree):
+        if tree.identify_region(event.x, event.y) == "heading":
+            self._heading_shift = bool(event.state & 0x1)
+        else:
+            self._heading_shift = False
 
-    def on_best_sort(self, col):
-        _views.on_best_sort(self, col)
+    def _consume_heading_shift(self, add):
+        if add is not None:
+            return bool(add)
+        return bool(self.__dict__.pop("_heading_shift", False))
+
+    def on_starred_sort(self, col, add=None):
+        _views.on_starred_sort(self, col, add=self._consume_heading_shift(add))
+
+    def on_best_sort(self, col, add=None):
+        _views.on_best_sort(self, col, add=self._consume_heading_shift(add))
 
     def render_best(self):
         _views.render_best(self)
@@ -2357,8 +2373,8 @@ class App(ctk.CTk):
             tree.selection_set(tuple(rows))
         return "break"
 
-    def on_sort(self, col):
-        _views.on_sort(self, col)
+    def on_sort(self, col, add=None):
+        _views.on_sort(self, col, add=self._consume_heading_shift(add))
 
     def build_row_menu(self, connect_label, connect_ok, test_label, star_label):
         _views.build_row_menu(self, connect_label, connect_ok, test_label, star_label)

@@ -1258,3 +1258,62 @@ def test_stop_job_disables_the_button_and_updates_the_caption():
     assert app.btn_stop.state == "disabled"
     assert app.btn_stop.text == i18n.t("stopping")
     assert app.lbl_caption.text == i18n.t("cap_stopping").upper()
+
+
+def test_shift_click_multi_column_sort_cycles_and_breaks_ties():
+    specs = views._cycle_multi_sort([], "ping", add=False)
+    assert specs == [("ping", False)]
+    # Shift+Click second column appends it as a tie-breaker (#2).
+    specs = views._cycle_multi_sort(specs, "loss", add=True)
+    assert specs == [("ping", False), ("loss", False)]
+    # Second Shift+Click on secondary flips its direction.
+    specs = views._cycle_multi_sort(specs, "loss", add=True)
+    assert specs == [("ping", False), ("loss", True)]
+    # Third Shift+Click on secondary removes only that secondary column.
+    specs = views._cycle_multi_sort(specs, "loss", add=True)
+    assert specs == [("ping", False)]
+    # Plain click while multi-sorting replaces with the newly clicked column.
+    specs = views._cycle_multi_sort([("ping", False), ("loss", False)], "speed", add=False)
+    assert specs == [("speed", True)]
+
+
+@needs_display
+def test_shift_click_sort_breaks_ties_in_best_and_starred_tables(real_app):
+    saved_results = list(real_app.results)
+    saved_starred = list(real_app.starred)
+    saved_best = (real_app.__dict__.get("best_sort_col"), real_app.__dict__.get("best_sort_desc"), list(real_app.__dict__.get("best_sort_specs", [])))
+    saved_st = (real_app.__dict__.get("starred_sort_col"), real_app.__dict__.get("starred_sort_desc"), list(real_app.__dict__.get("starred_sort_specs", [])))
+    real_app.best_routes = lambda: [
+        {"id": 1, "city": "A", "node": "n1", "country": "US", "proto": "udp", "port": 53, "ping": 200.0, "loss": 20.0, "duration": 5.0, "speed_mbps": 1.0, "status": "SUCCESS"},
+        {"id": 2, "city": "B", "node": "n2", "country": "US", "proto": "tcp", "port": 443, "ping": 200.0, "loss": 0.0, "duration": 5.0, "speed_mbps": 5.0, "status": "SUCCESS"},
+        {"id": 3, "city": "C", "node": "n3", "country": "DE", "proto": "wg", "port": 80, "ping": 150.0, "loss": 0.0, "duration": 5.0, "speed_mbps": 8.0, "status": "SUCCESS"},
+    ]
+    try:
+        real_app.best_sort_col, real_app.best_sort_desc, real_app.best_sort_specs = None, False, []
+        real_app.on_best_sort("ping", add=False)
+        real_app.on_best_sort("loss", add=True)
+        assert real_app.best_sort_specs == [("ping", False), ("loss", False)]
+        assert list(real_app.best_tree.get_children()) == ["3", "2", "1"]
+        ping_hdr = real_app.best_tree.heading(real_app.tree_key("ping"), "text")
+        loss_hdr = real_app.best_tree.heading(real_app.tree_key("loss"), "text")
+        assert "↑1" in ping_hdr and "↑2" in loss_hdr
+
+        real_app.starred = [
+            {"city": "S1", "node": "a", "country": "US", "proto": "udp", "port": 53, "status": "SUCCESS", "ping": 200, "loss": 0, "speed_mbps": 2.0, "tested_at": "2026-01-01T10:00:00"},
+            {"city": "S2", "node": "b", "country": "US", "proto": "tcp", "port": 443, "status": "SUCCESS", "ping": 200, "loss": 0, "speed_mbps": 9.0, "tested_at": "2026-01-01T10:05:00"},
+        ]
+        real_app.starred_sort_col, real_app.starred_sort_desc, real_app.starred_sort_specs = None, False, []
+        real_app.on_starred_sort("ping", add=False)
+        real_app.on_starred_sort("speed", add=True)
+        assert real_app.starred_sort_specs == [("ping", False), ("speed", True)]
+        # Primary ping=200 tie broken by Speed descending -> index 1 ("S2", 9.0 Mbps) comes first.
+        assert list(real_app.starred_tree.get_children()) == ["1", "0"]
+    finally:
+        if "best_routes" in real_app.__dict__:
+            del real_app.__dict__["best_routes"]
+        real_app.results = saved_results
+        real_app.starred = saved_starred
+        real_app.best_sort_col, real_app.best_sort_desc, real_app.best_sort_specs = saved_best
+        real_app.starred_sort_col, real_app.starred_sort_desc, real_app.starred_sort_specs = saved_st
+        real_app.render_best()
+        real_app.render_starred()
