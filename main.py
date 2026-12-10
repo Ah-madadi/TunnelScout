@@ -39,6 +39,7 @@ import views as _views
 import dialogs as _dialogs
 import probe as _probe
 import protocol_ops as _protocol_ops
+import scope_ops as _scope_ops
 import docker_pool
 import theme as _theme
 # ACCENT_LINE / ACCENT_SOFT moved to views.py, which reads them through `host` (this module).
@@ -1075,43 +1076,14 @@ class App(ctk.CTk):
         return bool(worker and worker.running)
 
     def scope_locations(self):
-        if self.selected_keys:
-            locs = [l for l in self.locations if loc_key(l) in self.selected_keys]
-        else:
-            locs = self.locations
-        # The sidebar filters live here, the one place the test count and the run both read from, so
-        # the header and the queue can never disagree about what is being tested.
-        if self.filter_favourites:
-            keys = self.starred_keys()
-            locs = [l for l in locs if loc_key(l) in keys]
-        return locs
+        return _scope_ops.scope_locations(self, sys.modules[__name__])
 
     @staticmethod
     def servers_in(n, countries):
-        if countries == 1:
-            return t("servers_in_one", n=num(n))
-        return t("servers_in", n=num(n), c=num(countries))
+        return _scope_ops.servers_in(sys.modules[__name__], n, countries)
 
     def scope_summary(self):
-        """(title, subtitle) describing the selected locations."""
-        if not self.selected_keys:
-            return t("all_servers"), self.servers_in(len(self.locations), len({l["country"] for l in self.locations}))
-        chosen = self.scope_locations()
-        names, covered = [], set()
-        for continent in sorted({l["continent"] for l in self.locations}):
-            group = [l for l in self.locations if l["continent"] == continent]
-            if all(loc_key(l) in self.selected_keys for l in group):
-                names.append(i18n.region_name(continent))
-                covered.update(l["country"] for l in group)
-        for country in sorted({l["country"] for l in chosen} - covered):
-            group = [l for l in self.locations if l["country"] == country]
-            if all(loc_key(l) in self.selected_keys for l in group):
-                names.append(country)
-            else:
-                names.extend(sorted({l["city"] for l in chosen if l["country"] == country}))
-        sep = "، " if i18n.RTL else ", "
-        title = sep.join(names[:2]) + (t("more", n=len(names) - 2) if len(names) > 2 else "")
-        return title, self.servers_in(len(chosen), len({l["country"] for l in chosen}))
+        return _scope_ops.scope_summary(self, sys.modules[__name__])
 
     # ---------------- layout ----------------
     def setup_ui(self):
@@ -2716,14 +2688,7 @@ class App(ctk.CTk):
         _dialogs.open_location_picker(self)
 
     def refresh_locations_info(self):
-        """The missing-list hint and the 'last updated' tooltip in the sidebar."""
-        updated = LocationManager.last_updated()
-        self.tip_update_list.text = t("update_tip") + "\n" + (
-            t("current_list", d=updated.strftime("%Y-%m-%d %H:%M")) if updated else t("no_list_yet"))
-        if self.locations:
-            self.lbl_no_locations.pack_forget()
-        else:
-            self.lbl_no_locations.pack(fill="x", padx=16, pady=(6, 0), after=self.locations_hint_anchor)
+        return _scope_ops.refresh_locations_info(self, sys.modules[__name__])
 
     def update_locations(self):
         _starred_ops.update_locations(self, sys.modules[__name__])
@@ -2732,70 +2697,25 @@ class App(ctk.CTk):
         _starred_ops.locations_updated(self, sys.modules[__name__], error)
 
     def on_locations_chosen(self, keys):
-        # An empty set from the picker means the user unticked everything, and turning that into a
-        # 199-server sweep is the opposite of what they asked for. Checked before the intersect,
-        # because a set of keys that all fail to match would otherwise arrive here as empty too.
-        if not keys or not (set(keys) & self.all_keys):
-            self.toast(t("picker_needs_one"), "warn", ms=3200)
-            return
-        keys = set(keys) & self.all_keys
-        self.selected_keys = set() if keys == self.all_keys else keys
-        self.update_scope_preview(user_change=True)
-        self.save_all_config()
+        return _scope_ops.on_locations_chosen(self, sys.modules[__name__], keys)
 
     def test_count(self):
-        """The scope as configured, before "Skip already tested" takes anything out of it."""
-        return len(self.scope_locations()) * sum(len(p) for p in self.get_plan().values())
+        return _scope_ops.test_count(self)
 
     def pending_test_count(self):
-        """What a run would actually execute right now.
-
-        With "Skip already tested" on, the number on the Start button has to be the number of
-        tests that will run, not the size of the selection - otherwise the button promises 7,128
-        tests and the run does 40. The already-tested set comes back in one query; the loop is
-        over the scope, not over the database.
-        """
-        if not self.sw_resume.get():
-            return self.test_count()
-        db = getattr(self, "db", None) or getattr(getattr(self, "worker", None), "db", None)
-        tested_keys = getattr(db, "tested_route_keys", None)
-        if tested_keys is None:
-            return self.test_count()        # a stub, or a database older than this method
-        try:
-            tested = tested_keys()
-        except Exception:
-            return self.test_count()
-        plan = self.get_plan()
-        remaining = 0
-        for loc in self.scope_locations():
-            for proto, ports in plan.items():
-                for port in ports:
-                    if (loc.get("location", ""), loc["city"], loc["country"],
-                            proto, int(port)) not in tested:
-                        remaining += 1
-        return remaining
+        return _scope_ops.pending_test_count(self)
 
     def on_resume_toggle(self):
-        """Toggling "Skip already tested" changes what Start will run, so say so at once."""
-        self.update_scope_preview(user_change=True)
-        self.save_all_config()
+        return _scope_ops.on_resume_toggle(self)
 
     def set_sidebar_filters(self):
-        """Applies the two sidebar switches to the test scope and saves them."""
-        self.filter_favourites = bool(self.sw_sidebar_fav.get())
-        if self.filter_favourites and not self.starred:
-            # Turning it on with nothing starred hides every server and the count reads zero with no
-            # explanation. Say where the favourites come from instead.
-            self.toast(t("favourites_empty_tip"), "warn", ms=3200)
-        self.update_scope_preview(user_change=True)
-        self.save_all_config()
+        return _scope_ops.set_sidebar_filters(self, sys.modules[__name__])
 
     def toggle_favourite(self, result):
         _starred_ops.toggle_favourite(self, sys.modules[__name__], result)
 
     def is_starred(self, result):
-        route = route_from_result(result)
-        return bool(route) and any(route_key(r) == route_key(route) for r in self.starred)
+        return _scope_ops.is_starred(self, sys.modules[__name__], result)
 
     def test_selected_routes(self, tree):
         _starred_ops.test_selected_routes(self, sys.modules[__name__], tree)
@@ -2807,16 +2727,7 @@ class App(ctk.CTk):
         _starred_ops.connect_best_starred(self, sys.modules[__name__])
 
     def sync_starred_pings(self):
-        """Persists any Starred updates recorded during a sweep or single route connection."""
-        testing = self.__dict__.get("_testing_starred", False)
-        dirty = self.__dict__.get("_starred_dirty", False)
-        if not (testing or dirty):
-            return
-        self._testing_starred = False
-        self._starred_dirty = False
-        if self.starred:
-            self.save_all_config()
-            self._refresh_view("Starred")
+        return _scope_ops.sync_starred_pings(self)
 
     def export_starred(self):
         _starred_ops.export_starred(self, sys.modules[__name__])
@@ -2825,40 +2736,13 @@ class App(ctk.CTk):
         _starred_ops.import_starred(self, sys.modules[__name__])
 
     def starred_keys(self):
-        """The loc_keys the "favourites only" filter accepts: client favourites AND starred routes.
-
-        A starred route proves the server works, so it belongs in the location filter too; the client
-        favourites are servers the user marked without this app ever testing them.
-        """
-        keys = set(self.client_favs)
-        keys |= {f"{r['country']}|{r['city']}|{r['node']}" for r in self.starred}
-        return keys
+        return _scope_ops.starred_keys(self)
 
     def valid_starred(self):
-        """The starred entries that can actually be tested: a server and a protocol:port."""
-        return [r for r in self.starred if r.get("proto") and r.get("port")]
+        return _scope_ops.valid_starred(self)
 
     def update_scope_preview(self, user_change=False):
-        if not hasattr(self, "btn_start") or not hasattr(self, "lbl_scope_tests"):
-            return
-        title, sub = self.scope_summary()
-        servers = len(self.scope_locations())
-        routes = sum(len(p) for p in self.get_plan().values())
-        tests = servers * routes
-        self.lbl_scope_title.configure(text=trunc(title, 30))
-        self.lbl_scope_sub.configure(text=sub)
-        self.lbl_scope_math.configure(text=t("scope_math", s=num(servers), r=num(routes)))
-        # The headline number follows "Skip already tested": it is what Start will run.
-        tests = self.pending_test_count()
-        self.lbl_scope_tests.configure(text=t("tests_n", n=num(tests)))
-        if self.worker_running():
-            return
-        if user_change:
-            self.run = None
-        self.btn_start.configure(text=t("start_n", n=num(tests)) if tests else t("start"))
-        self.render_header()
-        if self.live_card.winfo_ismapped() or not self.best_result():
-            self.render_hero()
+        return _scope_ops.update_scope_preview(self, sys.modules[__name__], user_change)
 
     # ---------------- protocols / priority ----------------
     def refresh_protocol_list(self):

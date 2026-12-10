@@ -8,6 +8,7 @@ import connection_ops
 import live_ops
 import main
 import protocol_ops
+import scope_ops
 import starred_ops
 import update_ops
 import views
@@ -15,8 +16,10 @@ import window_ops
 
 from test_starred_view_ui import needs_display
 
+
 def test_extracted_ops_modules_have_no_host_global_and_no_frozen_theme():
-    for mod in (update_ops, starred_ops, config_ops, connection_ops, window_ops, protocol_ops, live_ops):
+    for mod in (update_ops, starred_ops, config_ops, connection_ops, window_ops,
+                protocol_ops, live_ops, scope_ops):
         assert not hasattr(mod, "host"), f"{mod.__name__} must not introduce a module-global host"
         assert "from theme import" not in inspect.getsource(mod)
 
@@ -810,3 +813,172 @@ def test_log_message_caps_widget_lines_while_preserving_disk_log(tmp_path):
     app.clear_logs()
     assert app._log_line_count == 0
 
+
+# ---------------------------------------------------------------------------
+# scope_ops: the scope summary, the pending count and the picker result
+# ---------------------------------------------------------------------------
+
+LOCS = [
+    {"country": "Germany", "city": "Berlin", "location": "Castle", "continent": "Europe",
+     "is_free": False},
+    {"country": "Germany", "city": "Frankfurt", "location": "Tower", "continent": "Europe",
+     "is_free": False},
+    {"country": "France", "city": "Paris", "location": "Metro", "continent": "Europe",
+     "is_free": False},
+    {"country": "Thailand", "city": "Bangkok", "location": "Lumphini", "continent": "Asia",
+     "is_free": True},
+]
+
+
+class ScopeStub:
+    scope_locations = main.App.scope_locations
+    scope_summary = main.App.scope_summary
+    # staticmethod on the way in too: rebinding a bare function would pass self and shift the args
+    servers_in = staticmethod(main.App.servers_in)
+    pending_test_count = main.App.pending_test_count
+    test_count = main.App.test_count
+    on_locations_chosen = main.App.on_locations_chosen
+
+    def __init__(self, selected=(), resume=False, plane=None):
+        self.locations = list(LOCS)
+        self.selected_keys = set(selected)
+        self.all_keys = {main.loc_key(l) for l in self.locations}
+        self.filter_favourites = False
+        self.client_favs = set()
+        self.starred = []
+        self.sw_resume = type("S", (), {"get": lambda s: resume})()
+        self.sw_sidebar_fav = type("S", (), {"get": lambda s: False})()
+        self._plane = plane or {"tcp": [443, 80]}
+        self.toasts = []
+        self.saved = 0
+        self.previews = []
+        self.worker = None
+
+    def get_plan(self):
+        return self._plane
+
+    def starred_keys(self):
+        return set()
+
+    def toast(self, msg, kind="info", ms=4000):
+        self.toasts.append((msg, kind))
+
+    def save_all_config(self):
+        self.saved += 1
+
+    def update_scope_preview(self, user_change=False):
+        self.previews.append(user_change)
+
+
+def test_scope_summary_names_all_servers_when_nothing_is_selected():
+    i18n.set_language("en")
+    app = ScopeStub()
+    title, sub = scope_ops.scope_summary(app, main)
+    assert title == i18n.t("all_servers")
+    assert sub == i18n.t("servers_in", n="4", c="3")
+
+
+def test_scope_summary_names_a_whole_continent():
+    i18n.set_language("en")
+    europe = {main.loc_key(l) for l in LOCS if l["continent"] == "Europe"}
+    app = ScopeStub(selected=europe)
+    title, sub = scope_ops.scope_summary(app, main)
+    assert title == i18n.region_name("Europe")
+    assert sub == i18n.t("servers_in", n="3", c="2"), sub
+
+
+def test_scope_summary_names_cities_when_only_part_of_a_country_is_picked():
+    i18n.set_language("en")
+    berlin = {main.loc_key(l) for l in LOCS if l["city"] == "Berlin"}
+    app = ScopeStub(selected=berlin)
+    title, _sub = scope_ops.scope_summary(app, main)
+    assert title == "Berlin"
+
+
+def test_a_whole_country_is_named_rather_than_its_cities():
+    i18n.set_language("en")
+    germany = {main.loc_key(l) for l in LOCS if l["country"] == "Germany"}
+    app = ScopeStub(selected=germany)
+    title, _sub = scope_ops.scope_summary(app, main)
+    assert title == "Germany"
+
+
+def test_more_than_two_groups_are_truncated_with_a_count():
+    i18n.set_language("en")
+    mixed = {main.loc_key(l) for l in LOCS if l["city"] in ("Berlin", "Paris", "Bangkok")}
+    app = ScopeStub(selected=mixed)
+    title, _sub = scope_ops.scope_summary(app, main)
+    assert title.endswith(i18n.t("more", n="1")), title
+
+
+def test_pending_count_is_the_full_scope_when_skip_tested_is_off():
+    app = ScopeStub(resume=False)
+    assert scope_ops.test_count(app) == 8
+    assert scope_ops.pending_test_count(app) == 8
+
+
+class FakeDB:
+    def __init__(self, tested):
+        self._tested = tested
+
+    def tested_route_keys(self):
+        return self._tested
+
+
+def test_pending_count_skips_the_routes_already_tested():
+    app = ScopeStub(resume=True, plane={"tcp": [443]})
+    # Bangkok 443 is the only route already recorded, so three of four remain.
+    app.db = FakeDB({("Lumphini", "Bangkok", "Thailand", "tcp", 443)})
+    assert scope_ops.pending_test_count(app) == 3
+    assert scope_ops.test_count(app) == 4, "the unskipped scope is still four"
+
+
+def test_pending_count_falls_back_when_the_db_has_no_index():
+    class Old:
+        pass
+
+    app = ScopeStub(resume=True, plane={"tcp": [443]})
+    app.db = Old()
+    assert scope_ops.pending_test_count(app) == 4
+
+
+def test_pending_count_survives_a_db_that_raises():
+    class Broken:
+        def tested_route_keys(self):
+            raise RuntimeError("no such table")
+
+    app = ScopeStub(resume=True, plane={"tcp": [443]})
+    app.db = Broken()
+    assert scope_ops.pending_test_count(app) == 4
+
+
+def test_an_empty_selection_is_rejected_not_treated_as_everything():
+    i18n.set_language("en")
+    app = ScopeStub()
+    scope_ops.on_locations_chosen(app, main, set())
+    assert app.selected_keys == set()
+    assert app.toasts and app.toasts[0][0] == i18n.t("picker_needs_one")
+    assert app.saved == 0, "a refused selection must not be written to disk"
+
+
+def test_keys_that_match_nothing_are_rejected_too():
+    app = ScopeStub()
+    scope_ops.on_locations_chosen(app, main, {"Nowhere|Nothing|None"})
+    assert app.toasts, "an unmatched key set is the same as an empty one"
+    assert app.saved == 0
+
+
+def test_choosing_everything_collapses_to_the_empty_selection():
+    app = ScopeStub()
+    scope_ops.on_locations_chosen(app, main, set(app.all_keys))
+    assert app.selected_keys == set(), "all keys are stored as 'no filter', not as a list"
+    assert app.saved == 1
+    assert app.previews == [True]
+
+
+def test_a_partial_selection_is_stored_as_given():
+    app = ScopeStub()
+    keys = {main.loc_key(LOCS[0]), main.loc_key(LOCS[3])}
+    scope_ops.on_locations_chosen(app, main, keys)
+    assert app.selected_keys == keys
+    assert app.saved == 1
