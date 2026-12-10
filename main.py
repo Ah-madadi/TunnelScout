@@ -1639,35 +1639,77 @@ class App(ctk.CTk):
         c = card(parent)
         c.grid_columnconfigure(0, weight=1)
         top = frame(c)
-        top.grid(row=0, column=0, sticky="ew", padx=22, pady=(18, 0))
-        top.grid_columnconfigure(gcol(0, 2), weight=1)
+        top.grid(row=0, column=0, sticky="ew", padx=10, pady=(6, 0))
+        top.grid_columnconfigure(0, weight=1)
         self.live_top = top
-        self.lbl_target_flag_bg = tk.Label(top, bg=CARD, bd=0, highlightthickness=0)
-        info = frame(top)
-        info.grid(row=0, column=gcol(0, 2), sticky=a_start())
-        self.live_top_info = info
-        self.lbl_caption = caps(info, "")
-        self.lbl_caption.pack(anchor=a_start())
-        self.lbl_target = label(info, "", 24, bold=True)
-        self.lbl_target.pack(anchor=a_start(), pady=(2, 0))
-        sub = frame(info)
-        sub.pack(anchor=a_start(), pady=(2, 0))
-        self.lbl_target_flag = tk.Label(sub, bg=CARD, bd=0, highlightthickness=0)
-        self.lbl_target_sub = label(sub, "", 12, TEXT_2)
-        self.lbl_target_sub.pack(side=start())
-        self.lbl_route = chip(sub)
+        self.live_canvas = tk.Canvas(top, bg=CARD, height=98, bd=0, highlightthickness=0)
+        self.live_canvas.grid(row=0, column=0, sticky="ew")
+        if hasattr(top, "_canvas"):
+            tk.Misc.lift(self.live_canvas, top._canvas)
+        self.live_canvas.bind("<Configure>", lambda _e: self._redraw_live_top(), add="+")
 
-        ping_box = frame(top)
-        ping_box.grid(row=0, column=gcol(1, 2), sticky="n" + a_end())
-        self.live_top_ping = ping_box
-        pr = frame(ping_box)
-        pr.pack(anchor=a_end())
-        # Numbers read left to right in every language, so the value/unit pair keeps its order.
-        self.lbl_ping = label(pr, "–", font=mono(40, True))
-        self.lbl_ping.pack(side="left")
-        label(pr, t("ms"), 13, MUTED).pack(side="left", padx=(4, 0), pady=(16, 0))
-        self.lbl_ping_detail = label(ping_box, " ", font=mono(11), text_color=MUTED)
-        self.lbl_ping_detail.pack(anchor=a_end())
+        self._live_state = {
+            "caption": ("", MUTED),
+            "target": "",
+            "sub": "",
+            "route": "",
+            "route_visible": False,
+            "ping": ("–", TEXT),
+            "ping_detail": " ",
+            "flag_wide": None,
+            "flag_small": None,
+        }
+        app_ref = self
+
+        class _LiveProxy:
+            def __init__(self, key, is_pair=False, pack_tracks=False):
+                self._key = key
+                self._is_pair = is_pair
+                self._pack_tracks = pack_tracks
+
+            def configure(self, **kw):
+                st = app_ref._live_state
+                if self._is_pair:
+                    txt, col = st[self._key]
+                    st[self._key] = (kw.get("text", txt), kw.get("text_color", col))
+                elif "image" in kw:
+                    st[self._key] = kw["image"]
+                elif "text" in kw:
+                    st[self._key] = kw["text"]
+                app_ref._redraw_live_top()
+
+            def pack(self, *_a, **_kw):
+                if self._pack_tracks:
+                    app_ref._live_state["route_visible"] = True
+                    app_ref._redraw_live_top()
+
+            def pack_forget(self):
+                if self._pack_tracks:
+                    app_ref._live_state["route_visible"] = False
+                    app_ref._redraw_live_top()
+
+            def cget(self, opt):
+                st = app_ref._live_state
+                if self._is_pair:
+                    val = st[self._key]
+                    return val[0] if opt == "text" else (val[1] if opt == "text_color" else "")
+                if opt == "image":
+                    return st.get(self._key) or ""
+                if opt == "text":
+                    return st.get(self._key, "")
+                return ""
+
+            def winfo_manager(self):
+                return "canvas" if app_ref._live_state.get(self._key) is not None else ""
+
+        self.lbl_target_flag_bg = _LiveProxy("flag_wide")
+        self.lbl_target_flag = _LiveProxy("flag_small")
+        self.lbl_caption = _LiveProxy("caption", is_pair=True)
+        self.lbl_target = _LiveProxy("target")
+        self.lbl_target_sub = _LiveProxy("sub")
+        self.lbl_route = _LiveProxy("route", pack_tracks=True)
+        self.lbl_ping = _LiveProxy("ping", is_pair=True)
+        self.lbl_ping_detail = _LiveProxy("ping_detail")
 
         steps = frame(c)
         steps.grid(row=1, column=0, sticky="ew", padx=22, pady=(16, 0))
@@ -1785,21 +1827,22 @@ class App(ctk.CTk):
         }
 
         btn_w = max(
-            130,
-            self.text_width(t("connect_btn"), sans(13, True)) + 40,
-            self.text_width(t("disconnect"), sans(13, True)) + 40,
+            112,
+            self.text_width(t("connect_btn"), sans(12, True)) + 28,
+            self.text_width(t("disconnect"), sans(12, True)) + 28,
         )
         self.btn_rec_connect = primary_button(
-            c, t("connect_btn"), self._on_hero_primary_action, width=btn_w, height=46
+            c, t("connect_btn"), self._on_hero_primary_action, width=btn_w, height=44
         )
-        self.btn_rec_connect.grid(row=0, column=gcol(2, 4), padx=pads(0, 12), pady=34)
+        self.btn_rec_connect.grid(row=0, column=gcol(2, 4), padx=pads(0, 8), pady=35)
         self.btn_rec_star = ctk.CTkButton(
             c, text=t("star_btn"),
             command=lambda: self.toggle_favourite(self.__dict__.get("_hero_route") or self.best_result()),
-            height=46, width=max(150, self.text_width(t("starred_btn"), sans(12, True)) + 44),
+            height=44, width=max(122, self.text_width(t("starred_btn"), sans(12, True)) + 28),
             corner_radius=9, border_width=1, font=sans(12, True),
         )
-        self.btn_rec_star.grid(row=0, column=gcol(3, 4), padx=pads(0, 22), pady=34)
+        self.btn_rec_star.grid(row=0, column=gcol(3, 4), padx=pads(0, 16), pady=35)
+        self.btn_rec_connect.bind("<Configure>", lambda _e: self._redraw_rec_hero(), add="+")
         tk.Misc.lift(self.btn_rec_connect)
         tk.Misc.lift(self.btn_rec_star)
         self.style_star_button(False)
@@ -1842,6 +1885,84 @@ class App(ctk.CTk):
                 pass
         self._redraw_rec_hero()
 
+    def _redraw_live_top(self):
+        """Paints the live test/connect header canvas seamlessly over the wide background flag."""
+        canvas = self.__dict__.get("live_canvas")
+        st = self.__dict__.get("_live_state")
+        if canvas is None or st is None:
+            return
+        try:
+            w = canvas.winfo_width()
+            h = canvas.winfo_height()
+        except tk.TclError:
+            return
+        if w < 100:
+            w = 900
+        if h < 60:
+            h = 98
+        try:
+            canvas.configure(bg=CARD)
+            canvas.delete("all")
+        except tk.TclError:
+            return
+
+        rtl = bool(i18n.RTL)
+        wide = st.get("flag_wide")
+        if wide is not None:
+            try:
+                canvas.create_image(w // 2, h // 2, image=wide, anchor="center")
+            except tk.TclError:
+                pass
+
+        pad_x = 16
+        anchor = "e" if rtl else "w"
+        x_start = (w - pad_x) if rtl else pad_x
+        cap_txt, cap_col = st["caption"]
+        canvas.create_text(x_start, 16, text=vis(cap_txt), anchor=anchor, fill=cap_col, font=sans(10, True))
+        canvas.create_text(x_start, 46, text=vis(st.get("target", "")), anchor=anchor, fill=TEXT, font=sans(22, True))
+
+        sub_y = 78
+        cur_x = x_start
+        badge = st.get("flag_small")
+        if badge is not None:
+            try:
+                img_id = canvas.create_image(cur_x, sub_y, image=badge, anchor=anchor)
+                bx1, _, bx2, _ = canvas.bbox(img_id) or (cur_x, 0, cur_x + 20, 0)
+                cur_x = (bx1 - 8) if rtl else (bx2 + 8)
+            except tk.TclError:
+                pass
+        sub_txt = vis(st.get("sub", ""))
+        if sub_txt:
+            st_id = canvas.create_text(cur_x, sub_y, text=sub_txt, anchor=anchor, fill=TEXT_2, font=sans(12))
+            sx1, _, sx2, _ = canvas.bbox(st_id) or (cur_x, 0, cur_x + 60, 0)
+            cur_x = (sx1 - 10) if rtl else (sx2 + 10)
+        route_txt = (st.get("route") or "").strip()
+        if st.get("route_visible") and route_txt:
+            pt_id = canvas.create_text(0, -200, text=f" {route_txt} ", anchor="center", fill=CHIP_TEXT, font=mono(11))
+            tx1, ty1, tx2, ty2 = canvas.bbox(pt_id) or (0, 0, 70, 16)
+            rw, rh = (tx2 - tx1) + 12, max(22, (ty2 - ty1) + 6)
+            px0, px1 = (cur_x - rw, cur_x) if rtl else (cur_x, cur_x + rw)
+            rect_id = canvas.create_rectangle(px0, sub_y - rh // 2, px1, sub_y + rh // 2, fill=CHIP, outline="")
+            canvas.coords(pt_id, (px0 + px1) // 2, sub_y)
+            canvas.tag_raise(pt_id, rect_id)
+
+        ping_txt, ping_col = st["ping"]
+        rx = pad_x if rtl else (w - pad_x)
+        ms_id = canvas.create_text(rx, 46, text=t("ms"), anchor="e", fill=MUTED, font=sans(13))
+        mx1, _, mx2, _ = canvas.bbox(ms_id) or (rx - 24, 0, rx, 0)
+        pv_x = (mx1 - 6)
+        if rtl:
+            # In RTL, ping sits at the left end while number+ms still reads left-to-right.
+            pv_id = canvas.create_text(pad_x, 38, text=ping_txt, anchor="w", fill=ping_col, font=mono(36, True))
+            px1, _, px2, _ = canvas.bbox(pv_id) or (pad_x, 0, pad_x + 40, 0)
+            canvas.coords(ms_id, px2 + 6, 48)
+            canvas.itemconfigure(ms_id, anchor="w")
+        else:
+            canvas.create_text(pv_x, 38, text=ping_txt, anchor="e", fill=ping_col, font=mono(36, True))
+        det_txt = (st.get("ping_detail") or "").strip()
+        if det_txt:
+            canvas.create_text(rx, 78, text=det_txt, anchor="w" if rtl else "e", fill=MUTED, font=mono(11))
+
     def _redraw_rec_hero(self):
         """Paints the Hero background flag, Windscribe connected accent, title, and stats cleanly."""
         canvas = self.__dict__.get("rec_canvas")
@@ -1875,8 +1996,7 @@ class App(ctk.CTk):
         wide = state.get("flag_wide")
         if wide is not None:
             try:
-                fx = (w - 8) if rtl else 8
-                canvas.create_image(fx, h // 2, image=wide, anchor="e" if rtl else "w")
+                canvas.create_image(w // 2, h // 2, image=wide, anchor="center")
             except tk.TclError:
                 pass
 
@@ -1885,64 +2005,144 @@ class App(ctk.CTk):
         x_start = (w - pad_x) if rtl else pad_x
         cap_key = "connected_route_caption" if connected else "best_route_caption"
         cap_color = GOOD if connected else ACCENT
-        canvas.create_text(
-            x_start, 20, text=vis(t(cap_key).upper()), anchor=anchor,
+        cap_id = canvas.create_text(
+            x_start, 18, text=vis(t(cap_key).upper()), anchor=anchor,
             fill=cap_color, font=sans(10, True),
         )
-        canvas.create_text(
-            x_start, 52, text=vis(state.get("name", "")), anchor=anchor,
-            fill=TEXT, font=sans(24, True),
+        name_raw = state.get("name", "")
+        name_id = canvas.create_text(
+            x_start, 50, text=vis(name_raw), anchor=anchor,
+            fill=TEXT, font=sans(22, True),
         )
 
-        # Inline mini flag + country + route chip on the bottom sub-line.
-        sub_y = 90
+        # Inline mini flag + country + route chip on the bottom sub-line (exact bbox spacing).
+        sub_y = 92
         cur_x = x_start
+        sub_items = [cap_id]
         badge = state.get("flag_small")
         if badge is not None:
             try:
-                canvas.create_image(cur_x, sub_y, image=badge, anchor=anchor)
-                cur_x += (-26 if rtl else 26)
+                img_id = canvas.create_image(cur_x, sub_y, image=badge, anchor=anchor)
+                bx1, _, bx2, _ = canvas.bbox(img_id) or (cur_x, 0, cur_x + 20, 0)
+                cur_x = (bx1 - 8) if rtl else (bx2 + 8)
+                sub_items.append(img_id)
             except tk.TclError:
                 pass
         country_txt = vis(state.get("country", ""))
         if country_txt:
-            canvas.create_text(cur_x, sub_y, text=country_txt, anchor=anchor, fill=TEXT_2, font=sans(12))
-            cw = self.text_width(country_txt, sans(12))
-            cur_x += (-(cw + 12) if rtl else (cw + 12))
+            ct_id = canvas.create_text(cur_x, sub_y, text=country_txt, anchor=anchor, fill=TEXT_2, font=sans(12))
+            cx1, _, cx2, _ = canvas.bbox(ct_id) or (cur_x, 0, cur_x + 60, 0)
+            cur_x = (cx1 - 10) if rtl else (cx2 + 10)
+            sub_items.append(ct_id)
         route_txt = (state.get("route") or "").strip()
         if route_txt:
             pill_txt = f" {route_txt} "
-            rw = self.text_width(pill_txt, mono(11)) + 10
+            pt_id = canvas.create_text(0, -200, text=pill_txt, anchor="center", fill=CHIP_TEXT, font=mono(11))
+            tx1, ty1, tx2, ty2 = canvas.bbox(pt_id) or (0, 0, 70, 16)
+            rw = (tx2 - tx1) + 12
+            rh = max(22, (ty2 - ty1) + 6)
             px0, px1 = (cur_x - rw, cur_x) if rtl else (cur_x, cur_x + rw)
-            canvas.create_rectangle(px0, sub_y - 11, px1, sub_y + 11, fill=CHIP, outline="")
-            canvas.create_text((px0 + px1) // 2, sub_y, text=pill_txt, anchor="center", fill=CHIP_TEXT, font=mono(11))
+            rect_id = canvas.create_rectangle(px0, sub_y - rh // 2, px1, sub_y + rh // 2, fill=CHIP, outline="")
+            canvas.coords(pt_id, (px0 + px1) // 2, sub_y)
+            canvas.tag_raise(pt_id, rect_id)
+            sub_items.append(rect_id)
 
-        # Four telemetry metrics cleanly aligned before the action buttons.
-        btn_reserve = 330
-        if "btn_rec_connect" in self.__dict__ and "btn_rec_star" in self.__dict__:
-            try:
-                btn_reserve = self.btn_rec_connect.winfo_reqwidth() + self.btn_rec_star.winfo_reqwidth() + 56
-            except tk.TclError:
-                pass
-        cols = (("ping", "ping"), ("loss", "loss"), ("time", "connect_time"), ("speed", "col_speed"))
-        col_step = 86
-        cols_total = col_step * len(cols)
+        def _edge_of(item_ids):
+            boxes = [canvas.bbox(i) for i in item_ids]
+            boxes = [b for b in boxes if b]
+            if not boxes:
+                return x_start
+            return min(b[0] for b in boxes) if rtl else max(b[2] for b in boxes)
+
+        sub_edge = _edge_of(sub_items)
+        full_info_edge = _edge_of(sub_items + [name_id])
+
+        # Determine exact laid-out button boundary so telemetry stats never collide with buttons.
+        reserve = int(280 * getattr(self, "scale", 1.0))
         if rtl:
-            sx = min(w - 340 - cols_total, btn_reserve + 18)
-            sx = max(btn_reserve + 14, sx)
+            stats_bound = reserve
+            if "btn_rec_connect" in self.__dict__:
+                try:
+                    bw = self.btn_rec_connect.winfo_width()
+                    bx = self.btn_rec_connect.winfo_x()
+                    if bw > 20 and w - (bx + bw) < w - 100:
+                        stats_bound = max(18, (bx + bw) - canvas.winfo_x() + 20)
+                except tk.TclError:
+                    pass
         else:
-            sx = max(350, w - btn_reserve - cols_total)
-        for i, (key, title_key) in enumerate(cols):
-            cx = sx + ((len(cols) - 1 - i) if rtl else i) * col_step
-            val_txt, val_col = state["stats"].get(key, ("–", TEXT))
-            canvas.create_text(
-                cx + (col_step - 10 if rtl else 0), 34, text=vis(t(title_key)),
-                anchor="e" if rtl else "w", fill=MUTED, font=sans(11),
-            )
-            canvas.create_text(
-                cx + (col_step - 10 if rtl else 0), 66, text=val_txt,
-                anchor="e" if rtl else "w", fill=val_col, font=mono(20, True),
-            )
+            stats_bound = max(440, w - reserve)
+            if "btn_rec_connect" in self.__dict__:
+                try:
+                    bx = self.btn_rec_connect.winfo_x()
+                    bw = self.btn_rec_connect.winfo_width()
+                    if bw > 20 and bx > 100:
+                        stats_bound = min(w - 18, (bx - canvas.winfo_x()) - 20)
+                except tk.TclError:
+                    pass
+
+        cols = (("ping", "ping"), ("loss", "loss"), ("time", "connect_time"), ("speed", "col_speed"))
+        chosen = None
+        for val_sz, lbl_sz, gap in ((18, 11, 22), (16, 10, 16), (14, 10, 12), (12, 9, 8)):
+            measured = []
+            for key, title_key in cols:
+                lbl_txt = vis(t(title_key))
+                val_txt, val_col = state["stats"].get(key, ("–", TEXT))
+                lid = canvas.create_text(0, -200, text=lbl_txt, anchor="w", fill=MUTED, font=sans(lbl_sz))
+                vid = canvas.create_text(0, -240, text=val_txt, anchor="w", fill=val_col, font=mono(val_sz, True))
+                lb = canvas.bbox(lid) or (0, 0, 36, 14)
+                vb = canvas.bbox(vid) or (0, 0, 54, 20)
+                measured.append((lid, vid, max(lb[2] - lb[0], vb[2] - vb[0])))
+            total_w = sum(cw for _, _, cw in measured) + gap * (len(measured) - 1)
+            room = (sub_edge - 16 - stats_bound) if rtl else (stats_bound - (full_info_edge + 16))
+            if total_w <= room:
+                chosen = (measured, gap, total_w)
+                break
+            for lid, vid, _ in measured:
+                canvas.delete(lid)
+                canvas.delete(vid)
+
+        if chosen is None:
+            # Narrow window / extra-long route name fallback: keep stats clear of buttons and trim title cleanly.
+            val_sz, lbl_sz, gap = (12, 9, 6)
+            measured = []
+            for key, title_key in cols:
+                lbl_txt = vis(t(title_key))
+                val_txt, val_col = state["stats"].get(key, ("–", TEXT))
+                lid = canvas.create_text(0, -200, text=lbl_txt, anchor="w", fill=MUTED, font=sans(lbl_sz))
+                vid = canvas.create_text(0, -240, text=val_txt, anchor="w", fill=val_col, font=mono(val_sz, True))
+                lb = canvas.bbox(lid) or (0, 0, 36, 14)
+                vb = canvas.bbox(vid) or (0, 0, 54, 20)
+                measured.append((lid, vid, max(lb[2] - lb[0], vb[2] - vb[0])))
+            total_w = sum(cw for _, _, cw in measured) + gap * (len(measured) - 1)
+            chosen = (measured, gap, total_w)
+
+        measured, gap, total_stats_w = chosen
+        if rtl:
+            cur = stats_bound + total_stats_w
+            stats_near_edge = cur
+            for lid, vid, cw in measured:
+                canvas.coords(lid, cur, 38)
+                canvas.coords(vid, cur, 64)
+                canvas.itemconfigure(lid, anchor="e")
+                canvas.itemconfigure(vid, anchor="e")
+                cur -= cw + gap
+            # Truncate title only if its left edge reaches stats_near_edge
+            nb = canvas.bbox(name_id)
+            while nb and nb[0] < stats_near_edge + 14 and len(name_raw) > 8:
+                name_raw = name_raw[:-2] + "…"
+                canvas.itemconfigure(name_id, text=vis(name_raw))
+                nb = canvas.bbox(name_id)
+        else:
+            cur = stats_bound - total_stats_w
+            nb = canvas.bbox(name_id)
+            while nb and nb[2] > cur - 14 and len(name_raw) > 8:
+                name_raw = name_raw[:-2] + "…"
+                canvas.itemconfigure(name_id, text=vis(name_raw))
+                nb = canvas.bbox(name_id)
+            for lid, vid, cw in measured:
+                canvas.coords(lid, cur, 38)
+                canvas.coords(vid, cur, 64)
+                cur += cw + gap
 
     def style_star_button(self, starred):
         """Ghost while unstarred, amber once starred.
@@ -2333,36 +2533,10 @@ class App(ctk.CTk):
                 d["_hero_state"]["flag_small"] = badge
                 self._redraw_rec_hero()
             return
-
-        bg_lbl = d.get("lbl_target_flag_bg")
-        sm_lbl = d.get("lbl_target_flag")
-        anchor_lbl = d.get("lbl_target_sub")
-        bg_relx = 0.42 if i18n.RTL else 0.58
-        if bg_lbl is not None:
-            try:
-                if wide is not None:
-                    bg_lbl.configure(image=wide)
-                    bg_lbl.place(relx=bg_relx, rely=0.5, anchor="center")
-                    top = d.get("live_top")
-                    if top is not None and hasattr(top, "_canvas"):
-                        tk.Misc.lift(bg_lbl, top._canvas)
-                    for wk in ("live_top_info", "live_top_ping"):
-                        w_obj = d.get(wk)
-                        if w_obj is not None:
-                            tk.Misc.lift(w_obj)
-                else:
-                    bg_lbl.place_forget()
-            except tk.TclError:
-                pass
-        if sm_lbl is not None and anchor_lbl is not None:
-            try:
-                if badge is not None:
-                    sm_lbl.configure(image=badge)
-                    sm_lbl.pack(side=start(), padx=pads(0, 6), before=anchor_lbl)
-                else:
-                    sm_lbl.pack_forget()
-            except tk.TclError:
-                pass
+        if "_live_state" in d:
+            d["_live_state"]["flag_wide"] = wide
+            d["_live_state"]["flag_small"] = badge
+            self._redraw_live_top()
 
     def render_hero(self):
         _live_ops.render_hero(self, sys.modules[__name__])

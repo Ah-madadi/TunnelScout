@@ -1479,7 +1479,7 @@ def test_every_location_country_has_bundled_hero_and_badge_flag_pngs(real_app):
     assert real_app.lbl_rec_flag_bg.winfo_manager() == "canvas"
     real_app.set_hero_flag("live", "Canada East")
     assert real_app.lbl_target_flag.cget("image")
-    assert real_app.lbl_target_flag_bg.winfo_manager() == "place"
+    assert real_app.lbl_target_flag_bg.winfo_manager() == "canvas"
     real_app.set_hero_flag("live", None)
     assert real_app.lbl_target_flag_bg.winfo_manager() == ""
 
@@ -1565,6 +1565,89 @@ def test_hero_canvas_and_live_flag_stay_above_internal_ctk_canvas(real_app):
 
     real_app.set_hero_flag("live", "Canada East")
     lstack = list(real_app.live_top.tk.splitlist(real_app.live_top.tk.call("winfo", "children", real_app.live_top._w)))
-    assert lstack.index(real_app.lbl_target_flag_bg._w) > lstack.index(real_app.live_top._canvas._w)
-    assert lstack.index(real_app.live_top_info._w) > lstack.index(real_app.lbl_target_flag_bg._w)
+    assert lstack.index(real_app.live_canvas._w) > lstack.index(real_app.live_top._canvas._w)
+    assert real_app.live_canvas.find_all()
     real_app.set_hero_flag("live", None)
+
+
+@needs_display
+def test_hero_elements_never_overlap_across_window_sizes(real_app, monkeypatch):
+    saved_geom = real_app.geometry()
+    saved_results = list(real_app.results)
+    saved_conn = real_app.connected_to
+    saved_active = real_app.__dict__.get("_active_route")
+    saved_lang = i18n.LANG
+    # Prevent any in-flight startup Windscribe CLI status thread from overwriting Hero mid-test.
+    monkeypatch.setattr(real_app, "refresh_windscribe_state", lambda *a, **k: None)
+    monkeypatch.setattr(real_app, "_apply_windscribe_state", lambda _s: None)
+    if hasattr(real_app, "_ui_queue"):
+        while not real_app._ui_queue.empty():
+            try:
+                real_app._ui_queue.get_nowait()
+            except Exception:
+                break
+    try:
+        if i18n.LANG != "en":
+            real_app.set_lang("en")
+        real_app.deiconify()
+        real_app.state("normal")
+        real_app.results = [
+            {"id": 1, "city": "Boston", "node": "MIT", "country": "US East",
+             "proto": "stealth", "port": 8443, "status": "SUCCESS", "duration": 18.3,
+             "ping": 398.0, "loss": 0.0, "speed_mbps": 3.0},
+        ]
+        real_app._active_route = None
+        real_app.set_connected("Boston - MIT · stealth:8443")
+        real_app.live_card.grid_remove()
+        real_app.rec_card.grid(row=1, column=0, sticky="ew", pady=(0, 12))
+
+        for geom in ("1100x720", "1280x820"):
+            real_app.geometry(geom)
+            for _ in range(6):
+                real_app.update()
+            c = real_app.rec_canvas
+            btn_left = real_app.btn_rec_connect.winfo_x() - c.winfo_x()
+            texts = {c.itemcget(i, "text"): c.bbox(i) for i in c.find_all() if c.type(i) == "text"}
+            imgs = [c.bbox(i) for i in c.find_all() if c.type(i) == "image"]
+            # Full-width backdrop spans across canvas width.
+            wide_b = max(imgs, key=lambda b: b[2] - b[0])
+            assert wide_b[2] - wide_b[0] >= 1200, (
+                f"geom={geom} imgs={imgs} keys={list(texts.keys())} state={real_app._hero_state}"
+            )
+
+            country_b = texts[main.vis("US East")]
+            route_b = texts[" stealth:8443 "]
+            assert country_b[2] < route_b[0]
+
+            ping_b = texts["398 ms"]
+            loss_b = texts["0%"]
+            time_b = texts["18.3 s"]
+            speed_b = texts["3.0 Mbps"]
+            assert ping_b[2] < loss_b[0]
+            assert loss_b[2] < time_b[0]
+            assert time_b[2] < speed_b[0]
+            assert speed_b[2] < btn_left
+
+            name_b = next(b for k, b in texts.items() if k.startswith("Boston"))
+            assert name_b[2] < ping_b[0]
+
+        # Live card also draws flag + route + ping on live_canvas without overlaps.
+        real_app.rec_card.grid_remove()
+        real_app.live_card.grid(row=1, column=0, sticky="ew", pady=(0, 12))
+        real_app.set_target("cap_connecting", "Montreal", "Expo 67", "Canada East", "wstunnel:443")
+        for _ in range(6):
+            real_app.update()
+        lc = real_app.live_canvas
+        ltexts = {lc.itemcget(i, "text"): lc.bbox(i) for i in lc.find_all() if lc.type(i) == "text"}
+        assert ltexts[main.vis("Canada East")][2] < ltexts[" wstunnel:443 "][0]
+        assert ltexts[" wstunnel:443 "][2] < ltexts["–"][0]
+    finally:
+        if i18n.LANG != saved_lang:
+            real_app.set_lang(saved_lang)
+        real_app.live_card.grid_remove()
+        real_app.rec_card.grid(row=1, column=0, sticky="ew", pady=(0, 12))
+        real_app.geometry(saved_geom)
+        real_app.results = saved_results
+        real_app._active_route = saved_active
+        real_app.set_connected(saved_conn)
+        real_app.withdraw()
