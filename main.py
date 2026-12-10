@@ -1350,7 +1350,8 @@ class App(ctk.CTk):
         self.sw_random_cities = self.make_switch(scroll, t("opt_shuffle"), t("opt_shuffle_tip"))
         self.sw_chaos = self.make_switch(scroll, t("opt_chaos"), t("opt_chaos_tip"))
         self.sw_stop_success = self.make_switch(scroll, t("opt_stop"), t("opt_stop_tip"))
-        self.sw_quality_check = self.make_switch(scroll, t("opt_quality"), t("opt_quality_tip"))
+        self.sw_quality_check = self.make_switch(scroll, t("opt_quality"), t("opt_quality_tip"),
+                                                 command=self.on_quality_toggle)
         self.sw_tray = self.make_switch(scroll, t("opt_tray"), t("opt_tray_tip"))
         self.sw_watchdog = self.make_switch(scroll, t("opt_watchdog"), t("opt_watchdog_tip"),
                                             command=self.on_watchdog_toggle)
@@ -1639,10 +1640,11 @@ class App(ctk.CTk):
         c = card(parent)
         c.grid_columnconfigure(0, weight=1)
         top = frame(c)
-        top.grid(row=0, column=0, sticky="ew", padx=10, pady=(6, 0))
+        pad_corner_live = max(14, int(round(12 * getattr(self, "scale", 1.0))) + 2)
+        top.grid(row=0, column=0, sticky="ew", padx=pad_corner_live, pady=(8, 0))
         top.grid_columnconfigure(0, weight=1)
         self.live_top = top
-        self.live_canvas = tk.Canvas(top, bg=CARD, height=98, bd=0, highlightthickness=0)
+        self.live_canvas = tk.Canvas(top, bg=CARD, height=96, bd=0, highlightthickness=0)
         self.live_canvas.grid(row=0, column=0, sticky="ew")
         if hasattr(top, "_canvas"):
             tk.Misc.lift(self.live_canvas, top._canvas)
@@ -1760,8 +1762,9 @@ class App(ctk.CTk):
             "stats": {k: ("–", TEXT) for k in ("ping", "loss", "time", "speed")},
         }
 
-        self.rec_canvas = tk.Canvas(c, bg=REC_BG, bd=0, highlightthickness=0, height=118)
-        self.rec_canvas.grid(row=0, column=0, columnspan=4, sticky="nsew", padx=10, pady=2)
+        self.rec_canvas = tk.Canvas(c, bg=REC_BG, bd=0, highlightthickness=0, height=114)
+        pad_corner_rec = max(18, int(round(16 * getattr(self, "scale", 1.0))) + 2)
+        self.rec_canvas.grid(row=0, column=0, columnspan=4, sticky="nsew", padx=pad_corner_rec, pady=3)
         if hasattr(c, "_canvas"):
             # Must stay ABOVE CTkFrame's internal rounded _canvas (never tk.Misc.lower!)
             # while remaining below the Connect and Star buttons.
@@ -1872,15 +1875,20 @@ class App(ctk.CTk):
                 if connected:
                     self.btn_rec_connect.configure(
                         text=t("disconnect"),
-                        fg_color=ACCENT_SOFT, hover_color=HOVER,
+                        fg_color=ACCENT_SOFT, hover_color=HOVER, bg_color=bg,
                         border_width=1, border_color=CONN_LINE, text_color=TEXT,
                     )
                 else:
                     self.btn_rec_connect.configure(
                         text=t("connect_btn"),
-                        fg_color=ACCENT, hover_color=ACCENT_HOVER,
+                        fg_color=ACCENT, hover_color=ACCENT_HOVER, bg_color=bg,
                         border_width=0, text_color=ON_ACCENT,
                     )
+            except (tk.TclError, AttributeError):
+                pass
+        if "btn_rec_star" in self.__dict__:
+            try:
+                self.btn_rec_star.configure(bg_color=bg)
             except (tk.TclError, AttributeError):
                 pass
         self._redraw_rec_hero()
@@ -1914,7 +1922,7 @@ class App(ctk.CTk):
             except tk.TclError:
                 pass
 
-        pad_x = 16
+        pad_x = 12
         anchor = "e" if rtl else "w"
         x_start = (w - pad_x) if rtl else pad_x
         cap_txt, cap_col = st["caption"]
@@ -1990,7 +1998,7 @@ class App(ctk.CTk):
         rtl = bool(i18n.RTL)
         if connected:
             # Windscribe-inspired blue glow bar and subtle header highlight when connected.
-            bar_x0, bar_x1 = (w - 6, w - 2) if rtl else (2, 6)
+            bar_x0, bar_x1 = (w - 4, w) if rtl else (0, 4)
             canvas.create_rectangle(bar_x0, 10, bar_x1, h - 10, fill=CONN_LINE, outline="")
 
         wide = state.get("flag_wide")
@@ -2000,7 +2008,7 @@ class App(ctk.CTk):
             except tk.TclError:
                 pass
 
-        pad_x = 18
+        pad_x = 10
         anchor = "e" if rtl else "w"
         x_start = (w - pad_x) if rtl else pad_x
         cap_key = "connected_route_caption" if connected else "best_route_caption"
@@ -2080,7 +2088,11 @@ class App(ctk.CTk):
                 except tk.TclError:
                     pass
 
-        cols = (("ping", "ping"), ("loss", "loss"), ("time", "connect_time"), ("speed", "col_speed"))
+        sw_q = self.__dict__.get("sw_quality_check")
+        show_speed = bool(sw_q.get()) if sw_q is not None else True
+        cols = [("ping", "ping"), ("loss", "loss"), ("time", "connect_time")]
+        if show_speed:
+            cols.append(("speed", "col_speed"))
         chosen = None
         for val_sz, lbl_sz, gap in ((18, 11, 22), (16, 10, 16), (14, 10, 12), (12, 9, 8)):
             measured = []
@@ -3123,6 +3135,8 @@ class App(ctk.CTk):
         if hasattr(self, "sw_best_country"):
             self.sw_best_country.select() if self.best_per_country else self.sw_best_country.deselect()
         self.refresh_protocol_list()
+        if "rec_card" in self.__dict__:
+            self._redraw_rec_hero()
 
     def gather_config_data(self):
         return _config_ops.gather_config_data(self, sys.modules[__name__])
@@ -3471,6 +3485,11 @@ class App(ctk.CTk):
 
     def on_watchdog_toggle(self):
         _connection_ops.on_watchdog_toggle(self)
+
+    def on_quality_toggle(self):
+        """Updates Hero card telemetry columns immediately when Quality check is toggled."""
+        if "rec_card" in self.__dict__:
+            self._redraw_rec_hero()
 
     def _arm_watchdog(self, route):
         _connection_ops.arm_watchdog(self, sys.modules[__name__], route)

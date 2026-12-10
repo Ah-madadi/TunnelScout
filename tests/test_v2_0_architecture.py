@@ -1651,3 +1651,55 @@ def test_hero_elements_never_overlap_across_window_sizes(real_app, monkeypatch):
         real_app._active_route = saved_active
         real_app.set_connected(saved_conn)
         real_app.withdraw()
+
+
+@needs_display
+def test_hero_hides_speed_when_quality_check_disabled_and_clears_card_corners(real_app, monkeypatch):
+    saved_q = bool(real_app.sw_quality_check.get())
+    saved_results = list(real_app.results)
+    saved_conn = real_app.connected_to
+    saved_active = real_app.__dict__.get("_active_route")
+    monkeypatch.setattr(real_app, "refresh_windscribe_state", lambda *a, **k: None)
+    monkeypatch.setattr(real_app, "_apply_windscribe_state", lambda _s: None)
+    try:
+        # Both canvases must sit horizontally past scaled CTkFrame corner radii.
+        rec_info = real_app.rec_canvas.grid_info()
+        live_info = real_app.live_top.grid_info()
+        rec_padx = int(rec_info["padx"][0]) if isinstance(rec_info["padx"], tuple) else int(rec_info["padx"])
+        live_padx = int(live_info["padx"][0]) if isinstance(live_info["padx"], tuple) else int(live_info["padx"])
+        assert rec_padx >= int(round(16 * getattr(real_app, "scale", 1.0))) + 2
+        assert live_padx >= int(round(12 * getattr(real_app, "scale", 1.0))) + 2
+
+        real_app.results = [
+            {"id": 1, "city": "Boston", "node": "MIT", "country": "US East",
+             "proto": "stealth", "port": 8443, "status": "SUCCESS", "duration": 18.3,
+             "ping": 398.0, "loss": 0.0, "speed_mbps": 3.0},
+        ]
+        real_app._active_route = None
+        real_app.sw_quality_check.select()
+        real_app.on_quality_toggle()
+        real_app.set_connected("Boston - MIT · stealth:8443")
+        on_texts = [
+            real_app.rec_canvas.itemcget(i, "text")
+            for i in real_app.rec_canvas.find_all()
+            if real_app.rec_canvas.type(i) == "text"
+        ]
+        assert "3.0 Mbps" in on_texts and i18n.vis(i18n.t("col_speed")) in on_texts
+
+        # Toggling quality_check off immediately removes Speed from Hero, keeping Ping/Loss/Connect.
+        real_app.sw_quality_check.deselect()
+        real_app.on_quality_toggle()
+        off_texts = [
+            real_app.rec_canvas.itemcget(i, "text")
+            for i in real_app.rec_canvas.find_all()
+            if real_app.rec_canvas.type(i) == "text"
+        ]
+        assert "3.0 Mbps" not in off_texts
+        assert i18n.vis(i18n.t("col_speed")) not in off_texts
+        assert "398 ms" in off_texts and "0%" in off_texts and "18.3 s" in off_texts
+    finally:
+        real_app.sw_quality_check.select() if saved_q else real_app.sw_quality_check.deselect()
+        real_app.on_quality_toggle()
+        real_app.results = saved_results
+        real_app._active_route = saved_active
+        real_app.set_connected(saved_conn)
