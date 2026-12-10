@@ -208,6 +208,13 @@ def set_connected(app, host, text):
     if text:
         app.lbl_conn.configure(text=f"   ●  {host.t('connected_chip', x=text)}   ")
         app.lbl_conn.grid()
+        bound = app.__dict__.get("_layout_header")
+        if callable(bound):
+            bound()
+        else:
+            cls_fn = getattr(type(app), "_layout_header", None)
+            if callable(cls_fn):
+                cls_fn(app)
     else:
         app.lbl_conn.grid_remove()
     if "rec_card" in app.__dict__ and not app.worker_running():

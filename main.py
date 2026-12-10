@@ -955,6 +955,8 @@ class App(ctk.CTk):
                 self.connected_to = conn_text
                 self.lbl_conn.configure(text=f"   ●  {t('connected_chip', x=conn_text)}   ")
                 self.lbl_conn.grid()
+                if "header_frame" in self.__dict__:
+                    self._layout_header()
                 if hasattr(self, "_update_tray_tooltip"):
                     self._update_tray_tooltip(conn_text)
             else:
@@ -1619,10 +1621,12 @@ class App(ctk.CTk):
     def build_header(self, parent):
         h = frame(parent)
         h.grid(row=0, column=0, sticky="ew")
+        self.header_frame = h
         n = 6
         h.grid_columnconfigure(gcol(0, n), weight=1)
         left = frame(h)
         left.grid(row=0, column=gcol(0, n), sticky=a_start())
+        self.header_left = left
         tr = frame(left)
         tr.pack(anchor=a_start())
         self.lbl_title = label(tr, t("ready"), 20, bold=True)
@@ -1633,39 +1637,69 @@ class App(ctk.CTk):
 
         self.lbl_conn = ctk.CTkLabel(h, text="", font=sans(11), fg_color=GOOD_SOFT, text_color=GOOD_TEXT,
                                      corner_radius=14, height=30)
-        self.lbl_conn.grid(row=0, column=gcol(1, n), padx=pads(8, 0))
+        self.lbl_conn.grid(row=0, column=gcol(1, n), padx=pads(6, 0))
         self.lbl_conn.grid_remove()
 
-        def width_for(*keys, minimum=108, font=sans(12)):
-            return max([minimum] + [self.text_width(t(k), font) + 36 for k in keys])
+        def width_for(*keys, minimum=94, font=sans(12)):
+            return max([minimum] + [self.text_width(t(k), font) + 28 for k in keys])
 
         self.btn_export = ghost_button(h, t("export_csv"), self.export_csv, width=width_for("export_csv"),
                                        height=40, corner_radius=9)
-        self.btn_export.grid(row=0, column=gcol(2, n), padx=pads(10, 0))
+        self.btn_export.grid(row=0, column=gcol(2, n), padx=pads(8, 0))
         Tooltip(self.btn_export, t("export_tip"))
         self.btn_disconnect = ghost_button(h, t("disconnect"), self.disconnect_vpn, width=width_for("disconnect"),
                                            height=40, corner_radius=9)
-        self.btn_disconnect.grid(row=0, column=gcol(3, n), padx=pads(8, 0))
+        self.btn_disconnect.grid(row=0, column=gcol(3, n), padx=pads(6, 0))
         Tooltip(self.btn_disconnect, t("disconnect_tip"))
-        main_width = max(176, self.text_width(t("start_n", n="0,000"), sans(13, True)) + 40)
+        main_width = max(154, self.text_width(t("start_n", n="0,000"), sans(13, True)) + 28)
         self.btn_start = primary_button(h, t("start"), self.start_job, width=main_width, height=40)
-        self.btn_start.grid(row=0, column=gcol(4, n), padx=pads(8, 0))
+        self.btn_start.grid(row=0, column=gcol(4, n), padx=pads(6, 0))
         Tooltip(self.btn_start, t("start_tip"))
         self.btn_stop = ctk.CTkButton(h, text=t("stop"), command=self.stop_job, width=main_width, height=40,
                                       corner_radius=9, fg_color=BAD_SOFT, hover_color=BAD_HOVER, border_width=1,
                                       border_color=BAD_LINE, text_color=BAD_TEXT, text_color_disabled="#8A5A5A",
                                       font=sans(13, True))
-        self.btn_stop.grid(row=0, column=gcol(4, n), padx=pads(8, 0))
+        self.btn_stop.grid(row=0, column=gcol(4, n), padx=pads(6, 0))
         self.btn_stop.grid_remove()
         # Green, not ghost: Quick Find is the action a non-technical user should reach for, and a
         # ghost button at the end of the row reads as the least important thing in the header.
         self.btn_quick = ctk.CTkButton(h, text=t("quick_find"), command=self.start_quick_find,
-                                       width=width_for("quick_find", minimum=124), height=40,
+                                       width=width_for("quick_find", minimum=106), height=40,
                                        corner_radius=9, fg_color=GOOD_SOFT, hover_color=GOOD_HOVER,
                                        border_width=1, border_color=GOOD, text_color=GOOD_TEXT,
                                        font=sans(13, True))
-        self.btn_quick.grid(row=0, column=gcol(5, n), padx=pads(8, 0))
+        self.btn_quick.grid(row=0, column=gcol(5, n), padx=pads(6, 0))
         Tooltip(self.btn_quick, t("quick_find_tip"))
+        h.bind("<Configure>", lambda _e: self._layout_header(), add="+")
+
+    def _layout_header(self):
+        """Moves the Connected pill to a second header row on narrow windows so Quick Find never clips."""
+        h = self.__dict__.get("header_frame")
+        conn = self.__dict__.get("lbl_conn")
+        if h is None or conn is None or not self.__dict__.get("connected_to"):
+            return
+        try:
+            hw = h.winfo_width()
+            if hw < 120:
+                return
+            btns_w = sum(
+                w.winfo_reqwidth() + 10
+                for k in ("btn_export", "btn_disconnect", "btn_start", "btn_quick")
+                if (w := self.__dict__.get(k)) is not None
+            )
+            left_w = max(self.header_left.winfo_reqwidth(), 180)
+            conn_w = conn.winfo_reqwidth() + 14
+            wrap = hw < (left_w + conn_w + btns_w)
+            target_row = 1 if wrap else 0
+            cur_row = int(conn.grid_info().get("row", 0))
+            if cur_row == target_row and conn.winfo_manager() == "grid":
+                return
+            if wrap:
+                conn.grid(row=1, column=0, columnspan=6, sticky=a_start(), padx=0, pady=(6, 0))
+            else:
+                conn.grid(row=0, column=gcol(1, 6), columnspan=1, sticky="", padx=pads(6, 0), pady=0)
+        except tk.TclError:
+            pass
 
     def build_live_card(self, parent):
         c = card(parent)
@@ -1949,7 +1983,10 @@ class App(ctk.CTk):
         wide = st.get("flag_wide")
         if wide is not None:
             try:
-                canvas.create_image(w // 2, h // 2, image=wide, anchor="center")
+                if rtl:
+                    canvas.create_image(w + 150, h // 2, image=wide, anchor="e")
+                else:
+                    canvas.create_image(0, h // 2, image=wide, anchor="w")
             except tk.TclError:
                 pass
 
@@ -2035,7 +2072,10 @@ class App(ctk.CTk):
         wide = state.get("flag_wide")
         if wide is not None:
             try:
-                canvas.create_image(w // 2, h // 2, image=wide, anchor="center")
+                if rtl:
+                    canvas.create_image(w + 150, h // 2, image=wide, anchor="e")
+                else:
+                    canvas.create_image(0, h // 2, image=wide, anchor="w")
             except tk.TclError:
                 pass
 

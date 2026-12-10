@@ -1601,7 +1601,7 @@ def test_hero_elements_never_overlap_across_window_sizes(real_app, monkeypatch):
         real_app.live_card.grid_remove()
         real_app.rec_card.grid(row=1, column=0, sticky="ew", pady=(0, 12))
 
-        for geom in ("1100x720", "1280x820"):
+        for geom in ("1100x720", "1280x820", "1705x1000"):
             real_app.geometry(geom)
             for _ in range(6):
                 real_app.update()
@@ -1609,11 +1609,15 @@ def test_hero_elements_never_overlap_across_window_sizes(real_app, monkeypatch):
             btn_left = real_app.btn_rec_connect.winfo_x() - c.winfo_x()
             texts = {c.itemcget(i, "text"): c.bbox(i) for i in c.find_all() if c.type(i) == "text"}
             imgs = [c.bbox(i) for i in c.find_all() if c.type(i) == "image"]
-            # Full-width backdrop spans across canvas width.
+            # Side-anchored Windscribe backdrop always backs the server title on the start edge.
             wide_b = max(imgs, key=lambda b: b[2] - b[0])
-            assert wide_b[2] - wide_b[0] >= 1200, (
+            assert wide_b[2] - wide_b[0] >= 340 and wide_b[0] <= 20, (
                 f"geom={geom} imgs={imgs} keys={list(texts.keys())} state={real_app._hero_state}"
             )
+            # Quick Find must stay inside the header frame (never clipped to "Qu") at every size.
+            hw = real_app.header_frame.winfo_width()
+            q_right = real_app.btn_quick.winfo_x() + real_app.btn_quick.winfo_width()
+            assert q_right <= hw + 2, f"geom={geom} Quick Find clipped: {q_right} > {hw}"
 
             country_b = texts[main.vis("US East")]
             route_b = texts[" stealth:8443 "]
