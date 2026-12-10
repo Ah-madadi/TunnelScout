@@ -6,6 +6,7 @@ import config_ops
 import i18n
 import connection_ops
 import live_ops
+import job_ops
 import main
 import protocol_ops
 import results_ops
@@ -20,7 +21,7 @@ from test_starred_view_ui import needs_display
 
 def test_extracted_ops_modules_have_no_host_global_and_no_frozen_theme():
     for mod in (update_ops, starred_ops, config_ops, connection_ops, window_ops,
-                protocol_ops, live_ops, scope_ops, results_ops):
+                protocol_ops, live_ops, scope_ops, results_ops, job_ops):
         assert not hasattr(mod, "host"), f"{mod.__name__} must not introduce a module-global host"
         assert "from theme import" not in inspect.getsource(mod)
 
@@ -1068,3 +1069,192 @@ def test_a_partial_selection_is_stored_as_given():
     scope_ops.on_locations_chosen(app, main, keys)
     assert app.selected_keys == keys
     assert app.saved == 1
+
+
+# ---------------------------------------------------------------------------
+# job_ops: the plan, the clamped settings and the Stop path
+# ---------------------------------------------------------------------------
+
+class Flag:
+    def __init__(self, on):
+        self.on = on
+
+    def get(self):
+        return self.on
+
+
+class Entry:
+    def __init__(self, text="", on=None):
+        self.text = text
+
+    def get(self):
+        return self.text
+
+    def configure(self, **kw):
+        self.kw = kw
+
+    def focus_set(self):
+        self.focused = True
+
+
+class Widget:
+    def __init__(self):
+        self.grid_on = None
+        self.state = None
+        self.text = None
+
+    def grid(self):
+        self.grid_on = True
+
+    def grid_remove(self):
+        self.grid_on = False
+
+    def configure(self, **kw):
+        if "state" in kw:
+            self.state = kw["state"]
+        if "text" in kw:
+            self.text = kw["text"]
+
+
+class PlanStub:
+    get_plan = main.App.get_plan
+    read_number = main.App.read_number
+    read_run_settings = main.App.read_run_settings
+    flag_invalid = main.App.flag_invalid
+
+    def __init__(self):
+        self.priority_order = ["ikev2", "tcp", "udp", "stealth"]
+        self.protocol_vars = {p: Flag(True) for p in self.priority_order}
+        self.port_vars = {
+            "ikev2": {500: Flag(True), 4500: Flag(True)},
+            "tcp": {443: Flag(True)},
+            "udp": {53: Flag(True)},
+            "stealth": {443: Flag(True)},
+        }
+        self.entry_timeout = Entry("25")
+        self.entry_settle = Entry("2")
+        self.entry_ping_count = Entry("5")
+        self.sidebar_open = True
+        self.toasts = []
+        self.timing_opened = 0
+        self.sidebar_toggles = 0
+
+    def toast(self, msg, kind="info", ms=4000):
+        self.toasts.append((msg, kind))
+
+    def toggle_sidebar(self):
+        self.sidebar_toggles += 1
+        self.sidebar_open = not self.sidebar_open
+
+    def toggle_timing(self, force_open=None):
+        self.timing_opened += 1
+
+
+def test_get_plan_keeps_the_priority_order():
+    app = PlanStub()
+    plan = job_ops.get_plan(app)
+    assert list(plan) == ["ikev2", "tcp", "udp", "stealth"]
+    assert plan["ikev2"] == [500, 4500]
+
+
+def test_a_disabled_protocol_is_left_out():
+    app = PlanStub()
+    app.protocol_vars["tcp"] = Flag(False)
+    assert "tcp" not in job_ops.get_plan(app)
+
+
+def test_a_protocol_with_no_ports_ticked_is_left_out():
+    app = PlanStub()
+    app.port_vars["udp"] = {53: Flag(False), 123: Flag(False)}
+    plan = job_ops.get_plan(app)
+    assert "udp" not in plan, "an empty port list contributes nothing to a run"
+    assert list(plan) == ["ikev2", "tcp", "stealth"], "the others keep their places"
+
+
+def test_no_plan_at_all_is_an_empty_dict():
+    app = PlanStub()
+    for p in app.protocol_vars:
+        app.protocol_vars[p] = Flag(False)
+    assert job_ops.get_plan(app) == {}
+
+
+def test_read_number_accepts_the_boundaries():
+    app = PlanStub()
+    assert job_ops.read_number(app, main, Entry("3"), "name_timeout", 3, 300) == 3
+    assert job_ops.read_number(app, main, Entry("300"), "name_timeout", 3, 300) == 300
+    assert job_ops.read_number(app, main, Entry("0"), "name_settle", 0, 60) == 0
+    assert not app.toasts
+
+
+def test_read_number_rejects_out_of_range_with_a_message():
+    i18n.set_language("en")
+    app = PlanStub()
+    for bad in ("2", "301", "-5"):
+        assert job_ops.read_number(app, main, Entry(bad), "name_timeout", 3, 300) is None
+    assert len(app.toasts) == 3
+    assert app.toasts[0][1] == "error"
+    assert i18n.t("name_timeout") in app.toasts[0][0]
+
+
+def test_read_number_rejects_a_non_integer():
+    app = PlanStub()
+    for bad in ("", "  ", "abc", "2.5", "1e3"):
+        assert job_ops.read_number(app, main, Entry(bad), "name_pings", 1, 20) is None
+    assert app.toasts, "every rejected field is flagged"
+
+
+def test_flag_invalid_opens_the_drawer_and_points_at_the_field():
+    app = PlanStub()
+    app.sidebar_open = False
+    widget = Entry("x")
+    job_ops.flag_invalid(app, main, widget, "nope")
+    assert app.sidebar_open is True, "the drawer must be open for the field to be visible"
+    assert app.timing_opened == 1, "and the timing block expanded"
+    assert widget.kw["border_color"] == main.BAD
+    assert getattr(widget, "focused", False)
+    assert app.toasts == [("nope", "error")]
+
+
+def test_flag_invalid_does_not_close_an_open_drawer():
+    app = PlanStub()
+    job_ops.flag_invalid(app, main, Entry("x"), "nope")
+    assert app.sidebar_toggles == 0
+
+
+def test_read_run_settings_returns_the_three_values():
+    app = PlanStub()
+    assert job_ops.read_run_settings(app) == (25, 2, 5)
+
+
+def test_read_run_settings_stops_at_the_first_bad_field():
+    app = PlanStub()
+    app.entry_settle = Entry("999")
+    assert job_ops.read_run_settings(app) is None
+    assert len(app.toasts) == 1, "only the offending field is reported"
+
+
+class StopStub:
+    stop_job = main.App.stop_job
+
+    def __init__(self, running):
+        self.worker = type("W", (), {"running": running, "stop": lambda s: setattr(s, "stopped", True)})()
+        self.btn_stop = Widget()
+        self.lbl_caption = Widget()
+
+
+def test_stop_job_only_acts_while_a_run_is_going():
+    i18n.set_language("en")
+    idle = StopStub(running=False)
+    job_ops.stop_job(idle, main)
+    assert idle.btn_stop.state is None and idle.lbl_caption.text is None
+    assert not getattr(idle.worker, "stopped", False)
+
+
+def test_stop_job_disables_the_button_and_updates_the_caption():
+    i18n.set_language("en")
+    app = StopStub(running=True)
+    job_ops.stop_job(app, main)
+    assert app.worker.stopped is True
+    assert app.btn_stop.state == "disabled"
+    assert app.btn_stop.text == i18n.t("stopping")
+    assert app.lbl_caption.text == i18n.t("cap_stopping").upper()

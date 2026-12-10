@@ -40,6 +40,7 @@ import dialogs as _dialogs
 import probe as _probe
 import protocol_ops as _protocol_ops
 import scope_ops as _scope_ops
+import job_ops as _job_ops
 import docker_pool
 import theme as _theme
 # ACCENT_LINE / ACCENT_SOFT moved to views.py, which reads them through `host` (this module).
@@ -2614,67 +2615,19 @@ class App(ctk.CTk):
 
     # ---------------- job control ----------------
     def get_plan(self):
-        plan = {}
-        for proto in self.priority_order:
-            if self.protocol_vars[proto].get():
-                ports = [p for p, v in self.port_vars[proto].items() if v.get()]
-                if ports:
-                    plan[proto] = ports
-        return plan
+        return _job_ops.get_plan(self)
 
     def read_run_settings(self):
-        """timeout / settle / ping_count from the sidebar, clamped, or None when a field is invalid.
-
-        One reader for every run entry point: start_job and connect_result each carried their own
-        copies of these three reads, with different fallbacks for the same field.
-        """
-        timeout = self.read_number(self.entry_timeout, "name_timeout", 3, 300)
-        if timeout is None:
-            return None
-        settle = self.read_number(self.entry_settle, "name_settle", 0, 60)
-        if settle is None:
-            return None
-        ping_count = self.read_number(self.entry_ping_count, "name_pings", 1, 20)
-        if ping_count is None:
-            return None
-        return timeout, settle, ping_count
+        return _job_ops.read_run_settings(self)
 
     def read_number(self, widget, name_key, minimum, maximum):
-        try:
-            value = int(widget.get().strip())
-            if not minimum <= value <= maximum:
-                raise ValueError
-            return value
-        except ValueError:
-            self.flag_invalid(widget, t("must_be_number", name=t(name_key), a=minimum, b=maximum))
-            return None
+        return _job_ops.read_number(self, sys.modules[__name__], widget, name_key, minimum, maximum)
 
     def flag_invalid(self, widget, msg):
-        if not self.sidebar_open:
-            self.toggle_sidebar()
-        self.toggle_timing(True)
-        widget.configure(border_color=BAD)
-        widget.focus_set()
-        self.toast(msg, "error")
+        return _job_ops.flag_invalid(self, sys.modules[__name__], widget, msg)
 
     def set_running_ui(self, running, stoppable=True):
-        if running:
-            self.btn_start.grid_remove()
-            self.btn_stop.grid()
-            self.btn_stop.configure(state="normal" if stoppable else "disabled", text=t("stop"))
-        else:
-            self.btn_stop.grid_remove()
-            self.btn_start.grid()
-            self.update_scope_preview()
-        self.btn_disconnect.configure(state="disabled" if running else "normal")
-        if hasattr(self, "btn_smart_probe"):
-            self.btn_smart_probe.configure(state="disabled" if running else "normal")
-        if hasattr(self, "btn_quick"):
-            self.btn_quick.configure(state="disabled" if running else "normal")
-        if hasattr(self, "btn_connect_best"):
-            self.btn_connect_best.configure(state="disabled" if running else "normal")
-        if hasattr(self, "btn_next_faster"):
-            self.btn_next_faster.configure(state="disabled" if running else "normal")
+        return _job_ops.set_running_ui(self, sys.modules[__name__], running, stoppable)
 
     # ---------------- Quick Find (v1.2) ----------------
     def _end_quick_find(self):
@@ -2858,15 +2811,10 @@ class App(ctk.CTk):
         return True
 
     def view_after_start(self):
-        """The tab to show when a run begins: the Starred tab if the user is watching it."""
-        return "Starred" if self.view == "Starred" else "Results"
+        return _job_ops.view_after_start(self)
 
     def stop_job(self):
-        if not self.worker.running:
-            return
-        self.worker.stop()
-        self.btn_stop.configure(state="disabled", text=t("stopping"))
-        self.lbl_caption.configure(text=t("cap_stopping").upper(), text_color=WARN)
+        return _job_ops.stop_job(self, sys.modules[__name__])
 
     def job_finished(self, kept_connection, ok, fail):
         stopped = self.worker.stop_event.is_set()
