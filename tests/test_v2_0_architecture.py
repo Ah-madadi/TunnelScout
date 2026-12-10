@@ -1320,20 +1320,19 @@ def test_shift_click_sort_breaks_ties_in_best_and_starred_tables(real_app):
 
 
 @needs_display
-def test_smart_rank_is_available_across_all_three_route_tabs(real_app):
-    assert real_app.__dict__.get("btn_results_smart") is not None
-    assert real_app.__dict__.get("btn_best_smart") is not None
-    assert real_app.__dict__.get("btn_starred_smart") is not None
+def test_unsorted_default_uses_smart_rank_across_all_three_route_tabs(real_app):
+    assert "btn_results_smart" not in real_app.__dict__
+    assert "btn_best_smart" not in real_app.__dict__
+    assert "btn_starred_smart" not in real_app.__dict__
 
     saved_results = list(real_app.results)
     saved_starred = list(real_app.starred)
     saved_res_state = (
-        real_app.sort_col, real_app.sort_desc, list(real_app.sort_specs), real_app.results_smart,
+        real_app.sort_col, real_app.sort_desc, list(real_app.sort_specs),
         real_app.entry_search.get(), real_app.result_filter, real_app.network_only,
     )
     saved_st_state = (
-        real_app.starred_sort_col, real_app.starred_sort_desc,
-        list(real_app.starred_sort_specs), real_app.starred_smart,
+        real_app.starred_sort_col, real_app.starred_sort_desc, list(real_app.starred_sort_specs),
     )
     saved_best_state = (real_app.best_sort_col, real_app.best_sort_desc, list(real_app.best_sort_specs))
     try:
@@ -1348,14 +1347,36 @@ def test_smart_rank_is_available_across_all_three_route_tabs(real_app):
             {"id": 12, "city": "HealthyBest", "node": "c", "country": "US", "proto": "wg", "port": 80,
              "status": "SUCCESS", "duration": 5.0, "ping": 180.0, "loss": 0.0, "speed_mbps": 8.0},
         ]
-        real_app.results_smart = False
         real_app.sort_col, real_app.sort_desc, real_app.sort_specs = None, False, []
-        real_app.toggle_results_smart_rank()
-        assert real_app.results_smart is True
-        # Smart Rank puts tier-0 HealthyBest (id 12) before degraded FastBadLoss (10) and failed Timed (11).
+        real_app.render_results()
+        # Unsorted Results defaults to Smart Rank: tier-0 HealthyBest (12) -> degraded (10) -> failed (11).
         assert list(real_app.tree.get_children()) == ["12", "10", "11"]
+
+        # 3rd-click cycle returns to Smart Rank automatically.
         real_app.on_sort("ping")
-        assert real_app.results_smart is False
+        assert list(real_app.tree.get_children()) == ["10", "12", "11"]
+        real_app.on_sort("ping")
+        real_app.on_sort("ping")
+        assert real_app.sort_col is None and list(real_app.tree.get_children()) == ["12", "10", "11"]
+
+        # Real Shift+Click heading handler appends secondary & tertiary columns in a single click.
+        class HeadingTreeStub:
+            def identify_region(self, x, y):
+                return "heading"
+
+            def identify_column(self, x):
+                return f"#{x}"
+
+            def column(self, cid, opt):
+                return {"#1": "loss", "#2": "speed"}[cid]
+
+        real_app.on_sort("ping")
+        evt_loss = type("E", (), {"x": 1, "y": 5})()
+        evt_speed = type("E", (), {"x": 2, "y": 5})()
+        assert real_app._on_heading_shift_click(evt_loss, HeadingTreeStub(), real_app.on_sort) == "break"
+        assert real_app.sort_specs == [("ping", False), ("loss", False)]
+        assert real_app._on_heading_shift_click(evt_speed, HeadingTreeStub(), real_app.on_sort) == "break"
+        assert real_app.sort_specs == [("ping", False), ("loss", False), ("speed", True)]
 
         real_app.starred = [
             {"city": "Untested", "node": "u", "country": "US", "proto": "udp", "port": 53},
@@ -1364,26 +1385,19 @@ def test_smart_rank_is_available_across_all_three_route_tabs(real_app):
             {"city": "Clean", "node": "c", "country": "DE", "proto": "wg", "port": 80,
              "status": "SUCCESS", "ping": 150, "loss": 0, "speed_mbps": 5.0},
         ]
-        real_app.starred_smart = False
         real_app.starred_sort_col, real_app.starred_sort_desc, real_app.starred_sort_specs = None, False, []
-        real_app.toggle_starred_smart_rank()
-        assert real_app.starred_smart is True
+        real_app.render_starred()
+        # Unsorted Starred defaults to Smart Rank: healthy Clean (2) -> Lossy (1) -> Untested (0).
         assert list(real_app.starred_tree.get_children()) == ["2", "1", "0"]
-
-        real_app.on_best_sort("country")
-        assert real_app.best_sort_col == "country"
-        real_app.reset_best_smart_rank()
-        assert real_app.best_sort_col is None and real_app.best_sort_specs == []
     finally:
         real_app.results = saved_results
         real_app.starred = saved_starred
-        (real_app.sort_col, real_app.sort_desc, real_app.sort_specs, real_app.results_smart,
+        (real_app.sort_col, real_app.sort_desc, real_app.sort_specs,
          sq, real_app.result_filter, real_app.network_only) = saved_res_state
         real_app.entry_search.delete(0, "end")
         if sq:
             real_app.entry_search.insert(0, sq)
-        (real_app.starred_sort_col, real_app.starred_sort_desc,
-         real_app.starred_sort_specs, real_app.starred_smart) = saved_st_state
+        real_app.starred_sort_col, real_app.starred_sort_desc, real_app.starred_sort_specs = saved_st_state
         real_app.best_sort_col, real_app.best_sort_desc, real_app.best_sort_specs = saved_best_state
         real_app.render_data()
 

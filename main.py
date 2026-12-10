@@ -730,12 +730,9 @@ class App(ctk.CTk):
         self.best_sort_col = None
         self.best_sort_desc = False
         self.best_sort_specs = []
-        self.results_smart = False
         self.starred_sort_col = None
         self.starred_sort_desc = False
         self.starred_sort_specs = []
-        self.starred_smart = False
-        self._heading_shift = False
         self.result_filter = "All"
         self.view = "Results"
         # Tables that were changed while hidden. Rebuilding a Treeview nobody is looking at costs
@@ -1755,13 +1752,6 @@ class App(ctk.CTk):
             command=self.toggle_network_filter)
         self.btn_net_filter.pack(side=start(), padx=pads(6, 0))
         Tooltip(self.btn_net_filter, t("this_network_tip"))
-        self.btn_results_smart = ctk.CTkButton(
-            self.results_tools, text=t("smart_rank"), height=28, corner_radius=14, border_width=1,
-            width=self.text_width(t("smart_rank"), sans(11)) + 22, font=sans(11),
-            fg_color="transparent", border_color=BORDER_2, text_color=TEXT_2, hover_color=HOVER,
-            command=self.toggle_results_smart_rank)
-        self.btn_results_smart.pack(side=start(), padx=pads(6, 0))
-        Tooltip(self.btn_results_smart, t("smart_rank_tip"))
         self.log_tools = frame(tb, fg_color=CARD)
         ghost_button(self.log_tools, t("copy"), self.copy_log, width=self.text_width(t("copy"), sans(12)) + 28,
                      height=30).pack(side=end())
@@ -1780,13 +1770,6 @@ class App(ctk.CTk):
         self.sw_best_country.pack(side=start())
         if self.best_per_country:
             self.sw_best_country.select()
-        self.btn_best_smart = ctk.CTkButton(
-            self.best_tools, text=t("smart_rank"), height=28, corner_radius=14, border_width=1,
-            width=self.text_width(t("smart_rank"), sans(11)) + 22, font=sans(11),
-            fg_color=ACCENT_SOFT, border_color=ACCENT_LINE, text_color=TEXT, hover_color=HOVER,
-            command=self.reset_best_smart_rank)
-        self.btn_best_smart.pack(side=start(), padx=pads(10, 0))
-        Tooltip(self.btn_best_smart, t("smart_rank_tip"))
         self.btn_next_faster = ctk.CTkButton(
             self.best_tools, text=t("next_faster"), command=self.switch_faster_route,
             width=self.text_width(t("next_faster"), sans(12)) + 30, height=30,
@@ -1808,13 +1791,6 @@ class App(ctk.CTk):
             border_color=GOOD, text_color=GOOD_TEXT, font=sans(12, True))
         self.btn_connect_best.pack(side=start(), padx=pads(8, 0))
         Tooltip(self.btn_connect_best, t("connect_best_tip"))
-        self.btn_starred_smart = ctk.CTkButton(
-            self.starred_tools, text=t("smart_rank"), height=28, corner_radius=14, border_width=1,
-            width=self.text_width(t("smart_rank"), sans(11)) + 22, font=sans(11),
-            fg_color="transparent", border_color=BORDER_2, text_color=TEXT_2, hover_color=HOVER,
-            command=self.toggle_starred_smart_rank)
-        self.btn_starred_smart.pack(side=start(), padx=pads(8, 0))
-        Tooltip(self.btn_starred_smart, t("smart_rank_tip"))
         ghost_button(self.starred_tools, t("export_starred"), self.export_starred,
                      width=self.text_width(t("export_starred"), sans(12)) + 28,
                      height=30).pack(side=end(), padx=pads(0, 6))
@@ -1864,8 +1840,9 @@ class App(ctk.CTk):
         self.log_box.tag_config("HEADER", foreground=ACCENT, font=mono(10, True))
         self.views["Log"] = lf
 
-        for tree in (self.tree, self.best_tree, self.starred_tree):
-            tree.bind("<Button-1>", lambda e, tr=tree: self._track_heading_shift(e, tr), add="+")
+        for tree, sort_fn in ((self.tree, self.on_sort), (self.best_tree, self.on_best_sort),
+                              (self.starred_tree, self.on_starred_sort)):
+            tree.bind("<Shift-Button-1>", lambda e, tr=tree, cb=sort_fn: self._on_heading_shift_click(e, tr, cb))
             tree.bind("<Double-1>", lambda _e, tr=tree: self.connect_selected(tr))
             tree.bind("<Button-3>", lambda e, tr=tree: self.show_row_menu(e, tr))
             if platform.system() == "Darwin":
@@ -2295,31 +2272,23 @@ class App(ctk.CTk):
             return r["speed_mbps"] if r.get("speed_mbps") is not None else -1.0
         return r["ping"] if r.get("ping") is not None else float("inf")
 
-    def _track_heading_shift(self, event, tree):
-        if tree.identify_region(event.x, event.y) == "heading":
-            self._heading_shift = bool(event.state & 0x1)
-        else:
-            self._heading_shift = False
+    def _on_heading_shift_click(self, event, tree, sort_fn):
+        """Appends or toggles a secondary sort column in one Shift+Left-Click on any header."""
+        if tree.identify_region(event.x, event.y) != "heading":
+            return None
+        col_id = tree.identify_column(event.x)
+        if not col_id:
+            return None
+        col = "#0" if col_id == "#0" else tree.column(col_id, "id")
+        if col:
+            sort_fn(col, add=True)
+        return "break"
 
-    def _consume_heading_shift(self, add):
-        if add is not None:
-            return bool(add)
-        return bool(self.__dict__.pop("_heading_shift", False))
+    def on_starred_sort(self, col, add=False):
+        _views.on_starred_sort(self, col, add=bool(add))
 
-    def on_starred_sort(self, col, add=None):
-        _views.on_starred_sort(self, col, add=self._consume_heading_shift(add))
-
-    def on_best_sort(self, col, add=None):
-        _views.on_best_sort(self, col, add=self._consume_heading_shift(add))
-
-    def toggle_results_smart_rank(self):
-        _views.toggle_results_smart_rank(self)
-
-    def reset_best_smart_rank(self):
-        _views.reset_best_smart_rank(self)
-
-    def toggle_starred_smart_rank(self):
-        _views.toggle_starred_smart_rank(self)
+    def on_best_sort(self, col, add=False):
+        _views.on_best_sort(self, col, add=bool(add))
 
     def render_best(self):
         _views.render_best(self)
@@ -2405,8 +2374,8 @@ class App(ctk.CTk):
             tree.selection_set(tuple(rows))
         return "break"
 
-    def on_sort(self, col, add=None):
-        _views.on_sort(self, col, add=self._consume_heading_shift(add))
+    def on_sort(self, col, add=False):
+        _views.on_sort(self, col, add=bool(add))
 
     def build_row_menu(self, connect_label, connect_ok, test_label, star_label):
         _views.build_row_menu(self, connect_label, connect_ok, test_label, star_label)
