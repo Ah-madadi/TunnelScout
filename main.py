@@ -840,13 +840,15 @@ class App(ctk.CTk):
         self.apply_config_to_ui(self.last_settings)
         self.reload_results_table()
         self.refresh_cli_status()
-        # Delayed so the window is on screen first: the read is on a thread, but the CLI's cold
-        # start would still compete with the first paint.
-        self.refresh_windscribe_state(delay_ms=1200)
+        self._started_at = time.monotonic()
+        self._last_focus_sync = 0.0
+        # Short delay so first paint lands cleanly; retries twice if cold CLI returns empty output.
+        self.refresh_windscribe_state(delay_ms=250, retries=2)
         self.probe_docker_async()
         self.refresh_locations_info()
         self.restore_window()
         self.bind_shortcuts()
+        self.bind("<FocusIn>", lambda _e: self._on_app_focus_in(), add="+")
         self.apply_sidebar_state()
 
         self.protocol("WM_DELETE_WINDOW", self.on_close)
@@ -860,7 +862,19 @@ class App(ctk.CTk):
             self.after(450, lambda: self.open_welcome_dialog(startup=True))
 
     # ---------------- Windscribe state (never on the Tk thread) ----------------
-    def refresh_windscribe_state(self, delay_ms=0):
+    def _on_app_focus_in(self):
+        """Refreshes Windscribe connection state when returning to the window from outside."""
+        if os.environ.get("PYTEST_CURRENT_TEST") or self.worker_running():
+            return
+        now = time.monotonic()
+        if now - self.__dict__.get("_started_at", now) < 3.0:
+            return
+        if now - self.__dict__.get("_last_focus_sync", 0.0) < 5.0:
+            return
+        self._last_focus_sync = now
+        self.refresh_windscribe_state(delay_ms=100)
+
+    def refresh_windscribe_state(self, delay_ms=0, retries=0):
         """Reads status on a daemon thread and paints whatever came back.
 
         Every CLI call here is seconds of blocking on a cold engine. Doing it inline is what made
@@ -873,6 +887,8 @@ class App(ctk.CTk):
         if self.__dict__.get("_ws_refreshing"):
             return                      # one read in flight is enough
         self._ws_refreshing = True
+        if retries > 0:
+            self._ws_retry_left = retries
 
         def work():
             try:
@@ -882,6 +898,9 @@ class App(ctk.CTk):
             self.post(self._apply_windscribe_state, state)
 
         def start():
+            if self.worker.running:
+                self._ws_refreshing = False
+                return
             threading.Thread(target=work, daemon=True).start()
 
         if delay_ms:
@@ -894,6 +913,16 @@ class App(ctk.CTk):
         self._ws_refreshing = False
         if not hasattr(self, "btn_firewall"):
             return
+        unreadable = ("raw" in state and not (state.get("raw") or "").strip())
+        if unreadable:
+            left = self.__dict__.get("_ws_retry_left", 0)
+            if left > 0:
+                self._ws_retry_left = left - 1
+                self.refresh_windscribe_state(delay_ms=2000)
+                return
+        else:
+            self._ws_retry_left = 0
+
         connected = bool(state.get("connected"))
         firewall = state.get("firewall")
 
@@ -905,7 +934,8 @@ class App(ctk.CTk):
                 text_color=GOOD if firewall else TEXT_2)
         self._firewall_on = firewall
 
-        self.btn_rotate_ip.configure(state="normal" if connected else "disabled")
+        if not unreadable:
+            self.btn_rotate_ip.configure(state="normal" if connected else "disabled")
 
         parts = []
         if state.get("ip"):
@@ -916,7 +946,8 @@ class App(ctk.CTk):
 
         # Sync the header connected pill when no test run owns the client, so opening the app
         # while already connected shows immediately in the top bar without triggering recursion.
-        if not self.worker_running() and hasattr(self, "lbl_conn"):
+        # An unreadable empty CLI output must never clear an existing connected banner.
+        if not unreadable and not self.worker_running() and hasattr(self, "lbl_conn"):
             if connected:
                 srv = (state.get("server") or "").strip()
                 proto = (state.get("protocol") or "").strip()
@@ -3415,6 +3446,9 @@ class App(ctk.CTk):
             self.log_message("Job finished (connection kept).", "HEADER")
             self.toast(t("connected_to", x=kept_connection), "success")
             self.refresh_locations_quietly()   # a live tunnel is the only reliable moment to fetch
+            refresh_ws = getattr(type(self), "refresh_windscribe_state", None) or self.__dict__.get("refresh_windscribe_state")
+            if callable(refresh_ws):
+                self.refresh_windscribe_state(delay_ms=400)
         else:
             self.log_message("Job finished.", "HEADER")
             if not stopped and self.results:
@@ -3479,6 +3513,9 @@ class App(ctk.CTk):
                 arm(self, r)
             self.toast(t("connected_via", w=where, r=route), "success")
             self.refresh_locations_quietly()
+            refresh_ws = getattr(type(self), "refresh_windscribe_state", None) or self.__dict__.get("refresh_windscribe_state")
+            if callable(refresh_ws):
+                self.refresh_windscribe_state(delay_ms=400)
         else:
             self.toast(t("could_not_connect", w=where, r=route), "error")
         self.render_hero()

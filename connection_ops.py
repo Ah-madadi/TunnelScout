@@ -248,6 +248,8 @@ def disconnect_finished(app, host, done):
     if done:
         app._active_route = None
         app.set_connected(None)
+        if callable(getattr(app, "refresh_windscribe_state", None)):
+            app.refresh_windscribe_state(delay_ms=400)
     app.toast(
         host.t("disconnected") if done else host.t("could_not_disconnect"),
         "info" if done else "error",

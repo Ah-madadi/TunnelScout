@@ -87,6 +87,7 @@ def test_apply_windscribe_state_syncs_connected_banner_and_awg_badge():
         _running = False
 
         def __init__(self):
+            self._ws_retry_left = 1
             self.btn_firewall = DummyWidget()
             self.btn_rotate_ip = DummyWidget()
             self.lbl_ws_state = DummyWidget()
@@ -329,3 +330,57 @@ def test_set_result_speed_and_result_values():
     assert app.rendered == 1
     assert app.results[0]["speed_mbps"] == 6.4
     assert "6.4" in app.result_values(app.results[0])[-1]
+
+
+def test_unreadable_status_retries_without_clearing_connected_and_tray_restore_refreshes():
+    class DummyWidget:
+        def __init__(self):
+            self.props = {}
+            self.visible = True
+
+        def configure(self, **kw):
+            self.props.update(kw)
+
+        def grid(self):
+            self.visible = True
+
+        def grid_remove(self):
+            self.visible = False
+
+    class DummyApp:
+        _apply_windscribe_state = main.App._apply_windscribe_state
+        _ws_refreshing = True
+        _ws_retry_left = 1
+        connected_to = "Miami - Vice · stealth:587"
+
+        def __init__(self):
+            self._ws_retry_left = 1
+            self.btn_firewall = DummyWidget()
+            self.btn_rotate_ip = DummyWidget()
+            self.lbl_ws_state = DummyWidget()
+            self.lbl_conn = DummyWidget()
+            self.retries = []
+
+        def worker_running(self):
+            return False
+
+        def refresh_windscribe_state(self, delay_ms=0, retries=0):
+            self.retries.append((delay_ms, retries))
+
+        def deiconify(self):
+            pass
+
+        def lift(self):
+            pass
+
+        def focus_force(self):
+            pass
+
+    app = DummyApp()
+    app._apply_windscribe_state({"raw": "", "connected": False})
+    assert app.connected_to == "Miami - Vice · stealth:587"
+    assert app.retries == [(2000, 0)]
+
+    import window_ops
+    window_ops.show_from_tray(app)
+    assert app.retries[-1] == (150, 0)

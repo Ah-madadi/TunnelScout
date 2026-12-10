@@ -237,6 +237,8 @@ def show_from_tray(app):
         app.focus_force()
     except Exception:
         pass
+    if callable(getattr(app, "refresh_windscribe_state", None)):
+        app.refresh_windscribe_state(delay_ms=150)
 
 
 def tray_quick_find(app):
