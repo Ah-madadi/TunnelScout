@@ -21,6 +21,24 @@ throttled and you would otherwise have to test routes by hand.
 
 ## Features
 
+**New in 1.7:**
+
+- **Measured throughput, not just ping** – every run ends with a speed phase that measures the
+  tunnel over HTTPS. The reading appears as its own column in **Results**, **Best routes** and
+  **★ Starred**, and on the hero card, so a route that answers ping but crawls is visible as one.
+- **Switch faster** – in **Best routes**, move to the next-best working route in one click.
+  **Connect Best** no longer offers the route you are already on, so the button always means
+  "somewhere else".
+- **Network-aware routing** – each result is stamped with the internet connection it was recorded
+  on. The **This network** filter shows only what actually works where you are now, and the
+  fingerprint is refreshed automatically when the network changes.
+- **Auto-failover watchdog** – a safe 4-stage ladder: wait out Windscribe's own handshake, pause
+  while the base internet is down (so a dead ISP never marks healthy servers dead), retry the
+  same route once, then move to another protocol/port on the same server and another server in
+  the same country. It disarms itself the moment you disconnect by hand.
+- **Minimize to tray** – closing the window can leave TunnelScout running in the system tray.
+- **Optional Docker workers** – spread a sweep across 1–4 parallel Docker containers. Off by
+  default: at **1** everything runs locally, exactly as before.
 - **Quick Find (one click)** – tries the server+protocol pairs that have carried traffic
   before first, then sweeps the rest with the protocols that survive on your network, and
   stays connected on the first that works. It searches **every**
@@ -35,7 +53,7 @@ throttled and you would otherwise have to test routes by hand.
 - **Automatic testing** – city × protocol × port, with WireGuard, IKEv2, UDP, TCP, Stealth and WStunnel.
 - **Ping & real traffic verification** – measures ping and packet loss through the active tunnel, distinguishing genuine working tunnels from routes that connect and immediately drop (`Dropped`).
 - **Smarter connection verdict** – tracks Windscribe's own tunnel-check progress instead of cutting off slow-but-working handshakes at an arbitrary timeout.
-- **Best routes & ★ Starred tab** – live leaderboard of fastest working routes plus a dedicated **★ Starred** tab to save routes (`server + proto:port`), re-check them with **Test Starred**, sort by status/ping/recency, or **Export / Import** JSON backups.
+- **Best routes & ★ Starred tab** – live leaderboard of fastest working routes plus a dedicated **★ Starred** tab to save routes (`server + proto:port`), re-check them with **Test Starred**, or **Export / Import** JSON backups. Every column in all three tables sorts on click (ascending → descending → original order), with missing readings kept at the bottom rather than floating to the top, and the ★ Starred tab also carries packet loss and a compact *tested* time.
 - **Automatic Free/Pro handling** – the client reports which servers the signed-in account can use, so a Free account skips paid-only nodes instead of recording them as unavailable. Nothing to toggle. Favourites can still be filtered, and synced from the client with **Sync with Windscribe**.
 - **Multi-select & dynamic context menu** – `Shift`/`Ctrl`-click or `Ctrl+A` (layout-independent, works on Persian/Russian keyboards too) to test, star/unstar, or copy multiple routes at once.
 
