@@ -1842,10 +1842,14 @@ class App(ctk.CTk):
 
         for tree, sort_fn in ((self.tree, self.on_sort), (self.best_tree, self.on_best_sort),
                               (self.starred_tree, self.on_starred_sort)):
+            # Plain single/double/triple clicks on headings sort immediately on press (matching
+            # Shift+Click) so rapid clicks never get swallowed by Treeview's DoubleClick binding.
+            for seq in ("<Button-1>", "<Triple-Button-1>"):
+                tree.bind(seq, lambda e, tr=tree, cb=sort_fn: self._on_heading_click(e, tr, cb), add="+")
             for seq in ("<Shift-Button-1>", "<Shift-Double-Button-1>", "<Shift-Triple-Button-1>"):
-                tree.bind(seq, lambda e, tr=tree, cb=sort_fn: self._on_heading_shift_click(e, tr, cb))
-            tree.bind("<Double-1>", lambda e, tr=tree: self.connect_selected(tr)
-                      if tr.identify_region(e.x, e.y) != "heading" else "break")
+                tree.bind(seq, lambda e, tr=tree, cb=sort_fn: self._on_heading_click(e, tr, cb, add=True))
+            tree.bind("<Double-1>", lambda e, tr=tree, cb=sort_fn: self._on_heading_click(e, tr, cb)
+                      if tr.identify_region(e.x, e.y) == "heading" else self.connect_selected(tr))
             tree.bind("<Button-3>", lambda e, tr=tree: self.show_row_menu(e, tr))
             if platform.system() == "Darwin":
                 tree.bind("<Button-2>", lambda e, tr=tree: self.show_row_menu(e, tr))
@@ -2274,17 +2278,22 @@ class App(ctk.CTk):
             return r["speed_mbps"] if r.get("speed_mbps") is not None else -1.0
         return r["ping"] if r.get("ping") is not None else float("inf")
 
-    def _on_heading_shift_click(self, event, tree, sort_fn):
-        """Appends or toggles a secondary sort column in one Shift+Left-Click on any header."""
+    def _on_heading_click(self, event, tree, sort_fn, add=False):
+        """Triggers heading sort immediately on click press regardless of click speed."""
         if tree.identify_region(event.x, event.y) != "heading":
             return None
         col_id = tree.identify_column(event.x)
         if not col_id:
-            return None
+            return "break"
         col = "#0" if col_id == "#0" else tree.column(col_id, "id")
         if col:
-            sort_fn(col, add=True)
+            shift_held = bool(add or (getattr(event, "state", 0) & 0x1))
+            sort_fn(col, add=shift_held)
         return "break"
+
+    def _on_heading_shift_click(self, event, tree, sort_fn):
+        """Appends or toggles a secondary sort column in one Shift+Left-Click on any header."""
+        return self._on_heading_click(event, tree, sort_fn, add=True)
 
     def on_starred_sort(self, col, add=False):
         _views.on_starred_sort(self, col, add=bool(add))

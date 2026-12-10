@@ -1284,6 +1284,23 @@ def test_connect_column_width_fits_sort_arrow_and_shift_double_click_is_bound(re
     assert res_time_w >= needed and best_time_w >= needed
     assert real_app.tree.bind("<Shift-Double-Button-1>")
     assert real_app.tree.bind("<Shift-Triple-Button-1>")
+    assert real_app.tree.bind("<Button-1>")
+    assert real_app.tree.bind("<Triple-Button-1>")
+
+    class PlainHeadingTreeStub:
+        def identify_region(self, x, y):
+            return "heading"
+
+        def identify_column(self, x):
+            return "#1"
+
+        def column(self, cid, opt):
+            return "ping"
+
+    seen = []
+    evt = type("E", (), {"x": 1, "y": 5, "state": 0})()
+    assert real_app._on_heading_click(evt, PlainHeadingTreeStub(), lambda c, add=False: seen.append((c, add))) == "break"
+    assert seen == [("ping", False)]
 
 
 @needs_display
