@@ -70,7 +70,7 @@ def _cycle_multi_sort(specs, clicked_col, add=False):
     """Updates an ordered list of *(col, desc)* sort specs.
 
     Plain click replaces with a 3-state single-column cycle; Shift+Click (*add=True*) appends a
-    secondary tie-breaker, flips it on the second Shift+Click, and removes it on the third.
+    tie-breaker or toggles an existing column's direction cleanly without touching other columns.
     """
     specs = list(specs or ())
     default_desc = clicked_col == "speed"
@@ -82,10 +82,7 @@ def _cycle_multi_sort(specs, clicked_col, add=False):
         return [(nc, nd)] if nc else []
     for idx, (col, desc) in enumerate(specs):
         if col == clicked_col:
-            if desc == default_desc:
-                specs[idx] = (col, not default_desc)
-            else:
-                specs.pop(idx)
+            specs[idx] = (col, not desc)
             return specs
     specs.append((clicked_col, default_desc))
     return specs

@@ -664,17 +664,17 @@ def failure_suffix(reason):
 
 class App(ctk.CTk):
     # (key, title string, width, numeric)
-    RESULT_COLUMNS = [("#0", "col_location", 200, False), ("country", "col_country", 115, False),
+    RESULT_COLUMNS = [("#0", "col_location", 174, False), ("country", "col_country", 115, False),
                       ("route", "col_route", 112, False), ("status", "col_result", 110, False),
-                      ("time", "col_connect", 66, True), ("ping", "col_ping", 68, True),
-                      ("loss", "col_loss", 56, True), ("speed", "col_speed", 76, True)]
-    BEST_COLUMNS = [("#0", "col_location", 240, False), ("country", "col_country", 120, False),
+                      ("time", "col_connect", 86, True), ("ping", "col_ping", 68, True),
+                      ("loss", "col_loss", 64, True), ("speed", "col_speed", 76, True)]
+    BEST_COLUMNS = [("#0", "col_location", 220, False), ("country", "col_country", 120, False),
                     ("route", "col_route", 114, False), ("ping", "col_ping", 72, True),
-                    ("loss", "col_loss", 60, True), ("time", "col_connect", 74, True),
+                    ("loss", "col_loss", 66, True), ("time", "col_connect", 88, True),
                     ("speed", "col_speed", 76, True)]
-    STARRED_COLUMNS = [("#0", "col_location", 200, False), ("country", "col_country", 100, False),
+    STARRED_COLUMNS = [("#0", "col_location", 192, False), ("country", "col_country", 100, False),
                        ("route", "col_route", 114, False), ("status", "col_result", 100, False),
-                       ("ping", "col_ping", 68, True), ("loss", "col_loss", 56, True),
+                       ("ping", "col_ping", 68, True), ("loss", "col_loss", 64, True),
                        ("speed", "col_speed", 72, True), ("tested", "col_tested", 104, True)]
     SORT_KEYS = {
         "#0": lambda r: (r["city"].lower(), r["node"].lower()),
@@ -1842,8 +1842,10 @@ class App(ctk.CTk):
 
         for tree, sort_fn in ((self.tree, self.on_sort), (self.best_tree, self.on_best_sort),
                               (self.starred_tree, self.on_starred_sort)):
-            tree.bind("<Shift-Button-1>", lambda e, tr=tree, cb=sort_fn: self._on_heading_shift_click(e, tr, cb))
-            tree.bind("<Double-1>", lambda _e, tr=tree: self.connect_selected(tr))
+            for seq in ("<Shift-Button-1>", "<Shift-Double-Button-1>", "<Shift-Triple-Button-1>"):
+                tree.bind(seq, lambda e, tr=tree, cb=sort_fn: self._on_heading_shift_click(e, tr, cb))
+            tree.bind("<Double-1>", lambda e, tr=tree: self.connect_selected(tr)
+                      if tr.identify_region(e.x, e.y) != "heading" else "break")
             tree.bind("<Button-3>", lambda e, tr=tree: self.show_row_menu(e, tr))
             if platform.system() == "Darwin":
                 tree.bind("<Button-2>", lambda e, tr=tree: self.show_row_menu(e, tr))

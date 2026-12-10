@@ -1266,15 +1266,24 @@ def test_shift_click_multi_column_sort_cycles_and_breaks_ties():
     # Shift+Click second column appends it as a tie-breaker (#2).
     specs = views._cycle_multi_sort(specs, "loss", add=True)
     assert specs == [("ping", False), ("loss", False)]
-    # Second Shift+Click on secondary flips its direction.
+    # Second and subsequent Shift+Clicks on secondary only flip its direction cleanly without disturbing #1.
     specs = views._cycle_multi_sort(specs, "loss", add=True)
     assert specs == [("ping", False), ("loss", True)]
-    # Third Shift+Click on secondary removes only that secondary column.
     specs = views._cycle_multi_sort(specs, "loss", add=True)
-    assert specs == [("ping", False)]
+    assert specs == [("ping", False), ("loss", False)]
     # Plain click while multi-sorting replaces with the newly clicked column.
     specs = views._cycle_multi_sort([("ping", False), ("loss", False)], "speed", add=False)
     assert specs == [("speed", True)]
+
+
+@needs_display
+def test_connect_column_width_fits_sort_arrow_and_shift_double_click_is_bound(real_app):
+    needed = real_app.text_width("Connect  ↓2", main.sans(11, True)) + 20
+    res_time_w = next(w for k, _, w, _ in main.App.RESULT_COLUMNS if k == "time")
+    best_time_w = next(w for k, _, w, _ in main.App.BEST_COLUMNS if k == "time")
+    assert res_time_w >= needed and best_time_w >= needed
+    assert real_app.tree.bind("<Shift-Double-Button-1>")
+    assert real_app.tree.bind("<Shift-Triple-Button-1>")
 
 
 @needs_display
