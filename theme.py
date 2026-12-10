@@ -46,6 +46,8 @@ BAD_TEXT = "#FFB4B4"
 BAD_HOVER = "#3A1C1F"
 REC_BG = "#111A22"
 REC_LINE = "#23364A"
+CONN_BG = "#0E2238"
+CONN_LINE = "#3B8CE6"
 
 # Chrome that used to be a hex literal at its call site. Named so both palettes can
 # carry it, and so the high-contrast theme does not inherit dark-theme greys.
@@ -84,6 +86,7 @@ _HIGH_CONTRAST_THEME = {
     "BAD": "#FF5C5C", "BAD_SOFT": "#2A0000", "BAD_LINE": "#FF5C5C", "BAD_TEXT": "#FFB0B0",
     "BAD_HOVER": "#4A0000",
     "REC_BG": "#001A26", "REC_LINE": "#58C4FF",
+    "CONN_BG": "#001E36", "CONN_LINE": "#58C4FF",
     "SCOPE_BOX": "#0A0A0A", "SCOPE_LINE": "#7A7A7A",
     "SEG_SELECTED": "#103A52", "SEG_HOVER": "#58C4FF",
     "ICON_BOX": "#000000", "ICON_LINE": "#58C4FF",

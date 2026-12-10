@@ -259,10 +259,11 @@ def open_welcome_dialog(app, startup=False):
     )
     btn_support.pack(fill="x", padx=14, pady=(10, 12))
 
-    # Footer: don't-show toggle + Get Started button.
+    # Footer: don't-show toggle (always starts unchecked unless explicitly ticked by user).
     foot = host.frame(d)
     foot.pack(fill="x", padx=20, pady=(0, 16))
-    dont_show = ctk.BooleanVar(value=bool(app.config_data.get("welcome_seen")) or bool(startup))
+    dont_show = ctk.BooleanVar(value=False)
+    d._dont_show_var = dont_show
     ctk.CTkCheckBox(
         foot, text=host.vis(host.t("welcome_dont_show")), variable=dont_show, font=host.sans(11),
         text_color=host.TEXT_2, checkbox_width=18, checkbox_height=18,

@@ -51,7 +51,7 @@ from theme import (ACCENT, ACCENT_HOVER, ACCENT_LINE, ACCENT_SOFT,  # noqa: F401
                     # host, and that host is this module. Without the import the entrypoint
                     # namespace never has them: AttributeError on 'CHIP' at startup.
                     BAD_SOFT, BAD_TEXT, BG, BORDER, BORDER_2, CARD, CHIP, CHIP_TEXT,  # noqa: F401
-                    DEEP,                    DIM,
+                    CONN_BG, CONN_LINE, DEEP, DIM,
                     GOOD, GOOD_HOVER, GOOD_LINE, GOOD_SOFT, GOOD_TEXT, HOVER, ICON_BOX,
                     ICON_LINE, INPUT, MUTED, ON_ACCENT, REC_BG, REC_LINE, ROW, ROW_ALT,
                     SCOPE_BOX, SCOPE_LINE, SEG_HOVER, SEG_SELECTED, SELECTED, SIDEBAR, TEXT,
@@ -931,6 +931,8 @@ class App(ctk.CTk):
                 self.lbl_conn.grid_remove()
                 if hasattr(self, "_update_tray_tooltip"):
                     self._update_tray_tooltip(None)
+            if "rec_card" in self.__dict__:
+                self.render_hero()
 
     def toggle_firewall(self):
         """Flips the firewall in a thread; the button only reports what came back."""
@@ -1696,41 +1698,244 @@ class App(ctk.CTk):
 
     def build_rec_card(self, parent):
         c = card(parent, fg_color=REC_BG, border_color=REC_LINE, corner_radius=16)
-        c.grid_columnconfigure(gcol(0, 3), weight=1)
+        c.grid_columnconfigure(gcol(0, 4), weight=1)
+        c.grid_columnconfigure(gcol(1, 4), weight=0)
+        c.grid_columnconfigure(gcol(2, 4), weight=0)
         c.grid_columnconfigure(gcol(3, 4), weight=0)
-        self.lbl_rec_flag_bg = tk.Label(c, bg=REC_BG, bd=0, highlightthickness=0)
-        info = frame(c, fg_color=REC_BG)
-        info.grid(row=0, column=gcol(0, 3), sticky=a_start(), padx=24, pady=22)
-        caps(info, t("best_route_caption"), ACCENT).pack(anchor=a_start())
-        self.lbl_rec_name = label(info, "", 26, bold=True)
-        self.lbl_rec_name.pack(anchor=a_start(), pady=(4, 0))
-        sub = frame(info, fg_color=REC_BG)
-        sub.pack(anchor=a_start(), pady=(4, 0))
-        self.lbl_rec_flag = tk.Label(sub, bg=REC_BG, bd=0, highlightthickness=0)
-        self.lbl_rec_country = label(sub, "", 12, TEXT_2)
-        self.lbl_rec_country.pack(side=start())
-        self.lbl_rec_route = chip(sub)
-        self.lbl_rec_route.pack(side=start(), padx=pads(8, 0))
-        stats = frame(c, fg_color=REC_BG)
-        stats.grid(row=0, column=gcol(1, 3), padx=pads(0, 28))
-        self.rec_stats = {}
-        for i, (key, text) in enumerate((("ping", "ping"), ("loss", "loss"), ("time", "connect_time"), ("speed", "col_speed"))):
-            f = frame(stats, fg_color=REC_BG)
-            f.grid(row=0, column=gcol(i, 4), padx=pads(0 if i == 0 else 22, 0))
-            label(f, t(text), 11, MUTED).pack(anchor=a_start())
-            v = label(f, "", font=mono(22, True))
-            v.pack(anchor=a_start())
-            self.rec_stats[key] = v
-        self.btn_rec_connect = primary_button(c, t("connect_btn"), lambda: self.connect_result(self.best_result()),
-                                              width=max(130, self.text_width(t("connect_btn"), sans(13, True)) + 40),
-                                              height=46)
-        self.btn_rec_connect.grid(row=0, column=gcol(2, 3), padx=pads(0, 24))
-        self.btn_rec_star = ctk.CTkButton(c, text=t("star_btn"), command=lambda: self.toggle_favourite(self.best_result()),
-                                          height=46, width=max(150, self.text_width(t("starred_btn"), sans(12, True)) + 44),
-                                          corner_radius=9, border_width=1, font=sans(12, True))
-        self.btn_rec_star.grid(row=0, column=gcol(3, 4), padx=pads(0, 24))
+        c.grid_rowconfigure(0, weight=1)
+
+        self._hero_route = None
+        self._hero_connected = False
+        self._hero_state = {
+            "connected": False,
+            "name": "",
+            "country": "",
+            "route": "",
+            "flag_wide": None,
+            "flag_small": None,
+            "stats": {k: ("–", TEXT) for k in ("ping", "loss", "time", "speed")},
+        }
+
+        self.rec_canvas = tk.Canvas(c, bg=REC_BG, bd=0, highlightthickness=0, height=118)
+        self.rec_canvas.grid(row=0, column=0, columnspan=4, sticky="nsew", padx=8, pady=6)
+        tk.Misc.lower(self.rec_canvas)
+        self.rec_canvas.bind("<Configure>", lambda _e: self._redraw_rec_hero(), add="+")
+
+        app_ref = self
+
+        class _HeroTextProxy:
+            def __init__(self, key, default_color):
+                self._key = key
+                self._color = default_color
+
+            def configure(self, **kw):
+                if "text" in kw:
+                    if self._key in app_ref._hero_state["stats"]:
+                        val, col = app_ref._hero_state["stats"][self._key]
+                        app_ref._hero_state["stats"][self._key] = (
+                            kw["text"], kw.get("text_color", col),
+                        )
+                    else:
+                        app_ref._hero_state[self._key] = kw["text"]
+                elif "text_color" in kw and self._key in app_ref._hero_state["stats"]:
+                    val, _ = app_ref._hero_state["stats"][self._key]
+                    app_ref._hero_state["stats"][self._key] = (val, kw["text_color"])
+                app_ref._redraw_rec_hero()
+
+            def cget(self, opt):
+                if opt == "text":
+                    if self._key in app_ref._hero_state["stats"]:
+                        return app_ref._hero_state["stats"][self._key][0]
+                    return app_ref._hero_state.get(self._key, "")
+                if opt == "text_color":
+                    if self._key in app_ref._hero_state["stats"]:
+                        return app_ref._hero_state["stats"][self._key][1]
+                    return self._color
+                return ""
+
+        class _HeroImageProxy:
+            def __init__(self, field):
+                self._field = field
+
+            def configure(self, **kw):
+                if "image" in kw:
+                    app_ref._hero_state[self._field] = kw["image"]
+                    app_ref._redraw_rec_hero()
+
+            def cget(self, opt):
+                if opt == "image":
+                    return app_ref._hero_state.get(self._field) or ""
+                return ""
+
+            def winfo_manager(self):
+                return "canvas" if app_ref._hero_state.get(self._field) is not None else ""
+
+        self.lbl_rec_name = _HeroTextProxy("name", TEXT)
+        self.lbl_rec_country = _HeroTextProxy("country", TEXT_2)
+        self.lbl_rec_route = _HeroTextProxy("route", CHIP_TEXT)
+        self.lbl_rec_flag = _HeroImageProxy("flag_small")
+        self.lbl_rec_flag_bg = _HeroImageProxy("flag_wide")
+        self.rec_stats = {
+            k: _HeroTextProxy(k, TEXT) for k in ("ping", "loss", "time", "speed")
+        }
+
+        btn_w = max(
+            130,
+            self.text_width(t("connect_btn"), sans(13, True)) + 40,
+            self.text_width(t("disconnect"), sans(13, True)) + 40,
+        )
+        self.btn_rec_connect = primary_button(
+            c, t("connect_btn"), self._on_hero_primary_action, width=btn_w, height=46
+        )
+        self.btn_rec_connect.grid(row=0, column=gcol(2, 4), padx=pads(0, 12), pady=34)
+        self.btn_rec_star = ctk.CTkButton(
+            c, text=t("star_btn"),
+            command=lambda: self.toggle_favourite(self.__dict__.get("_hero_route") or self.best_result()),
+            height=46, width=max(150, self.text_width(t("starred_btn"), sans(12, True)) + 44),
+            corner_radius=9, border_width=1, font=sans(12, True),
+        )
+        self.btn_rec_star.grid(row=0, column=gcol(3, 4), padx=pads(0, 22), pady=34)
         self.style_star_button(False)
         return c
+
+    def _on_hero_primary_action(self):
+        if self.__dict__.get("_hero_connected"):
+            self.disconnect_vpn()
+        else:
+            self.connect_result(self.__dict__.get("_hero_route") or self.best_result())
+
+    def set_hero_mode(self, connected):
+        """Switches Hero card between Windscribe-style blue connected mode and best-route mode."""
+        connected = bool(connected)
+        self._hero_connected = connected
+        if "_hero_state" in self.__dict__:
+            self._hero_state["connected"] = connected
+        bg = CONN_BG if connected else REC_BG
+        border = CONN_LINE if connected else REC_LINE
+        if "rec_card" in self.__dict__:
+            try:
+                self.rec_card.configure(fg_color=bg, border_color=border)
+            except (tk.TclError, AttributeError):
+                pass
+        if "btn_rec_connect" in self.__dict__:
+            try:
+                if connected:
+                    self.btn_rec_connect.configure(
+                        text=t("disconnect"),
+                        fg_color=ACCENT_SOFT, hover_color=HOVER,
+                        border_width=1, border_color=CONN_LINE, text_color=TEXT,
+                    )
+                else:
+                    self.btn_rec_connect.configure(
+                        text=t("connect_btn"),
+                        fg_color=ACCENT, hover_color=ACCENT_HOVER,
+                        border_width=0, text_color=ON_ACCENT,
+                    )
+            except (tk.TclError, AttributeError):
+                pass
+        self._redraw_rec_hero()
+
+    def _redraw_rec_hero(self):
+        """Paints the Hero background flag, Windscribe connected accent, title, and stats cleanly."""
+        canvas = self.__dict__.get("rec_canvas")
+        state = self.__dict__.get("_hero_state")
+        if canvas is None or state is None:
+            return
+        try:
+            w = canvas.winfo_width()
+            h = canvas.winfo_height()
+        except tk.TclError:
+            return
+        if w < 100:
+            w = 900
+        if h < 80:
+            h = 118
+
+        connected = bool(state.get("connected"))
+        bg = CONN_BG if connected else REC_BG
+        try:
+            canvas.configure(bg=bg)
+            canvas.delete("all")
+        except tk.TclError:
+            return
+
+        rtl = bool(i18n.RTL)
+        if connected:
+            # Windscribe-inspired blue glow bar and subtle header highlight when connected.
+            bar_x0, bar_x1 = (w - 6, w - 2) if rtl else (2, 6)
+            canvas.create_rectangle(bar_x0, 10, bar_x1, h - 10, fill=CONN_LINE, outline="")
+
+        wide = state.get("flag_wide")
+        if wide is not None:
+            try:
+                fx = (w - 8) if rtl else 8
+                canvas.create_image(fx, h // 2, image=wide, anchor="e" if rtl else "w")
+            except tk.TclError:
+                pass
+
+        pad_x = 18
+        anchor = "e" if rtl else "w"
+        x_start = (w - pad_x) if rtl else pad_x
+        cap_key = "connected_route_caption" if connected else "best_route_caption"
+        cap_color = GOOD if connected else ACCENT
+        canvas.create_text(
+            x_start, 20, text=vis(t(cap_key).upper()), anchor=anchor,
+            fill=cap_color, font=sans(10, True),
+        )
+        canvas.create_text(
+            x_start, 52, text=vis(state.get("name", "")), anchor=anchor,
+            fill=TEXT, font=sans(24, True),
+        )
+
+        # Inline mini flag + country + route chip on the bottom sub-line.
+        sub_y = 90
+        cur_x = x_start
+        badge = state.get("flag_small")
+        if badge is not None:
+            try:
+                canvas.create_image(cur_x, sub_y, image=badge, anchor=anchor)
+                cur_x += (-26 if rtl else 26)
+            except tk.TclError:
+                pass
+        country_txt = vis(state.get("country", ""))
+        if country_txt:
+            canvas.create_text(cur_x, sub_y, text=country_txt, anchor=anchor, fill=TEXT_2, font=sans(12))
+            cw = self.text_width(country_txt, sans(12))
+            cur_x += (-(cw + 12) if rtl else (cw + 12))
+        route_txt = (state.get("route") or "").strip()
+        if route_txt:
+            pill_txt = f" {route_txt} "
+            rw = self.text_width(pill_txt, mono(11)) + 10
+            px0, px1 = (cur_x - rw, cur_x) if rtl else (cur_x, cur_x + rw)
+            canvas.create_rectangle(px0, sub_y - 11, px1, sub_y + 11, fill=CHIP, outline="")
+            canvas.create_text((px0 + px1) // 2, sub_y, text=pill_txt, anchor="center", fill=CHIP_TEXT, font=mono(11))
+
+        # Four telemetry metrics cleanly aligned before the action buttons.
+        btn_reserve = 330
+        if "btn_rec_connect" in self.__dict__ and "btn_rec_star" in self.__dict__:
+            try:
+                btn_reserve = self.btn_rec_connect.winfo_reqwidth() + self.btn_rec_star.winfo_reqwidth() + 56
+            except tk.TclError:
+                pass
+        cols = (("ping", "ping"), ("loss", "loss"), ("time", "connect_time"), ("speed", "col_speed"))
+        col_step = 86
+        cols_total = col_step * len(cols)
+        if rtl:
+            sx = min(w - 340 - cols_total, btn_reserve + 18)
+            sx = max(btn_reserve + 14, sx)
+        else:
+            sx = max(350, w - btn_reserve - cols_total)
+        for i, (key, title_key) in enumerate(cols):
+            cx = sx + ((len(cols) - 1 - i) if rtl else i) * col_step
+            val_txt, val_col = state["stats"].get(key, ("–", TEXT))
+            canvas.create_text(
+                cx + (col_step - 10 if rtl else 0), 34, text=vis(t(title_key)),
+                anchor="e" if rtl else "w", fill=MUTED, font=sans(11),
+            )
+            canvas.create_text(
+                cx + (col_step - 10 if rtl else 0), 66, text=val_txt,
+                anchor="e" if rtl else "w", fill=val_col, font=mono(20, True),
+            )
 
     def style_star_button(self, starred):
         """Ghost while unstarred, amber once starred.
@@ -2113,19 +2318,19 @@ class App(ctk.CTk):
     def set_hero_flag(self, kind, country=None):
         """Applies or clears the subtle Hero background flag and inline badge for *kind* ('rec'|'live')."""
         d = self.__dict__
-        if kind == "rec":
-            bg_lbl = d.get("lbl_rec_flag_bg")
-            sm_lbl = d.get("lbl_rec_flag")
-            anchor_lbl = d.get("lbl_rec_country")
-            bg_relx = 0.65 if i18n.RTL else 0.35
-        else:
-            bg_lbl = d.get("lbl_target_flag_bg")
-            sm_lbl = d.get("lbl_target_flag")
-            anchor_lbl = d.get("lbl_target_sub")
-            bg_relx = 0.42 if i18n.RTL else 0.58
-
         wide = self.get_flag_image(country, small=False) if country else None
         badge = self.get_flag_image(country, small=True) if country else None
+        if kind == "rec":
+            if "_hero_state" in d:
+                d["_hero_state"]["flag_wide"] = wide
+                d["_hero_state"]["flag_small"] = badge
+                self._redraw_rec_hero()
+            return
+
+        bg_lbl = d.get("lbl_target_flag_bg")
+        sm_lbl = d.get("lbl_target_flag")
+        anchor_lbl = d.get("lbl_target_sub")
+        bg_relx = 0.42 if i18n.RTL else 0.58
         if bg_lbl is not None:
             try:
                 if wide is not None:

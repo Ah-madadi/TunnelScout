@@ -1476,12 +1476,53 @@ def test_every_location_country_has_bundled_hero_and_badge_flag_pngs(real_app):
     real_app.set_hero_flag("rec", "US East")
     assert real_app.lbl_rec_flag.cget("image")
     assert real_app.lbl_rec_flag_bg.cget("image")
-    assert real_app.lbl_rec_flag_bg.winfo_manager() == "place"
+    assert real_app.lbl_rec_flag_bg.winfo_manager() == "canvas"
     real_app.set_hero_flag("live", "Canada East")
     assert real_app.lbl_target_flag.cget("image")
     assert real_app.lbl_target_flag_bg.winfo_manager() == "place"
     real_app.set_hero_flag("live", None)
     assert real_app.lbl_target_flag_bg.winfo_manager() == ""
+
+
+@needs_display
+def test_hero_card_shows_connected_server_with_blue_accent_and_returns_to_best_on_disconnect(real_app):
+    saved_results = list(real_app.results)
+    saved_conn = real_app.connected_to
+    saved_active = real_app.__dict__.get("_active_route")
+    try:
+        real_app.results = [
+            {"id": 1, "city": "Detroit", "node": "Coney Dog", "country": "US East",
+             "proto": "udp", "port": 54783, "status": "SUCCESS", "duration": 9.0,
+             "ping": 150.0, "loss": 0.0, "speed_mbps": 5.0},
+            {"id": 2, "city": "Miami", "node": "Vice", "country": "US East",
+             "proto": "stealth", "port": 587, "status": "SUCCESS", "duration": 14.8,
+             "ping": 233.0, "loss": 0.0, "speed_mbps": 1.2},
+        ]
+        real_app._active_route = None
+        real_app.set_connected(None)
+        # Disconnected: Hero shows best route (Detroit, 150ms) with Connect styling.
+        assert real_app.lbl_rec_name.cget("text") == main.loc_name("Detroit", "Coney Dog")
+        assert real_app.btn_rec_connect.cget("text") == main.vis(i18n.t("connect_btn"))
+        assert real_app.rec_card.cget("fg_color") == main.REC_BG
+
+        # Connected: Hero flips to Miami with Windscribe blue accent and Disconnect action.
+        real_app.set_connected("Miami - Vice · stealth:587")
+        assert real_app.lbl_rec_name.cget("text") == main.loc_name("Miami", "Vice")
+        assert real_app.rec_stats["ping"].cget("text") == f"233 {i18n.t('ms')}"
+        assert real_app.btn_rec_connect.cget("text") == main.vis(i18n.t("disconnect"))
+        assert real_app.rec_card.cget("fg_color") == main.CONN_BG
+        assert real_app.rec_card.cget("border_color") == main.CONN_LINE
+        assert real_app.rec_canvas.find_all()
+
+        # Disconnecting reverts Hero back to best route (Detroit) and normal card border.
+        real_app.set_connected(None)
+        assert real_app.lbl_rec_name.cget("text") == main.loc_name("Detroit", "Coney Dog")
+        assert real_app.btn_rec_connect.cget("text") == main.vis(i18n.t("connect_btn"))
+        assert real_app.rec_card.cget("fg_color") == main.REC_BG
+    finally:
+        real_app.results = saved_results
+        real_app._active_route = saved_active
+        real_app.set_connected(saved_conn)
 
 
 @needs_display
@@ -1492,12 +1533,21 @@ def test_welcome_dialog_prototype_opens_and_records_seen_flag(real_app):
         dlg = real_app.open_welcome_dialog(startup=True)
         assert dlg is not None and dlg.winfo_exists()
         assert dlg.title() == i18n.vis(i18n.t("welcome_title"))
+        # Don't-show toggle must always start unchecked.
+        assert dlg._dont_show_var.get() is False
         assert real_app.open_welcome_dialog(startup=False) is dlg
         dlg.update()
         dlg._close_welcome()
         real_app.update()
+        assert real_app.config_data.get("welcome_seen") is False
+
+        dlg2 = real_app.open_welcome_dialog(startup=False)
+        assert dlg2._dont_show_var.get() is False
+        dlg2._dont_show_var.set(True)
+        dlg2._close_welcome()
+        real_app.update()
         assert real_app.config_data.get("welcome_seen") is True
-        assert not dlg.winfo_exists()
+        assert not dlg2.winfo_exists()
     finally:
         try:
             dlg.destroy()

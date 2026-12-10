@@ -4,38 +4,124 @@ import threading
 import time
 
 
+def _resolve_connected_route(app, host):
+    """Returns a Hero-ready dict for the active VPN connection, or None when disconnected."""
+    conn_text = app.__dict__.get("connected_to", getattr(app, "connected_to", None))
+    if not conn_text:
+        return None
+
+    active = app.__dict__.get("_active_route", type(app).__dict__.get("_active_route"))
+    city, node, proto, port, country = "", "", "", 0, ""
+    if isinstance(active, dict) and active.get("city"):
+        city = active.get("city", "")
+        node = active.get("node", "")
+        country = active.get("country", "")
+        proto = active.get("proto", "")
+        port = int(active.get("port") or 0)
+    else:
+        raw = str(conn_text).strip()
+        head, _, tail = raw.partition("·")
+        head = head.strip()
+        if " – " in head:
+            city, _, node = head.partition(" – ")
+        elif " - " in head:
+            city, _, node = head.partition(" - ")
+        else:
+            city = head
+        city, node = city.strip(), node.strip()
+        if ":" in tail:
+            p, _, prt = tail.strip().partition(":")
+            proto = p.strip().lower()
+            try:
+                port = int(prt.strip())
+            except ValueError:
+                port = 0
+
+    best_match = None
+    for src in (getattr(app, "results", ()) or (), getattr(app, "starred", ()) or ()):
+        for r in src:
+            if (r.get("city") or "").strip().lower() != city.lower():
+                continue
+            if node and (r.get("node") or "").strip().lower() != node.lower():
+                continue
+            if proto and r.get("proto") == proto and int(r.get("port") or 0) == port:
+                best_match = r
+                break
+            if best_match is None or (r.get("status") == "SUCCESS" and best_match.get("status") != "SUCCESS"):
+                best_match = r
+        if best_match is not None and proto and best_match.get("proto") == proto:
+            break
+
+    if not country:
+        if best_match and best_match.get("country"):
+            country = best_match["country"]
+        else:
+            for loc in app.__dict__.get("locations") or ():
+                if (loc.get("city") or "").strip().lower() == city.lower() and (
+                    not node or (loc.get("location") or "").strip().lower() == node.lower()
+                ):
+                    country = loc.get("country", "")
+                    break
+
+    merged = dict(best_match) if isinstance(best_match, dict) else {}
+    if isinstance(active, dict):
+        for k, v in active.items():
+            if v is not None and (k not in merged or merged.get(k) is None):
+                merged[k] = v
+    merged["city"] = city
+    merged["node"] = node
+    merged["country"] = country
+    merged["proto"] = proto or merged.get("proto", "")
+    merged["port"] = port or int(merged.get("port") or 0)
+    return merged
+
+
 def render_hero(app, host):
-    """Updates either the best-route recommendation card or the idle live card."""
+    """Updates the Hero card: active connected VPN > best route > idle live card."""
     if app.worker_running():
         app.show_hero("live")
         return
-    best = app.best_result()
-    if best:
-        app.lbl_rec_name.configure(text=host.loc_name(best["city"], best["node"]))
-        app.lbl_rec_country.configure(text=best["country"])
-        app.lbl_rec_route.configure(text=f" {best['proto']}:{best['port']} ")
+    connected_route = _resolve_connected_route(app, host)
+    route = connected_route or app.best_result()
+    is_conn = connected_route is not None
+    if route:
+        app._hero_route = route
+        app._hero_connected = is_conn
+        set_mode = getattr(app, "set_hero_mode", None)
+        if callable(set_mode):
+            set_mode(is_conn)
+        app.lbl_rec_name.configure(text=host.loc_name(route.get("city", ""), route.get("node", "")))
+        app.lbl_rec_country.configure(text=route.get("country", ""))
+        proto, port = route.get("proto"), route.get("port")
+        app.lbl_rec_route.configure(text=f" {proto}:{port} " if proto and port else "")
         set_flag = getattr(app, "set_hero_flag", None)
         if callable(set_flag):
-            set_flag("rec", best.get("country"))
+            set_flag("rec", route.get("country"))
+
+        ping = route.get("ping")
+        loss = route.get("loss")
+        dur = route.get("duration")
+        spd = route.get("speed_mbps")
         app.rec_stats["ping"].configure(
-            text=f"{best['ping']:.0f} {host.t('ms')}",
-            text_color=host.ping_color(best["ping"]),
+            text=f"{ping:.0f} {host.t('ms')}" if ping is not None else "–",
+            text_color=host.ping_color(ping) if ping is not None else host.TEXT,
         )
         app.rec_stats["loss"].configure(
-            text=f"{best['loss']:.0f}%" if best["loss"] is not None else "–"
+            text=f"{loss:.0f}%" if loss is not None else "–"
         )
         app.rec_stats["time"].configure(
-            text=host.t("secs", v=f"{best['duration']:.1f}")
+            text=host.t("secs", v=f"{dur:.1f}") if dur is not None else "–"
         )
         if "speed" in app.rec_stats:
-            spd = best.get("speed_mbps")
             app.rec_stats["speed"].configure(
                 text=f"{spd:.1f} {host.t('mbps')}" if spd is not None else "–",
-                text_color=host.speed_color(spd),
+                text_color=host.speed_color(spd) if spd is not None else host.TEXT,
             )
-        app.style_star_button(app.is_starred(best))
+        app.style_star_button(app.is_starred(route))
         app.show_hero("rec")
     else:
+        app._hero_route = None
+        app._hero_connected = False
         app.reset_live_idle()
         app.show_hero("live")
 
@@ -115,13 +201,17 @@ def set_ping(app, host, result):
 
 
 def set_connected(app, host, text):
-    """Shows or hides the top Connected pill and triggers an async Windscribe state refresh."""
+    """Shows or hides the top Connected pill, updates Hero card, and refreshes Windscribe state."""
     app.connected_to = text
+    if not text and not app.worker_running():
+        app._active_route = None
     if text:
         app.lbl_conn.configure(text=f"   ●  {host.t('connected_chip', x=text)}   ")
         app.lbl_conn.grid()
     else:
         app.lbl_conn.grid_remove()
+    if "rec_card" in app.__dict__ and not app.worker_running():
+        render_hero(app, host)
     app.refresh_windscribe_state()
 
 
