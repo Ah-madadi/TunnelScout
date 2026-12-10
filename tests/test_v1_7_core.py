@@ -89,9 +89,11 @@ def test_history_ranking_prefers_current_network_fingerprint():
 
 
 def test_network_fingerprint_hashes_local_and_gateway(monkeypatch):
+    probed_targets = []
+
     class FakeSock:
         def connect(self, addr):
-            pass
+            probed_targets.append(addr)
 
         def getsockname(self):
             return ("192.168.1.44", 54321)
@@ -104,10 +106,12 @@ def test_network_fingerprint_hashes_local_and_gateway(monkeypatch):
     fp1, lbl1 = net.network_fingerprint()
     assert len(fp1) == 12
     assert "192.168.1.44" in lbl1 and "192.168.1.1" in lbl1
+    assert probed_targets[-1] == ("192.168.1.1", 80)
 
     monkeypatch.setattr(net, "_default_gateway", lambda: "10.0.0.1")
     fp2, _ = net.network_fingerprint()
     assert fp1 != fp2
+    assert probed_targets[-1] == ("10.0.0.1", 80)
 
 
 def test_measure_tunnel_quality_primary_and_fallback(monkeypatch):

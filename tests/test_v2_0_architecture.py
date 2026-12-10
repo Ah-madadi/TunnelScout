@@ -1689,8 +1689,9 @@ def test_hero_hides_speed_when_quality_check_disabled_and_clears_card_corners(re
             if real_app.rec_canvas.type(i) == "text"
         ]
         assert "3.0 Mbps" in on_texts and i18n.vis(i18n.t("col_speed")) in on_texts
+        assert real_app.phase_frames[4].winfo_manager() == "grid"
 
-        # Toggling quality_check off immediately removes Speed from Hero, keeping Ping/Loss/Connect.
+        # Toggling quality_check off immediately removes Speed from both Hero and live phase bars.
         real_app.sw_quality_check.deselect()
         real_app.on_quality_toggle()
         off_texts = [
@@ -1701,9 +1702,65 @@ def test_hero_hides_speed_when_quality_check_disabled_and_clears_card_corners(re
         assert "3.0 Mbps" not in off_texts
         assert i18n.vis(i18n.t("col_speed")) not in off_texts
         assert "398 ms" in off_texts and "0%" in off_texts and "18.3 s" in off_texts
+        assert real_app.phase_frames[4].winfo_manager() == ""
     finally:
         real_app.sw_quality_check.select() if saved_q else real_app.sw_quality_check.deselect()
         real_app.on_quality_toggle()
         real_app.results = saved_results
         real_app._active_route = saved_active
         real_app.set_connected(saved_conn)
+
+
+def test_apply_windscribe_state_follows_connecting_handshake_without_redundant_hero_redraws():
+    class DummyWidget:
+        def configure(self, **kw):
+            pass
+
+        def grid(self):
+            pass
+
+        def grid_remove(self):
+            pass
+
+    class DummyApp:
+        _apply_windscribe_state = main.App._apply_windscribe_state
+        _ws_refreshing = True
+
+        def __init__(self):
+            self.connected_to = "Miami - Vice · Stealth:587"
+            self._hero_connected = True
+            self.btn_firewall = DummyWidget()
+            self.btn_rotate_ip = DummyWidget()
+            self.lbl_ws_state = DummyWidget()
+            self.lbl_conn = DummyWidget()
+            self.rec_card = object()
+            self.hero_renders = 0
+            self.refreshes = []
+
+        def worker_running(self):
+            return False
+
+        def render_hero(self):
+            self.hero_renders += 1
+
+        def refresh_windscribe_state(self, delay_ms=0, retries=0):
+            self.refreshes.append(delay_ms)
+
+    app = DummyApp()
+    # Same connected route on idle poll must not trigger redundant Hero redraws.
+    app._apply_windscribe_state({
+        "raw": "Connection: Connected to Miami - Vice",
+        "connected": True,
+        "server": "Miami - Vice",
+        "protocol": "Stealth:587",
+    })
+    assert app.hero_renders == 0
+
+    # In-flight Windscribe handshake schedules a quick 2.5s follow-up poll.
+    app._apply_windscribe_state({
+        "raw": "Connection: Connecting...",
+        "connected": False,
+        "connection": "Connecting...",
+    })
+    assert app.refreshes == [2500]
+    assert app.hero_renders == 1

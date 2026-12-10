@@ -386,17 +386,20 @@ def _default_gateway(timeout=1.0):
 
 def network_fingerprint():
     """Return a short privacy-preserving hash + display label for the current physical network."""
+    # Query the physical default gateway first and connect the UDP probe socket to it rather than
+    # 1.1.1.1 so active VPN split routes (0.0.0.0/128.0.0.0) never replace the physical NIC IP.
+    gateway = _default_gateway()
+    probe_target = gateway or "1.1.1.1"
     local_ip = ""
     try:
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
-            sock.connect(("1.1.1.1", 80))
+            sock.connect((probe_target, 80))
             local_ip = sock.getsockname()[0]
         finally:
             sock.close()
     except OSError:
         pass
-    gateway = _default_gateway()
     raw = f"{local_ip}|{gateway}".strip("|")
     if not raw:
         return "", ""

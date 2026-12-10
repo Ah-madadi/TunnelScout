@@ -947,7 +947,11 @@ class App(ctk.CTk):
         # Sync the header connected pill when no test run owns the client, so opening the app
         # while already connected shows immediately in the top bar without triggering recursion.
         # An unreadable empty CLI output must never clear an existing connected banner.
+        if not unreadable:
+            self._last_idle_sync = time.monotonic()
         if not unreadable and not self.worker_running() and hasattr(self, "lbl_conn"):
+            prev_conn = self.__dict__.get("connected_to")
+            was_hero_conn = bool(self.__dict__.get("_hero_connected"))
             if connected:
                 srv = (state.get("server") or "").strip()
                 proto = (state.get("protocol") or "").strip()
@@ -964,8 +968,13 @@ class App(ctk.CTk):
                 self.lbl_conn.grid_remove()
                 if hasattr(self, "_update_tray_tooltip"):
                     self._update_tray_tooltip(None)
-            if "rec_card" in self.__dict__:
+            if "rec_card" in self.__dict__ and (
+                prev_conn != self.__dict__.get("connected_to") or was_hero_conn != bool(connected)
+            ):
                 self.render_hero()
+            conn_low = (state.get("connection") or "").lower()
+            if "connecting" in conn_low or "checking the connection" in conn_low:
+                self.refresh_windscribe_state(delay_ms=2500)
 
     def toggle_firewall(self):
         """Flips the firewall in a thread; the button only reports what came back."""
@@ -1782,6 +1791,8 @@ class App(ctk.CTk):
         steps.grid(row=1, column=0, sticky="ew", padx=22, pady=(16, 0))
         n_steps = len(self.PHASES)
         steps.grid_columnconfigure(tuple(range(n_steps)), weight=1, uniform="steps")
+        self.live_steps_grid = steps
+        self.phase_frames = []
         self.phase_widgets = []
         for i, key in enumerate(self.PHASES):
             f = frame(steps)
@@ -1794,6 +1805,7 @@ class App(ctk.CTk):
             name_lbl.pack(side=start())
             time_lbl = label(row, "", font=mono(11), text_color=MUTED)
             time_lbl.pack(side=end())
+            self.phase_frames.append(f)
             self.phase_widgets.append((bar, name_lbl, time_lbl))
 
         divider(c).grid(row=2, column=0, sticky="ew", padx=22, pady=(16, 14))
@@ -2602,7 +2614,8 @@ class App(ctk.CTk):
                 img = tk.PhotoImage(master=self, file=path)
             except tk.TclError:
                 img = None
-        cache[ckey] = img
+        if img is not None:
+            cache[ckey] = img
         return img
 
     def set_hero_flag(self, kind, country=None):
@@ -2678,6 +2691,14 @@ class App(ctk.CTk):
             hidden = self.state() in ("withdrawn", "iconic")
         except Exception:
             pass
+        if (
+            not self.worker_running()
+            and not hidden
+            and not os.environ.get("PYTEST_CURRENT_TEST")
+            and (time.monotonic() - self.__dict__.get("_last_idle_sync", 0.0)) >= 8.0
+        ):
+            self._last_idle_sync = time.monotonic()
+            self.refresh_windscribe_state(delay_ms=0)
         cadence_ms = 3000 if (hidden and not self.worker_running()) else 1000
         self.after(cadence_ms, self._tick)
 
@@ -3206,8 +3227,8 @@ class App(ctk.CTk):
         if hasattr(self, "sw_best_country"):
             self.sw_best_country.select() if self.best_per_country else self.sw_best_country.deselect()
         self.refresh_protocol_list()
-        if "rec_card" in self.__dict__:
-            self._redraw_rec_hero()
+        if callable(getattr(type(self), "_sync_quality_ui", None)):
+            self._sync_quality_ui()
 
     def gather_config_data(self):
         return _config_ops.gather_config_data(self, sys.modules[__name__])
@@ -3518,17 +3539,23 @@ class App(ctk.CTk):
             db = getattr(self.__dict__.get("worker"), "db", None)
             if db is not None:
                 profile = self.__dict__.get("current_profile_name") or "Manual"
+                net_fp = self.__dict__.get("_current_net_fp", "")
                 try:
                     db.record_result(r.get("node", ""), r["city"], r["country"], r["proto"], int(r["port"]),
                                      status_val, duration, ping_avg, loss, profile, reason=reason,
-                                     speed_mbps=speed_mbps)
+                                     net_fp=net_fp, speed_mbps=speed_mbps)
                 except TypeError:
                     try:
                         db.record_result(r.get("node", ""), r["city"], r["country"], r["proto"], int(r["port"]),
-                                         status_val, duration, ping_avg, loss, profile, reason=reason)
+                                         status_val, duration, ping_avg, loss, profile, reason=reason,
+                                         speed_mbps=speed_mbps)
                     except TypeError:
-                        db.record_result(r.get("node", ""), r["city"], r["country"], r["proto"], int(r["port"]),
-                                         status_val, duration, ping_avg, loss, profile)
+                        try:
+                            db.record_result(r.get("node", ""), r["city"], r["country"], r["proto"], int(r["port"]),
+                                             status_val, duration, ping_avg, loss, profile, reason=reason)
+                        except TypeError:
+                            db.record_result(r.get("node", ""), r["city"], r["country"], r["proto"], int(r["port"]),
+                                             status_val, duration, ping_avg, loss, profile)
             self.add_result_row(r["city"], r.get("node", ""), r["country"], r["proto"], int(r["port"]),
                                 status_val, duration, ping_avg, loss, speed_mbps=speed_mbps)
             if reason and getattr(self, "set_result_reason", None):
@@ -3563,10 +3590,29 @@ class App(ctk.CTk):
     def on_watchdog_toggle(self):
         _connection_ops.on_watchdog_toggle(self)
 
-    def on_quality_toggle(self):
-        """Updates Hero card telemetry columns immediately when Quality check is toggled."""
+    def _sync_quality_ui(self):
+        """Shows or hides Speed telemetry in both Hero and live phase bars to match Quality check."""
+        sw_q = self.__dict__.get("sw_quality_check")
+        show_speed = bool(sw_q.get()) if sw_q is not None else True
+        steps = self.__dict__.get("live_steps_grid")
+        frames = self.__dict__.get("phase_frames")
+        if steps is not None and frames and len(frames) >= 5:
+            col = gcol(4, len(self.PHASES))
+            try:
+                if show_speed:
+                    steps.grid_columnconfigure(col, weight=1, uniform="steps")
+                    frames[4].grid()
+                else:
+                    frames[4].grid_remove()
+                    steps.grid_columnconfigure(col, weight=0, uniform="")
+            except tk.TclError:
+                pass
         if "rec_card" in self.__dict__:
             self._redraw_rec_hero()
+
+    def on_quality_toggle(self):
+        """Updates Hero and live phase columns immediately when Quality check is toggled."""
+        self._sync_quality_ui()
 
     def _arm_watchdog(self, route):
         _connection_ops.arm_watchdog(self, sys.modules[__name__], route)
