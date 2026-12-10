@@ -565,16 +565,20 @@ class WindscribeWorker:
             pool.stop_event.set()
         self.log("Stopping after the current step...", "WARN")
 
-    def connect_to(self, result, timeout, ping_host="1.1.1.1", settle=0, ping_count=3):
+    def connect_to(self, result, timeout, ping_host="1.1.1.1", settle=0, ping_count=3,
+                   quality_check=False):
         """Connects to a single route picked from the results. False when already busy."""
         with self._state_lock:
             if self.running:
                 return False
             self.stop_event.clear()
             self.running = True
-            host.threading.Thread(target=self._connect_one,
-                             args=(result, timeout, ping_host, settle, ping_count),
-                             daemon=True).start()
+            host.threading.Thread(
+                target=self._connect_one,
+                args=(result, timeout, ping_host, settle, ping_count),
+                kwargs={"quality_check": bool(quality_check)},
+                daemon=True,
+            ).start()
             return True
 
     def disconnect(self):
@@ -613,17 +617,18 @@ class WindscribeWorker:
             self.log(f"Ping failed: {err}", "WARN")
         return carried, result, err
 
-    def _connect_one(self, r, timeout, ping_host="1.1.1.1", settle=0, ping_count=3):
+    def _connect_one(self, r, timeout, ping_host="1.1.1.1", settle=0, ping_count=3,
+                     quality_check=False):
         """Connects to one route and proves it carries traffic.
 
         The phase order deliberately mirrors _run's: Connect finishes the moment the client reports
-        connected, then Settle, then Ping. The old version pinged first and finished Connect after,
-        so the pills lit out of order and a drop marked Connect failed after Ping had already run.
+        connected, then Settle, then Ping, then optional HTTPS Quality/Speed.
         """
         connected = False
         attempted = False
         duration = 0.0
         ping_res = None
+        speed_mbps = None
         status_str = "FAILURE"
         reason = ""
         err = ""
@@ -682,6 +687,24 @@ class WindscribeWorker:
             # keeps dying. Ping already carries the fail phase, so Connect is not touched again.
             if carried:
                 status_str = "SUCCESS"
+                net_mod = getattr(host, "_net", None)
+                if (
+                    quality_check
+                    and net_mod is not None
+                    and hasattr(net_mod, "measure_tunnel_quality")
+                ):
+                    self.phase(self.SPEED, "active")
+                    try:
+                        q = net_mod.measure_tunnel_quality()
+                    except Exception:
+                        q = None
+                    if isinstance(q, dict) and q.get("mbps") is not None:
+                        speed_mbps = q["mbps"]
+                        ttfb_ms = q.get("ttfb_ms") or 0.0
+                        self.phase(self.SPEED, "done", None, f"{speed_mbps:.1f} {host.t('mbps')}")
+                        self.log(f"Quality check: {speed_mbps:.2f} Mbps (TTFB {ttfb_ms:.0f} ms)", "INFO")
+                    else:
+                        self.phase(self.SPEED, "fail", None, host.t("no_https"))
             else:
                 connected = False
                 status_str = "DROPPED"
@@ -694,9 +717,11 @@ class WindscribeWorker:
             self.log(f"Critical Error: {e}", "FAILURE")
         finally:
             self.running = False
-            self.app.post(self.app.manual_connect_finished, r, connected,
-                          ping_res=ping_res, duration=duration, status_str=status_str,
-                          reason=reason, attempted=attempted)
+            kw = dict(ping_res=ping_res, duration=duration, status_str=status_str,
+                      reason=reason, attempted=attempted)
+            if speed_mbps is not None:
+                kw["speed_mbps"] = speed_mbps
+            self.app.post(self.app.manual_connect_finished, r, connected, **kw)
 
     def _disconnect(self):
         done = False

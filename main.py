@@ -1645,6 +1645,7 @@ class App(ctk.CTk):
         self.lbl_target_flag_bg = tk.Label(top, bg=CARD, bd=0, highlightthickness=0)
         info = frame(top)
         info.grid(row=0, column=gcol(0, 2), sticky=a_start())
+        self.live_top_info = info
         self.lbl_caption = caps(info, "")
         self.lbl_caption.pack(anchor=a_start())
         self.lbl_target = label(info, "", 24, bold=True)
@@ -1658,6 +1659,7 @@ class App(ctk.CTk):
 
         ping_box = frame(top)
         ping_box.grid(row=0, column=gcol(1, 2), sticky="n" + a_end())
+        self.live_top_ping = ping_box
         pr = frame(ping_box)
         pr.pack(anchor=a_end())
         # Numbers read left to right in every language, so the value/unit pair keeps its order.
@@ -1717,8 +1719,11 @@ class App(ctk.CTk):
         }
 
         self.rec_canvas = tk.Canvas(c, bg=REC_BG, bd=0, highlightthickness=0, height=118)
-        self.rec_canvas.grid(row=0, column=0, columnspan=4, sticky="nsew", padx=8, pady=6)
-        tk.Misc.lower(self.rec_canvas)
+        self.rec_canvas.grid(row=0, column=0, columnspan=4, sticky="nsew", padx=10, pady=2)
+        if hasattr(c, "_canvas"):
+            # Must stay ABOVE CTkFrame's internal rounded _canvas (never tk.Misc.lower!)
+            # while remaining below the Connect and Star buttons.
+            tk.Misc.lift(self.rec_canvas, c._canvas)
         self.rec_canvas.bind("<Configure>", lambda _e: self._redraw_rec_hero(), add="+")
 
         app_ref = self
@@ -1795,6 +1800,8 @@ class App(ctk.CTk):
             corner_radius=9, border_width=1, font=sans(12, True),
         )
         self.btn_rec_star.grid(row=0, column=gcol(3, 4), padx=pads(0, 22), pady=34)
+        tk.Misc.lift(self.btn_rec_connect)
+        tk.Misc.lift(self.btn_rec_star)
         self.style_star_button(False)
         return c
 
@@ -2336,7 +2343,13 @@ class App(ctk.CTk):
                 if wide is not None:
                     bg_lbl.configure(image=wide)
                     bg_lbl.place(relx=bg_relx, rely=0.5, anchor="center")
-                    bg_lbl.lower()
+                    top = d.get("live_top")
+                    if top is not None and hasattr(top, "_canvas"):
+                        tk.Misc.lift(bg_lbl, top._canvas)
+                    for wk in ("live_top_info", "live_top_ping"):
+                        w_obj = d.get(wk)
+                        if w_obj is not None:
+                            tk.Misc.lift(w_obj)
                 else:
                     bg_lbl.place_forget()
             except tk.TclError:
@@ -3231,7 +3244,7 @@ class App(ctk.CTk):
         _connection_ops.connect_result(self, sys.modules[__name__], r)
 
     def manual_connect_finished(self, r, connected, ping_res=None, duration=0.0,
-                                status_str=None, reason="", attempted=True):
+                                status_str=None, reason="", attempted=True, speed_mbps=None):
         self.set_running_ui(False)
         route = f"{r['proto']}:{r['port']}"
         where = loc_name(r["city"], r["node"])
@@ -3245,21 +3258,32 @@ class App(ctk.CTk):
                 profile = self.__dict__.get("current_profile_name") or "Manual"
                 try:
                     db.record_result(r.get("node", ""), r["city"], r["country"], r["proto"], int(r["port"]),
-                                     status_val, duration, ping_avg, loss, profile, reason=reason)
+                                     status_val, duration, ping_avg, loss, profile, reason=reason,
+                                     speed_mbps=speed_mbps)
                 except TypeError:
-                    db.record_result(r.get("node", ""), r["city"], r["country"], r["proto"], int(r["port"]),
-                                     status_val, duration, ping_avg, loss, profile)
+                    try:
+                        db.record_result(r.get("node", ""), r["city"], r["country"], r["proto"], int(r["port"]),
+                                         status_val, duration, ping_avg, loss, profile, reason=reason)
+                    except TypeError:
+                        db.record_result(r.get("node", ""), r["city"], r["country"], r["proto"], int(r["port"]),
+                                         status_val, duration, ping_avg, loss, profile)
             self.add_result_row(r["city"], r.get("node", ""), r["country"], r["proto"], int(r["port"]),
-                                status_val, duration, ping_avg, loss)
+                                status_val, duration, ping_avg, loss, speed_mbps=speed_mbps)
             if reason and getattr(self, "set_result_reason", None):
                 self.set_result_reason(r["city"], r.get("node", ""), r["country"], r["proto"],
                                        int(r["port"]), reason)
+            if speed_mbps is not None and getattr(self, "set_result_speed", None):
+                self.set_result_speed(r["city"], r.get("node", ""), r["country"], r["proto"],
+                                      int(r["port"]), speed_mbps)
             if self.__dict__.get("_starred_dirty"):
                 self.sync_starred_pings()
             # That route now has a verdict, so the Start button's count is stale by one.
             self.update_scope_preview()
         if connected:
-            self._active_route = dict(r)
+            active_data = dict(r)
+            if speed_mbps is not None:
+                active_data["speed_mbps"] = speed_mbps
+            self._active_route = active_data
             self.set_connected(f"{where} · {route}")
             self.on_tunnel_connected()
             arm = getattr(type(self), "_arm_watchdog", None)

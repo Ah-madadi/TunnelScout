@@ -38,7 +38,15 @@ def connect_result(app, host, r):
         return
     timeout, settle, ping_count = settings
     ping_host = app.entry_ping_host.get().strip() or "1.1.1.1"
-    if not app.worker.connect_to(r, timeout, ping_host, settle, ping_count):
+    sw_q = app.__dict__.get("sw_quality_check")
+    quality_check = bool(sw_q is not None and sw_q.get())
+    try:
+        started = app.worker.connect_to(
+            r, timeout, ping_host, settle, ping_count, quality_check=quality_check
+        )
+    except TypeError:
+        started = app.worker.connect_to(r, timeout, ping_host, settle, ping_count)
+    if not started:
         return
     app.set_connected(None)
     app.set_running_ui(True)

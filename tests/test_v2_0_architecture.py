@@ -1554,3 +1554,17 @@ def test_welcome_dialog_prototype_opens_and_records_seen_flag(real_app):
         except Exception:
             pass
         real_app.config_data["welcome_seen"] = saved_seen
+
+
+@needs_display
+def test_hero_canvas_and_live_flag_stay_above_internal_ctk_canvas(real_app):
+    stack = list(real_app.rec_card.tk.splitlist(real_app.rec_card.tk.call("winfo", "children", real_app.rec_card._w)))
+    assert stack.index(real_app.rec_canvas._w) > stack.index(real_app.rec_card._canvas._w)
+    assert stack.index(real_app.btn_rec_connect._w) > stack.index(real_app.rec_canvas._w)
+    assert stack.index(real_app.btn_rec_star._w) > stack.index(real_app.rec_canvas._w)
+
+    real_app.set_hero_flag("live", "Canada East")
+    lstack = list(real_app.live_top.tk.splitlist(real_app.live_top.tk.call("winfo", "children", real_app.live_top._w)))
+    assert lstack.index(real_app.lbl_target_flag_bg._w) > lstack.index(real_app.live_top._canvas._w)
+    assert lstack.index(real_app.live_top_info._w) > lstack.index(real_app.lbl_target_flag_bg._w)
+    real_app.set_hero_flag("live", None)

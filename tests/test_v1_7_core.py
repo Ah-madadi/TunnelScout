@@ -397,3 +397,42 @@ def test_worker_keeps_recording_speed_after_quality_gate_auto_pauses(monkeypatch
     w._run({}, opts)
     assert finished and finished[0][0] == "C3 · tcp:443"
     assert recorded[-1][1]["speed_mbps"] == 0.35
+
+
+def test_manual_connect_measures_speed_when_quality_check_is_enabled(monkeypatch):
+    phases = []
+    finished = []
+
+    class StubApp:
+        def post(self, fn, *args, **kwargs):
+            fn(*args, **kwargs)
+
+        def set_phase(self, idx, state, *args, **kwargs):
+            phases.append((idx, state))
+
+        def manual_connect_finished(self, r, connected, **kw):
+            finished.append((r, connected, kw))
+
+        def __getattr__(self, name):
+            return lambda *a, **kw: None
+
+    fake_net = type("NetStub", (), {
+        "measure_tunnel_quality": staticmethod(
+            lambda: {"ok": True, "mbps": 4.25, "ttfb_ms": 180.0, "error": ""}
+        ),
+    })
+    monkeypatch.setattr(_worker.host, "_net", fake_net, raising=False)
+    monkeypatch.setattr(_worker.host.diag, "client_log_offset", lambda: 0)
+
+    w = _worker.WindscribeWorker(StubApp(), "windscribe-cli")
+    w.stop_event.wait = lambda _t=None: False
+    w.ensure_disconnected = lambda: True
+    w.run_cli = lambda args, timeout=30: (0, "Connected\n")
+    w.wait_for_connection = lambda start, timeout: (True, 5.2)
+    w.settle_and_ping = lambda h, c, s, exp: (True, {"avg": 180.0, "min": 170.0, "max": 190.0, "loss": 0.0}, None)
+
+    route = {"city": "Montreal", "node": "Expo 67", "country": "Canada East", "proto": "wstunnel", "port": 443}
+    w._connect_one(route, 15, ping_host="1.1.1.1", settle=1, ping_count=3, quality_check=True)
+    assert (_worker.WindscribeWorker.SPEED, "done") in phases
+    assert finished and finished[0][1] is True
+    assert finished[0][2]["speed_mbps"] == 4.25
