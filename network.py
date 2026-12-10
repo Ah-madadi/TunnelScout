@@ -93,7 +93,7 @@ class ConfigManager:
     def load_config():
         default_data = {"saved_profiles": {}, "last_settings": paths.ConfigManager.default_settings(),
                         "cli_path": paths.DEFAULT_CLI, "window": "", "sidebar_open": True,
-                        "language": "", "high_contrast": False}
+                        "language": "", "high_contrast": False, "welcome_seen": False}
         if not os.path.exists(paths.CONFIG_FILE):
             return default_data
         try:
@@ -149,6 +149,7 @@ class LocationManager:
 
             for _, entry in raw.get("data", {}).get("locations", {}).items():
                 country = (entry.get("name") or "Unknown").strip()
+                country_code = (entry.get("country_code") or "").strip().lower()
                 continent = (entry.get("continent") or "Unknown").strip()
 
                 for pop in entry.get("pops", []):
@@ -166,6 +167,7 @@ class LocationManager:
                         "city": city.strip(),
                         "location": location.strip(),
                         "country": country,
+                        "country_code": country_code,
                         "continent": continent,
                         # is_premium == 0 means the node does not need a paid plan. A missing field is
                         # treated as paid, so an older server list cannot silently mark everything free.

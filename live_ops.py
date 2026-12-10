@@ -14,6 +14,9 @@ def render_hero(app, host):
         app.lbl_rec_name.configure(text=host.loc_name(best["city"], best["node"]))
         app.lbl_rec_country.configure(text=best["country"])
         app.lbl_rec_route.configure(text=f" {best['proto']}:{best['port']} ")
+        set_flag = getattr(app, "set_hero_flag", None)
+        if callable(set_flag):
+            set_flag("rec", best.get("country"))
         app.rec_stats["ping"].configure(
             text=f"{best['ping']:.0f} {host.t('ms')}",
             text_color=host.ping_color(best["ping"]),
@@ -44,6 +47,9 @@ def set_target(app, host, caption_key, city, node, country, route):
     app.lbl_target_sub.configure(text=country)
     app.lbl_route.configure(text=f" {route} ")
     app.lbl_route.pack(side=host.start(), padx=host.pads(8, 0))
+    set_flag = getattr(app, "set_hero_flag", None)
+    if callable(set_flag):
+        set_flag("live", country)
     app.lbl_ping.configure(text="–", text_color=host.TEXT)
     app.lbl_ping_detail.configure(text=" ")
     app.reset_phases()

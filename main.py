@@ -178,6 +178,27 @@ LocationPicker = _widgets.LocationPicker
 _net.paths = sys.modules[__name__]
 
 DEFAULT_CLI = r"C:\Program Files\Windscribe\windscribe-cli.exe" if IS_WINDOWS else "windscribe-cli"
+REPO_URL = "https://github.com/Ah-madadi/TunnelScout"
+SUPPORT_URL = ""
+_COUNTRY_ISO = {
+    "albania": "al", "argentina": "ar", "australia": "au", "austria": "at", "belgium": "be",
+    "bosnia": "ba", "brazil": "br", "bulgaria": "bg", "canada east": "ca", "canada west": "ca",
+    "canada": "ca", "chile": "cl", "colombia": "co", "croatia": "hr", "cyprus": "cy",
+    "czech republic": "cz", "czechia": "cz", "denmark": "dk", "ecuador": "ec", "el salvador": "sv",
+    "estonia": "ee", "fake antarctica": "aq", "antarctica": "aq", "finland": "fi", "france": "fr",
+    "georgia": "ge", "germany": "de", "greece": "gr", "guatemala": "gt", "hong kong": "hk",
+    "hungary": "hu", "iceland": "is", "india": "in", "indonesia": "id", "ireland": "ie",
+    "israel": "il", "italy": "it", "japan": "jp", "kenya": "ke", "latvia": "lv",
+    "lithuania": "lt", "luxembourg": "lu", "malaysia": "my", "mexico": "mx", "moldova": "md",
+    "netherlands": "nl", "new zealand": "nz", "nigeria": "ng", "north macedonia": "mk",
+    "norway": "no", "panama": "pa", "paraguay": "py", "peru": "pe", "philippines": "ph",
+    "poland": "pl", "portugal": "pt", "romania": "ro", "russia": "ru", "serbia": "rs",
+    "singapore": "sg", "slovakia": "sk", "slovenia": "si", "south africa": "za", "south korea": "kr",
+    "spain": "es", "sweden": "se", "switzerland": "ch", "taiwan": "tw", "thailand": "th",
+    "turkey": "tr", "turkiye": "tr", "ukraine": "ua", "united arab emirates": "ae", "uae": "ae",
+    "united kingdom": "gb", "uk": "gb", "uruguay": "uy", "us central": "us", "us east": "us",
+    "us west": "us", "usa": "us", "united states": "us", "vietnam": "vn",
+}
 # The public server list that windscribe.com/vpn-servers loads; same format as locations.json.
 LOCATIONS_URL = "https://api.windscribe.com/WebsiteStatus"
 # The mirrors serve the copy the daily updater commits, so they are a real alternative source and not
@@ -229,6 +250,11 @@ def _icon_dir():
 def _icon_path(name):
     """Return the full path to a bundled icon file by filename."""
     return os.path.join(_icon_dir(), name)
+
+
+def _flag_dir():
+    """Where the bundled country flag assets live, in source and in a frozen build."""
+    return _asset_dir("flags")
 
 
 def _register_bundled_fonts():
@@ -826,6 +852,12 @@ class App(ctk.CTk):
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.after(60, self._drain_ui_queue)
         self.after(1000, self._tick)
+        if (
+            not self.config_data.get("welcome_seen")
+            and not os.environ.get("PYTEST_CURRENT_TEST")
+            and "--smoke-test" not in sys.argv
+        ):
+            self.after(450, lambda: self.open_welcome_dialog(startup=True))
 
     # ---------------- Windscribe state (never on the Tk thread) ----------------
     def refresh_windscribe_state(self, delay_ms=0):
@@ -1209,11 +1241,20 @@ class App(ctk.CTk):
         label(head, APP_NAME, 16, bold=True).grid(row=0, column=gcol(1, 3), sticky=a_start())
         # Clickable, and the only visible affordance: a whole button for something you use
         # once a release would be clutter next to the controls that get used every day.
-        self.lbl_version = label(head, t("tagline", v=APP_VERSION), 10, MUTED, cursor="hand2")
-        self.lbl_version.grid(row=1, column=gcol(1, 3), sticky=a_start())
+        ver_row = frame(head)
+        ver_row.grid(row=1, column=gcol(1, 3), sticky=a_start())
+        self.lbl_version = label(ver_row, t("tagline", v=APP_VERSION), 10, MUTED, cursor="hand2")
+        self.lbl_version.pack(side=start())
         self._version_text = t("tagline", v=APP_VERSION)
         bind_click([self.lbl_version], self.check_updates_manual)
         Tooltip(self.lbl_version, t("check_updates_tip"))
+        self.btn_welcome = ctk.CTkButton(
+            ver_row, text="★", width=20, height=18, corner_radius=5, font=sans(10, True),
+            fg_color="transparent", hover_color=HOVER, text_color=ACCENT,
+            command=lambda: self.open_welcome_dialog(startup=False),
+        )
+        self.btn_welcome.pack(side=start(), padx=pads(6, 0))
+        Tooltip(self.btn_welcome, t("welcome_open_tip"))
         btn = icon_button(head, "menu" if i18n.RTL else "collapse", self.toggle_sidebar, size=30,
                           fg_color="transparent", border_color=SIDEBAR)
         btn.grid(row=0, column=gcol(2, 3), rowspan=2)
@@ -1598,6 +1639,8 @@ class App(ctk.CTk):
         top = frame(c)
         top.grid(row=0, column=0, sticky="ew", padx=22, pady=(18, 0))
         top.grid_columnconfigure(gcol(0, 2), weight=1)
+        self.live_top = top
+        self.lbl_target_flag_bg = tk.Label(top, bg=CARD, bd=0, highlightthickness=0)
         info = frame(top)
         info.grid(row=0, column=gcol(0, 2), sticky=a_start())
         self.lbl_caption = caps(info, "")
@@ -1606,6 +1649,7 @@ class App(ctk.CTk):
         self.lbl_target.pack(anchor=a_start(), pady=(2, 0))
         sub = frame(info)
         sub.pack(anchor=a_start(), pady=(2, 0))
+        self.lbl_target_flag = tk.Label(sub, bg=CARD, bd=0, highlightthickness=0)
         self.lbl_target_sub = label(sub, "", 12, TEXT_2)
         self.lbl_target_sub.pack(side=start())
         self.lbl_route = chip(sub)
@@ -1654,6 +1698,7 @@ class App(ctk.CTk):
         c = card(parent, fg_color=REC_BG, border_color=REC_LINE, corner_radius=16)
         c.grid_columnconfigure(gcol(0, 3), weight=1)
         c.grid_columnconfigure(gcol(3, 4), weight=0)
+        self.lbl_rec_flag_bg = tk.Label(c, bg=REC_BG, bd=0, highlightthickness=0)
         info = frame(c, fg_color=REC_BG)
         info.grid(row=0, column=gcol(0, 3), sticky=a_start(), padx=24, pady=22)
         caps(info, t("best_route_caption"), ACCENT).pack(anchor=a_start())
@@ -1661,6 +1706,7 @@ class App(ctk.CTk):
         self.lbl_rec_name.pack(anchor=a_start(), pady=(4, 0))
         sub = frame(info, fg_color=REC_BG)
         sub.pack(anchor=a_start(), pady=(4, 0))
+        self.lbl_rec_flag = tk.Label(sub, bg=REC_BG, bd=0, highlightthickness=0)
         self.lbl_rec_country = label(sub, "", 12, TEXT_2)
         self.lbl_rec_country.pack(side=start())
         self.lbl_rec_route = chip(sub)
@@ -2035,6 +2081,71 @@ class App(ctk.CTk):
         else:
             self.lbl_badge.pack_forget()
 
+    def country_iso(self, country):
+        """Resolves a Windscribe country/region label to its 2-letter lowercase ISO code."""
+        if not country:
+            return ""
+        key = country.strip().lower()
+        for loc in self.__dict__.get("locations") or ():
+            if (loc.get("country") or "").strip().lower() == key and loc.get("country_code"):
+                return str(loc["country_code"]).strip().lower()
+        return _COUNTRY_ISO.get(key, "")
+
+    def get_flag_image(self, country, small=False):
+        """Loads and caches a Tk PhotoImage country flag (wide faded backdrop or small badge)."""
+        iso = self.country_iso(country)
+        if not iso:
+            return None
+        cache = self.__dict__.setdefault("_flag_cache", {})
+        ckey = (iso, bool(small))
+        if ckey in cache:
+            return cache[ckey]
+        path = os.path.join(_flag_dir(), f"{iso}_s.png" if small else f"{iso}.png")
+        img = None
+        if os.path.isfile(path):
+            try:
+                img = tk.PhotoImage(master=self, file=path)
+            except tk.TclError:
+                img = None
+        cache[ckey] = img
+        return img
+
+    def set_hero_flag(self, kind, country=None):
+        """Applies or clears the subtle Hero background flag and inline badge for *kind* ('rec'|'live')."""
+        d = self.__dict__
+        if kind == "rec":
+            bg_lbl = d.get("lbl_rec_flag_bg")
+            sm_lbl = d.get("lbl_rec_flag")
+            anchor_lbl = d.get("lbl_rec_country")
+            bg_relx = 0.65 if i18n.RTL else 0.35
+        else:
+            bg_lbl = d.get("lbl_target_flag_bg")
+            sm_lbl = d.get("lbl_target_flag")
+            anchor_lbl = d.get("lbl_target_sub")
+            bg_relx = 0.42 if i18n.RTL else 0.58
+
+        wide = self.get_flag_image(country, small=False) if country else None
+        badge = self.get_flag_image(country, small=True) if country else None
+        if bg_lbl is not None:
+            try:
+                if wide is not None:
+                    bg_lbl.configure(image=wide)
+                    bg_lbl.place(relx=bg_relx, rely=0.5, anchor="center")
+                    bg_lbl.lower()
+                else:
+                    bg_lbl.place_forget()
+            except tk.TclError:
+                pass
+        if sm_lbl is not None and anchor_lbl is not None:
+            try:
+                if badge is not None:
+                    sm_lbl.configure(image=badge)
+                    sm_lbl.pack(side=start(), padx=pads(0, 6), before=anchor_lbl)
+                else:
+                    sm_lbl.pack_forget()
+            except tk.TclError:
+                pass
+
     def render_hero(self):
         _live_ops.render_hero(self, sys.modules[__name__])
 
@@ -2044,6 +2155,7 @@ class App(ctk.CTk):
         self.lbl_target.configure(text=title)
         self.lbl_target_sub.configure(text=sub)
         self.lbl_route.pack_forget()
+        self.set_hero_flag("live", None)
         self.lbl_ping.configure(text="–", text_color=TEXT)
         self.lbl_ping_detail.configure(text=" ")
         self.reset_phases()
@@ -2631,6 +2743,9 @@ class App(ctk.CTk):
 
     def ask_profile_name(self):
         _dialogs.ask_profile_name(self)
+
+    def open_welcome_dialog(self, startup=False):
+        return _dialogs.open_welcome_dialog(self, startup=startup)
 
     def save_profile(self, name):
         _config_ops.save_profile(self, sys.modules[__name__], name)

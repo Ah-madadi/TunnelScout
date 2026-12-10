@@ -1454,3 +1454,53 @@ def test_single_instance_wakeup_listener_and_tray_hwnd_teardown(tmp_path):
     ctrl._hwnd = None
     nid = ctrl._make_nid(hwnd=54321)
     assert nid.hWnd == 54321
+
+
+@needs_display
+def test_every_location_country_has_bundled_hero_and_badge_flag_pngs(real_app):
+    import json
+    import os
+
+    flag_dir = main._flag_dir()
+    assert os.path.isdir(flag_dir)
+    loc_file = os.path.join(os.path.dirname(main.__file__), "locations.json")
+    raw = json.load(open(loc_file, encoding="utf-8"))["data"]["locations"]
+    countries = {entry["name"].strip() for entry in raw.values() if entry.get("name")}
+    assert len(countries) >= 70
+    for country in sorted(countries):
+        iso = real_app.country_iso(country)
+        assert iso, f"Missing ISO mapping for {country!r}"
+        assert os.path.isfile(os.path.join(flag_dir, f"{iso}.png")), f"Missing {iso}.png"
+        assert os.path.isfile(os.path.join(flag_dir, f"{iso}_s.png")), f"Missing {iso}_s.png"
+
+    real_app.set_hero_flag("rec", "US East")
+    assert real_app.lbl_rec_flag.cget("image")
+    assert real_app.lbl_rec_flag_bg.cget("image")
+    assert real_app.lbl_rec_flag_bg.winfo_manager() == "place"
+    real_app.set_hero_flag("live", "Canada East")
+    assert real_app.lbl_target_flag.cget("image")
+    assert real_app.lbl_target_flag_bg.winfo_manager() == "place"
+    real_app.set_hero_flag("live", None)
+    assert real_app.lbl_target_flag_bg.winfo_manager() == ""
+
+
+@needs_display
+def test_welcome_dialog_prototype_opens_and_records_seen_flag(real_app):
+    saved_seen = real_app.config_data.get("welcome_seen")
+    try:
+        real_app.config_data["welcome_seen"] = False
+        dlg = real_app.open_welcome_dialog(startup=True)
+        assert dlg is not None and dlg.winfo_exists()
+        assert dlg.title() == i18n.vis(i18n.t("welcome_title"))
+        assert real_app.open_welcome_dialog(startup=False) is dlg
+        dlg.update()
+        dlg._close_welcome()
+        real_app.update()
+        assert real_app.config_data.get("welcome_seen") is True
+        assert not dlg.winfo_exists()
+    finally:
+        try:
+            dlg.destroy()
+        except Exception:
+            pass
+        real_app.config_data["welcome_seen"] = saved_seen
