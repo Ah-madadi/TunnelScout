@@ -61,6 +61,7 @@ jobs:
             --collect-data customtkinter \
             --add-data "assets/fonts:assets/fonts" \
             --add-data "assets/icons:assets/icons" \
+            --add-data "assets/flags:assets/flags" \
             $ICON_FLAG \
             main.py
 
