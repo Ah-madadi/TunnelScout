@@ -3,6 +3,7 @@
 import datetime
 import os
 import threading
+import time
 
 import diagnostics as _diag
 import network as _net
@@ -25,6 +26,8 @@ def connect_result(app, host, r):
         app.toast(host.t("wait_run"), "warn")
         return
     app._end_quick_find()
+    if not app.__dict__.pop("_wd_connecting", False):
+        app._wd_handoff = None
     if callable(getattr(type(app), "_disarm_watchdog", None)):
         app._disarm_watchdog()
     else:
@@ -83,11 +86,12 @@ def arm_watchdog(app, host, route):
     def check_fn():
         if app.worker_running():
             return True
-        info = app.worker.read_full_status(retries=0)
-        if not info.get("connected"):
+        info = app.worker.read_full_status(retries=1)
+        unreadable = ("raw" in info and not (info.get("raw") or "").strip())
+        if not unreadable and not info.get("connected"):
             return False
         host_name = app.entry_ping_host.get().strip() or "1.1.1.1"
-        res, _err = app.worker.pinger.run(host_name, 2)
+        res, _err = app.worker.pinger.run(host_name, 3, reply_timeout_ms=2500)
         return bool(res)
 
     def status_fn():
@@ -137,6 +141,16 @@ def arm_watchdog(app, host, route):
                 f"{host.loc_name(next_route.get('city', ''), next_route.get('node', ''))}"
                 f" · {next_route.get('proto')}:{next_route.get('port')}"
             )
+            # Carry retried/failed route memory across the watchdog's own reconnect so stage 3
+            # escalates to a healthy backup server instead of looping on the same route forever.
+            app._wd_handoff = {
+                "retried": set(getattr(wd, "_retried_same", ())),
+                "failed": set(getattr(wd, "_failed_keys", ())),
+                "at": time.monotonic(),
+            }
+            app._wd_connecting = True
+            if hasattr(app, "log_message"):
+                app.log_message(f"Auto-failover watchdog: tunnel stalled; switching to {label}.", "WARN")
             app.toast(host.t("watchdog_switched", route=label), "warn", ms=4500)
             app.connect_result(next_route)
 
@@ -163,6 +177,12 @@ def arm_watchdog(app, host, route):
         net_check_fn=net_check_fn,
         allow_country_switch=False,
     )
+    handoff = app.__dict__.pop("_wd_handoff", None)
+    if isinstance(handoff, dict) and (time.monotonic() - float(handoff.get("at", 0))) < 600:
+        if hasattr(wd, "_retried_same"):
+            wd._retried_same.update(handoff.get("retried") or ())
+        if hasattr(wd, "_failed_keys"):
+            wd._failed_keys.update(handoff.get("failed") or ())
     app._watchdog = wd
     wd.start(current_route=dict(route))
 

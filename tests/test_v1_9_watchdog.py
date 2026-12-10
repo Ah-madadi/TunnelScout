@@ -341,3 +341,76 @@ def test_connect_result_disarms_watchdog_before_connecting(monkeypatch):
     connection_ops.connect_result(app, main, {"city": "Miami", "node": "Vice", "country": "US", "proto": "stealth", "port": 8443})
     assert calls.index(("disarm",)) < calls.index(("connect_to", "Miami"))
 
+
+def test_watchdog_preserves_retried_history_across_reconnect_and_clears_on_manual_connect(monkeypatch):
+    import connection_ops
+    import diagnostics as diag
+
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr(diag, "client_log_offset", lambda: 0)
+
+    armed = []
+    logs = []
+    posts = []
+
+    class AppStub:
+        def __init__(self):
+            self.config_data = {"watchdog_enabled": True}
+            self.sw_watchdog = type("SW", (), {"get": lambda _s: 1})()
+            self.worker = type("W", (), {
+                "running": False,
+                "read_full_status": lambda _s, retries=0: {"connected": True},
+                "pinger": type("P", (), {"run": lambda _s, *a, **k: (None, "timeout")})(),
+            })()
+            self.entry_ping_host = type("E", (), {"get": lambda _s: "1.1.1.1"})()
+            self.results = []
+            self.connected = []
+
+        def worker_running(self):
+            return False
+
+        def _disarm_watchdog(self):
+            wd = self.__dict__.pop("_watchdog", None)
+            if wd is not None:
+                wd.stop()
+
+        def post(self, fn, *a, **k):
+            posts.append((fn, a, k))
+            fn(*a, **k)
+
+        def log_message(self, msg, kind="INFO"):
+            logs.append((kind, msg))
+
+        def toast(self, *a, **k):
+            pass
+
+        def connect_result(self, route):
+            self.__dict__.pop("_wd_connecting", False)
+            self.connected.append(route)
+            connection_ops.arm_watchdog(self, main, route)
+
+    app = AppStub()
+    miami = {"city": "Miami", "node": "Vice", "country": "US East", "proto": "stealth", "port": 587}
+    connection_ops.arm_watchdog(app, main, miami)
+    wd1 = app._watchdog
+    armed.append(wd1)
+    # Trigger failover on wd1 directly via its registered _on_failover callback.
+    wd1._retried_same.add(("US East", "Miami", "Vice", "stealth", 587))
+    wd1._on_failover(miami)
+
+    # Re-armed watchdog after failover must remember Miami was already retried!
+    wd2 = app._watchdog
+    assert wd2 is not wd1
+    assert ("US East", "Miami", "Vice", "stealth", 587) in wd2._retried_same
+    assert any("Auto-failover watchdog" in m for _, m in logs)
+    wd2.stop()
+
+    # Manual connect_result clears any pending handoff cleanly.
+    app._wd_handoff = {"retried": {("US East", "Miami", "Vice", "stealth", 587)}, "failed": set(), "at": 1e18}
+    app.read_run_settings = lambda: (10, 0, 2)
+    app._end_quick_find = lambda: None
+    app.refresh_cli_status = lambda: "cli"
+    app.worker.connect_to = lambda *a, **k: False
+    connection_ops.connect_result(app, main, miami)
+    assert app._wd_handoff is None
+
