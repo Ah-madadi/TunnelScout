@@ -1317,3 +1317,100 @@ def test_shift_click_sort_breaks_ties_in_best_and_starred_tables(real_app):
         real_app.starred_sort_col, real_app.starred_sort_desc, real_app.starred_sort_specs = saved_st
         real_app.render_best()
         real_app.render_starred()
+
+
+@needs_display
+def test_smart_rank_is_available_across_all_three_route_tabs(real_app):
+    assert real_app.__dict__.get("btn_results_smart") is not None
+    assert real_app.__dict__.get("btn_best_smart") is not None
+    assert real_app.__dict__.get("btn_starred_smart") is not None
+
+    saved_results = list(real_app.results)
+    saved_starred = list(real_app.starred)
+    saved_res_state = (
+        real_app.sort_col, real_app.sort_desc, list(real_app.sort_specs), real_app.results_smart,
+        real_app.entry_search.get(), real_app.result_filter, real_app.network_only,
+    )
+    saved_st_state = (
+        real_app.starred_sort_col, real_app.starred_sort_desc,
+        list(real_app.starred_sort_specs), real_app.starred_smart,
+    )
+    saved_best_state = (real_app.best_sort_col, real_app.best_sort_desc, list(real_app.best_sort_specs))
+    try:
+        real_app.entry_search.delete(0, "end")
+        real_app.result_filter = "All"
+        real_app.network_only = False
+        real_app.results = [
+            {"id": 10, "city": "FastBadLoss", "node": "a", "country": "US", "proto": "udp", "port": 53,
+             "status": "SUCCESS", "duration": 4.0, "ping": 90.0, "loss": 50.0, "speed_mbps": 1.0},
+            {"id": 11, "city": "Timed", "node": "b", "country": "DE", "proto": "tcp", "port": 443,
+             "status": "FAILURE", "duration": 25.0, "ping": None, "loss": None},
+            {"id": 12, "city": "HealthyBest", "node": "c", "country": "US", "proto": "wg", "port": 80,
+             "status": "SUCCESS", "duration": 5.0, "ping": 180.0, "loss": 0.0, "speed_mbps": 8.0},
+        ]
+        real_app.results_smart = False
+        real_app.sort_col, real_app.sort_desc, real_app.sort_specs = None, False, []
+        real_app.toggle_results_smart_rank()
+        assert real_app.results_smart is True
+        # Smart Rank puts tier-0 HealthyBest (id 12) before degraded FastBadLoss (10) and failed Timed (11).
+        assert list(real_app.tree.get_children()) == ["12", "10", "11"]
+        real_app.on_sort("ping")
+        assert real_app.results_smart is False
+
+        real_app.starred = [
+            {"city": "Untested", "node": "u", "country": "US", "proto": "udp", "port": 53},
+            {"city": "Lossy", "node": "l", "country": "US", "proto": "tcp", "port": 443,
+             "status": "SUCCESS", "ping": 80, "loss": 50, "speed_mbps": 1.0},
+            {"city": "Clean", "node": "c", "country": "DE", "proto": "wg", "port": 80,
+             "status": "SUCCESS", "ping": 150, "loss": 0, "speed_mbps": 5.0},
+        ]
+        real_app.starred_smart = False
+        real_app.starred_sort_col, real_app.starred_sort_desc, real_app.starred_sort_specs = None, False, []
+        real_app.toggle_starred_smart_rank()
+        assert real_app.starred_smart is True
+        assert list(real_app.starred_tree.get_children()) == ["2", "1", "0"]
+
+        real_app.on_best_sort("country")
+        assert real_app.best_sort_col == "country"
+        real_app.reset_best_smart_rank()
+        assert real_app.best_sort_col is None and real_app.best_sort_specs == []
+    finally:
+        real_app.results = saved_results
+        real_app.starred = saved_starred
+        (real_app.sort_col, real_app.sort_desc, real_app.sort_specs, real_app.results_smart,
+         sq, real_app.result_filter, real_app.network_only) = saved_res_state
+        real_app.entry_search.delete(0, "end")
+        if sq:
+            real_app.entry_search.insert(0, sq)
+        (real_app.starred_sort_col, real_app.starred_sort_desc,
+         real_app.starred_sort_specs, real_app.starred_smart) = saved_st_state
+        real_app.best_sort_col, real_app.best_sort_desc, real_app.best_sort_specs = saved_best_state
+        real_app.render_data()
+
+
+def test_single_instance_wakeup_listener_and_tray_hwnd_teardown(tmp_path):
+    import threading
+    import tray
+
+    port_file = tmp_path / "wakeup.port"
+    shown = threading.Event()
+
+    class StubApp:
+        def post(self, fn, *a, **k):
+            fn(*a, **k)
+
+        def show_from_tray(self):
+            shown.set()
+
+    srv = window_ops.start_instance_wakeup_listener(StubApp(), port_file=str(port_file))
+    try:
+        assert window_ops.signal_existing_instance(port_file=str(port_file)) is True
+        assert shown.wait(timeout=2.0)
+    finally:
+        window_ops.stop_instance_wakeup_listener(srv)
+    assert not port_file.exists()
+
+    ctrl = tray.TrayController(dispatch=lambda fn: fn())
+    ctrl._hwnd = None
+    nid = ctrl._make_nid(hwnd=54321)
+    assert nid.hWnd == 54321

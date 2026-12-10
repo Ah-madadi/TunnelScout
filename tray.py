@@ -106,6 +106,15 @@ class TrayController:
             hwnd = self._hwnd
             self._hwnd = None
         if hwnd and is_supported():
+            # Remove the shell icon synchronously using the captured hwnd before posting WM_CLOSE,
+            # because _make_nid() without an explicit hwnd would see self._hwnd=None during teardown
+            # and leave a ghost tray icon in Windows Explorer's overflow area.
+            try:
+                shell32 = ctypes.windll.shell32
+                nid = self._make_nid(hwnd=hwnd)
+                shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(nid))
+            except Exception:
+                pass
             try:
                 user32 = ctypes.windll.user32
                 WM_CLOSE = 0x0010
@@ -125,7 +134,7 @@ class TrayController:
                 pass
 
     # ---------------- Win32 implementation ----------------
-    def _make_nid(self):
+    def _make_nid(self, hwnd=None):
         from ctypes import wintypes
 
         class NOTIFYICONDATAW(ctypes.Structure):
@@ -141,7 +150,7 @@ class TrayController:
 
         nid = NOTIFYICONDATAW()
         nid.cbSize = ctypes.sizeof(NOTIFYICONDATAW)
-        nid.hWnd = self._hwnd
+        nid.hWnd = self._hwnd if hwnd is None else hwnd
         nid.uID = 1
         nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP
         nid.uCallbackMessage = WM_TRAYICON
@@ -234,10 +243,17 @@ class TrayController:
                 return 0
             if msg == WM_DESTROY:
                 try:
-                    nid = self._make_nid()
+                    nid = self._make_nid(hwnd=hwnd)
                     shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(nid))
                 except Exception:
                     pass
+                hicon = self._hicon
+                self._hicon = None
+                if hicon:
+                    try:
+                        user32.DestroyIcon(hicon)
+                    except Exception:
+                        pass
                 user32.PostQuitMessage(0)
                 return 0
             return user32.DefWindowProcW(hwnd, msg, wparam, lparam)

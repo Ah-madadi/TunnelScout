@@ -157,6 +157,59 @@ def _paint_sort_headers(app, tree, columns, active_specs, active_desc=False):
 # Every one of these is read as `host.<NAME>` at call time, the same rule widgets.py follows.
 
 
+def _smart_sort_tuple(r):
+    """Comparable Smart Rank tuple matching diagnostics.rank_best_routes."""
+    loss = r.get("loss")
+    ping = r.get("ping")
+    return (
+        host.diag.route_health(loss),
+        host.diag.route_score(ping, loss),
+        loss or 0,
+        ping,
+        r.get("duration") or 0,
+    )
+
+
+def _smart_rank_results(rows):
+    """Orders Results rows with Smart Rank first, then DROPPED/FAILURE newest-first."""
+    ok = [r for r in rows if r.get("status") == "SUCCESS" and r.get("ping") is not None]
+    other = [r for r in rows if not (r.get("status") == "SUCCESS" and r.get("ping") is not None)]
+    ok.sort(key=_smart_sort_tuple)
+    other.reverse()
+    other.sort(key=lambda r: 0 if r.get("status") == "DROPPED" else 1)
+    return ok + other
+
+
+def _smart_rank_starred(entries):
+    """Orders Starred entries by Smart Rank on tested successes, keeping failed/untested below."""
+    ok = [p for p in entries if p[1].get("status") == "SUCCESS" and p[1].get("ping") is not None]
+    failed = [p for p in entries if not (p[1].get("status") == "SUCCESS" and p[1].get("ping") is not None) and p[1].get("status")]
+    untested = [p for p in entries if not p[1].get("status")]
+    ok.sort(key=lambda p: _smart_sort_tuple(p[1]))
+    return ok + failed + untested
+
+
+def _sync_smart_pills(app):
+    """Keeps the Smart Rank toolbar pill states synced with each table's active sort mode."""
+    d = app.__dict__
+    pairs = (
+        (d.get("btn_results_smart"), bool(d.get("results_smart")) and not _resolve_sort_specs(app, "sort_specs", "sort_col", "sort_desc")),
+        (d.get("btn_best_smart"), not _resolve_sort_specs(app, "best_sort_specs", "best_sort_col", "best_sort_desc")),
+        (d.get("btn_starred_smart"), bool(d.get("starred_smart")) and not _resolve_sort_specs(app, "starred_sort_specs", "starred_sort_col", "starred_sort_desc")),
+    )
+    for btn, active in pairs:
+        if btn is None:
+            continue
+        try:
+            btn.configure(
+                fg_color=host.ACCENT_SOFT if active else "transparent",
+                border_color=host.ACCENT_LINE if active else host.BORDER_2,
+                text_color=host.TEXT if active else host.TEXT_2,
+            )
+        except (tk.TclError, AttributeError):
+            pass
+
+
 def render_results(app):
     """The Results table: filter buttons, the search query, then the rows."""
     if not hasattr(app, "tree"):
@@ -185,11 +238,15 @@ def render_results(app):
             continue
         rows.append(r)
     sort_specs = _resolve_sort_specs(app, "sort_specs", "sort_col", "sort_desc")
+    use_smart = bool(app.__dict__.get("results_smart")) and not sort_specs
     if sort_specs:
         for col, desc in reversed(sort_specs):
             rows = _sort_missing_last(rows, col, app.SORT_KEYS[col], desc)
+    elif use_smart:
+        rows = _smart_rank_results(rows)
     else:
         rows.reverse()  # newest first
+    _sync_smart_pills(app)
 
     app.tree.delete(*app.tree.get_children())
     # One key set for the whole render. is_starred() rebuilds the row key and scans every starred
@@ -270,21 +327,26 @@ def render_starred(app):
         entries.append((orig, merged))
 
     starred_specs = _resolve_sort_specs(app, "starred_sort_specs", "starred_sort_col", "starred_sort_desc")
+    use_smart = bool(app.__dict__.get("starred_smart")) and not starred_specs
     use_custom_key = len(starred_specs) == 1 and hasattr(app, "starred_sort_key")
-    for col, desc in reversed(starred_specs):
-        if col == "tested":
-            tested_items = [pair for pair in entries if pair[1].get("tested_at")]
-            untested_items = [pair for pair in entries if not pair[1].get("tested_at")]
-            tested_items.sort(key=lambda pair: pair[1]["tested_at"], reverse=desc)
-            entries = tested_items + untested_items
-        else:
-            present = [pair for pair in entries if _has_sort_value(col, pair[1])]
-            missing = [pair for pair in entries if not _has_sort_value(col, pair[1])]
-            if use_custom_key and col == app.__dict__.get("starred_sort_col"):
-                present.sort(key=lambda pair: app.starred_sort_key(pair[1]), reverse=desc)
+    if starred_specs:
+        for col, desc in reversed(starred_specs):
+            if col == "tested":
+                tested_items = [pair for pair in entries if pair[1].get("tested_at")]
+                untested_items = [pair for pair in entries if not pair[1].get("tested_at")]
+                tested_items.sort(key=lambda pair: pair[1]["tested_at"], reverse=desc)
+                entries = tested_items + untested_items
             else:
-                present.sort(key=lambda pair, c=col: _starred_fallback_key(c, pair[1]), reverse=desc)
-            entries = present + missing
+                present = [pair for pair in entries if _has_sort_value(col, pair[1])]
+                missing = [pair for pair in entries if not _has_sort_value(col, pair[1])]
+                if use_custom_key and col == app.__dict__.get("starred_sort_col"):
+                    present.sort(key=lambda pair: app.starred_sort_key(pair[1]), reverse=desc)
+                else:
+                    present.sort(key=lambda pair, c=col: _starred_fallback_key(c, pair[1]), reverse=desc)
+                entries = present + missing
+    elif use_smart:
+        entries = _smart_rank_starred(entries)
+    _sync_smart_pills(app)
 
     # Sorted order is not the list order, and equal dicts are indistinguishable by value.
     true_index = {id(r): i for i, r in enumerate(app.starred)}
@@ -316,6 +378,7 @@ def render_best(app):
         for col, desc in reversed(best_specs):
             if col in app.SORT_KEYS:
                 rows = _sort_missing_last(rows, col, app.SORT_KEYS[col], desc)
+    _sync_smart_pills(app)
     app.best_tree.delete(*app.best_tree.get_children())
     for n, r in enumerate(rows, 1):
         health = host.diag.route_health(r.get("loss"))
@@ -445,7 +508,38 @@ def _render_tip(app, stats):
         app.lbl_tip.pack_forget()
 
 
+def toggle_results_smart_rank(app):
+    """Toggles Smart Rank ordering on the Results tab."""
+    cur_specs = _resolve_sort_specs(app, "sort_specs", "sort_col", "sort_desc")
+    want = True if cur_specs else not bool(app.__dict__.get("results_smart"))
+    app.results_smart = want
+    _apply_sort_specs(app, "sort_specs", "sort_col", "sort_desc", [])
+    if "tree" in app.__dict__ and "RESULT_COLUMNS" in type(app).__dict__:
+        _paint_sort_headers(app, app.tree, app.RESULT_COLUMNS, [])
+    render_results(app)
+
+
+def reset_best_smart_rank(app):
+    """Restores Smart Rank ordering on the Best routes tab (clears column sorts)."""
+    _apply_sort_specs(app, "best_sort_specs", "best_sort_col", "best_sort_desc", [])
+    if "best_tree" in app.__dict__ and "BEST_COLUMNS" in type(app).__dict__:
+        _paint_sort_headers(app, app.best_tree, app.BEST_COLUMNS, [])
+    render_best(app)
+
+
+def toggle_starred_smart_rank(app):
+    """Toggles Smart Rank ordering on the Starred tab."""
+    cur_specs = _resolve_sort_specs(app, "starred_sort_specs", "starred_sort_col", "starred_sort_desc")
+    want = True if cur_specs else not bool(app.__dict__.get("starred_smart"))
+    app.starred_smart = want
+    _apply_sort_specs(app, "starred_sort_specs", "starred_sort_col", "starred_sort_desc", [])
+    if "starred_tree" in app.__dict__ and "STARRED_COLUMNS" in type(app).__dict__:
+        _paint_sort_headers(app, app.starred_tree, app.STARRED_COLUMNS, [])
+    render_starred(app)
+
+
 def on_sort(app, col, add=False):
+    app.results_smart = False
     cur = _resolve_sort_specs(app, "sort_specs", "sort_col", "sort_desc")
     specs = _cycle_multi_sort(cur, col, add=add)
     _apply_sort_specs(app, "sort_specs", "sort_col", "sort_desc", specs)
@@ -464,6 +558,7 @@ def on_best_sort(app, col, add=False):
 
 def on_starred_sort(app, col, add=False):
     """Three-state column sorting for Starred; Shift+Click appends secondary tie-breakers."""
+    app.starred_smart = False
     cur = _resolve_sort_specs(app, "starred_sort_specs", "starred_sort_col", "starred_sort_desc")
     specs = _cycle_multi_sort(cur, col, add=add)
     _apply_sort_specs(app, "starred_sort_specs", "starred_sort_col", "starred_sort_desc", specs)

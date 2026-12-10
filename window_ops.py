@@ -1,13 +1,116 @@
 """Window chrome, toast notifications, keyboard shortcuts, and system-tray helpers."""
 
+import ctypes
 import os
 import re
+import socket
+import sys
+import tempfile
+import threading
 import tkinter as tk
 
 import customtkinter as ctk
 
 import i18n
 import tray as _tray
+
+
+SINGLE_INSTANCE_MUTEX = "Local\\TunnelScout_SingleInstance_Mutex"
+WAKEUP_PORT_FILE = os.path.join(tempfile.gettempdir(), "tunnelscout_wakeup.port")
+
+
+def acquire_single_instance(mutex_name=SINGLE_INSTANCE_MUTEX):
+    """Acquire a Windows named mutex so only one GUI copy runs at a time.
+
+    Returns the mutex handle on success, a truthy sentinel off-Windows/under pytest, or None if
+    another live TunnelScout instance already holds the lock.
+    """
+    if os.environ.get("PYTEST_CURRENT_TEST") or sys.platform != "win32" or not hasattr(ctypes, "windll"):
+        return True
+    kernel32 = ctypes.windll.kernel32
+    handle = kernel32.CreateMutexW(None, False, mutex_name)
+    if not handle:
+        return True
+    ERROR_ALREADY_EXISTS = 183
+    if kernel32.GetLastError() == ERROR_ALREADY_EXISTS:
+        kernel32.CloseHandle(handle)
+        return None
+    return handle
+
+
+def release_single_instance(handle):
+    """Releases a previously acquired Windows named mutex handle."""
+    if handle is None or isinstance(handle, bool):
+        return
+    if sys.platform == "win32" and hasattr(ctypes, "windll"):
+        try:
+            ctypes.windll.kernel32.CloseHandle(handle)
+        except Exception:
+            pass
+
+
+def start_instance_wakeup_listener(app, port_file=WAKEUP_PORT_FILE):
+    """Listen on loopback so a duplicate launch brings the running/tray window to the front."""
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.bind(("127.0.0.1", 0))
+        sock.listen(4)
+        port = sock.getsockname()[1]
+        with open(port_file, "w", encoding="utf-8") as f:
+            f.write(str(port))
+    except OSError:
+        return None
+
+    def _serve():
+        while True:
+            try:
+                conn, _ = sock.accept()
+            except OSError:
+                break
+            try:
+                data = conn.recv(64)
+                if b"SHOW" in data and hasattr(app, "post") and hasattr(app, "show_from_tray"):
+                    app.post(app.show_from_tray)
+            except Exception:
+                pass
+            finally:
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+
+    threading.Thread(target=_serve, name="TunnelScoutWakeup", daemon=True).start()
+    return (sock, port_file)
+
+
+def stop_instance_wakeup_listener(server):
+    """Shut down the loopback wakeup socket and clean up its port file."""
+    if not server:
+        return
+    sock, port_file = server
+    try:
+        sock.close()
+    except OSError:
+        pass
+    try:
+        if port_file and os.path.exists(port_file):
+            os.remove(port_file)
+    except OSError:
+        pass
+
+
+def signal_existing_instance(port_file=WAKEUP_PORT_FILE):
+    """Ask an already-running instance (including one minimized to tray) to show its window."""
+    try:
+        with open(port_file, "r", encoding="utf-8") as f:
+            port = int(f.read().strip())
+        if port <= 0:
+            return False
+        with socket.create_connection(("127.0.0.1", port), timeout=1.0) as s:
+            s.sendall(b"SHOW\n")
+        return True
+    except (OSError, ValueError):
+        return False
 
 
 def toast(app, host, msg, kind="info", action=None, action_text=None, ms=4000):

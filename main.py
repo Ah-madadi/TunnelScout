@@ -730,9 +730,11 @@ class App(ctk.CTk):
         self.best_sort_col = None
         self.best_sort_desc = False
         self.best_sort_specs = []
+        self.results_smart = False
         self.starred_sort_col = None
         self.starred_sort_desc = False
         self.starred_sort_specs = []
+        self.starred_smart = False
         self._heading_shift = False
         self.result_filter = "All"
         self.view = "Results"
@@ -1753,6 +1755,13 @@ class App(ctk.CTk):
             command=self.toggle_network_filter)
         self.btn_net_filter.pack(side=start(), padx=pads(6, 0))
         Tooltip(self.btn_net_filter, t("this_network_tip"))
+        self.btn_results_smart = ctk.CTkButton(
+            self.results_tools, text=t("smart_rank"), height=28, corner_radius=14, border_width=1,
+            width=self.text_width(t("smart_rank"), sans(11)) + 22, font=sans(11),
+            fg_color="transparent", border_color=BORDER_2, text_color=TEXT_2, hover_color=HOVER,
+            command=self.toggle_results_smart_rank)
+        self.btn_results_smart.pack(side=start(), padx=pads(6, 0))
+        Tooltip(self.btn_results_smart, t("smart_rank_tip"))
         self.log_tools = frame(tb, fg_color=CARD)
         ghost_button(self.log_tools, t("copy"), self.copy_log, width=self.text_width(t("copy"), sans(12)) + 28,
                      height=30).pack(side=end())
@@ -1771,6 +1780,13 @@ class App(ctk.CTk):
         self.sw_best_country.pack(side=start())
         if self.best_per_country:
             self.sw_best_country.select()
+        self.btn_best_smart = ctk.CTkButton(
+            self.best_tools, text=t("smart_rank"), height=28, corner_radius=14, border_width=1,
+            width=self.text_width(t("smart_rank"), sans(11)) + 22, font=sans(11),
+            fg_color=ACCENT_SOFT, border_color=ACCENT_LINE, text_color=TEXT, hover_color=HOVER,
+            command=self.reset_best_smart_rank)
+        self.btn_best_smart.pack(side=start(), padx=pads(10, 0))
+        Tooltip(self.btn_best_smart, t("smart_rank_tip"))
         self.btn_next_faster = ctk.CTkButton(
             self.best_tools, text=t("next_faster"), command=self.switch_faster_route,
             width=self.text_width(t("next_faster"), sans(12)) + 30, height=30,
@@ -1792,6 +1808,13 @@ class App(ctk.CTk):
             border_color=GOOD, text_color=GOOD_TEXT, font=sans(12, True))
         self.btn_connect_best.pack(side=start(), padx=pads(8, 0))
         Tooltip(self.btn_connect_best, t("connect_best_tip"))
+        self.btn_starred_smart = ctk.CTkButton(
+            self.starred_tools, text=t("smart_rank"), height=28, corner_radius=14, border_width=1,
+            width=self.text_width(t("smart_rank"), sans(11)) + 22, font=sans(11),
+            fg_color="transparent", border_color=BORDER_2, text_color=TEXT_2, hover_color=HOVER,
+            command=self.toggle_starred_smart_rank)
+        self.btn_starred_smart.pack(side=start(), padx=pads(8, 0))
+        Tooltip(self.btn_starred_smart, t("smart_rank_tip"))
         ghost_button(self.starred_tools, t("export_starred"), self.export_starred,
                      width=self.text_width(t("export_starred"), sans(12)) + 28,
                      height=30).pack(side=end(), padx=pads(0, 6))
@@ -2288,6 +2311,15 @@ class App(ctk.CTk):
 
     def on_best_sort(self, col, add=None):
         _views.on_best_sort(self, col, add=self._consume_heading_shift(add))
+
+    def toggle_results_smart_rank(self):
+        _views.toggle_results_smart_rank(self)
+
+    def reset_best_smart_rank(self):
+        _views.reset_best_smart_rank(self)
+
+    def toggle_starred_smart_rank(self):
+        _views.toggle_starred_smart_rank(self)
 
     def render_best(self):
         _views.render_best(self)
@@ -3058,6 +3090,10 @@ def main(argv=None):
     args = sys.argv[1:] if argv is None else list(argv)
     if "--smoke-test" in args:
         return _run_smoke_test()
+    instance_lock = _window_ops.acquire_single_instance()
+    if instance_lock is None:
+        _window_ops.signal_existing_instance()
+        return 0
     try:
         swap_locked = bool(_updater.consume_swap_lock_warning())
     except Exception:
@@ -3069,11 +3105,19 @@ def main(argv=None):
     except Exception:
         pass            # tidying must never be the reason the app fails to start
     app = App()
+    wakeup_srv = _window_ops.start_instance_wakeup_listener(app)
     app.schedule_update_check()
     if swap_locked:
         app.after(600, lambda: app.toast(t("update_swap_locked"), "warn", ms=9000))
-    app.mainloop()
-    if app.relaunch:
+    relaunch = False
+    try:
+        app.mainloop()
+        relaunch = bool(app.relaunch)
+    finally:
+        # Release the mutex and wakeup socket before relaunching so the new process acquires both cleanly.
+        _window_ops.stop_instance_wakeup_listener(wakeup_srv)
+        _window_ops.release_single_instance(instance_lock)
+    if relaunch:
         # The new language changes the whole layout direction, so the window is rebuilt from scratch.
         restart()
     return 0
