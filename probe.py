@@ -64,8 +64,12 @@ def start_quick_find(app):
         return
     app._probing_routes = None
     app._quick_find = {"routes": routes}
-    last_cfg = getattr(app, "last_settings", None)
-    quality_on = bool(last_cfg.get("quality_check", True)) if isinstance(last_cfg, dict) else True
+    sw_q = getattr(app, "sw_quality_check", None)
+    if sw_q is not None and callable(getattr(sw_q, "get", None)):
+        quality_on = bool(sw_q.get())
+    else:
+        last_cfg = getattr(app, "last_settings", None)
+        quality_on = bool(last_cfg.get("quality_check", True)) if isinstance(last_cfg, dict) else True
     app.start_job(
         routes=routes,
         force_stop_on_success=True,

@@ -1764,3 +1764,58 @@ def test_apply_windscribe_state_follows_connecting_handshake_without_redundant_h
     })
     assert app.refreshes == [2500]
     assert app.hero_renders == 1
+
+    # Transient checking state or missing Connection line (spdlog warning only) never flips Hero to Best Route.
+    app.connected_to = "Miami - Vice · Stealth:587"
+    app._hero_connected = True
+    app.hero_renders = 0
+    app.refreshes.clear()
+    app._apply_windscribe_state({
+        "raw": "Connection: Connected to Miami - Vice (checking the connection)",
+        "connected": False,
+        "connection": "Connected to Miami - Vice (checking the connection)",
+    })
+    assert app.connected_to == "Miami - Vice · Stealth:587"
+    assert app.hero_renders == 0
+    assert app.refreshes == [2500]
+
+    app._apply_windscribe_state({
+        "raw": "spdlog init failed: permission denied",
+        "connected": False,
+        "connection": "",
+    })
+    assert app.connected_to == "Miami - Vice · Stealth:587"
+    assert app.hero_renders == 0
+
+
+def test_ask_yes_no_wires_messagebox_and_quick_find_reads_live_quality_switch(monkeypatch):
+    import probe
+
+    assert hasattr(main, "messagebox")
+    asked = []
+    monkeypatch.setattr(main.messagebox, "askyesno", lambda title, msg, parent=None: asked.append((title, msg)) or True)
+    assert main.ask_yes_no(None, "Start fresh?", "Confirm") is True
+    assert len(asked) == 1
+
+    started = []
+
+    class DummyQFApp:
+        worker = type("W", (), {"running": False})()
+        locations = [{"city": "A", "location": "a", "country": "US", "continent": "NA", "is_free": True}]
+        results = []
+        starred = []
+        last_settings = {"quality_check": True}
+        sw_quality_check = type("SW", (), {"get": lambda _s: False})()
+
+        def refresh_cli_status(self):
+            return "cli"
+
+        def start_job(self, **kw):
+            started.append(kw)
+
+        def toast(self, *a, **k):
+            pass
+
+    monkeypatch.setattr(probe.diag, "discover_client_combos", lambda *_a: [("stealth", 443)])
+    probe.start_quick_find(DummyQFApp())
+    assert started and started[0]["overrides"]["quality_check"] is False

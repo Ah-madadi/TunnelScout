@@ -26,7 +26,7 @@ import tkinter as tk
 # network.py does the fetching now, but the tests redirect it through main.urllib.request,
 # so the name has to stay importable from here.
 import urllib.request  # noqa: F401
-from tkinter import filedialog, ttk  # noqa: F401  (filedialog stays on main for test patches)
+from tkinter import filedialog, messagebox, ttk  # noqa: F401  (stay on main for host & patches)
 from tkinter import font as tkfont
 
 import customtkinter as ctk
@@ -913,7 +913,9 @@ class App(ctk.CTk):
         self._ws_refreshing = False
         if not hasattr(self, "btn_firewall"):
             return
-        unreadable = ("raw" in state and not (state.get("raw") or "").strip())
+        conn_str = (state.get("connection") or "").strip()
+        conn_low = conn_str.lower()
+        unreadable = ("raw" in state and (not (state.get("raw") or "").strip() or not conn_str))
         if unreadable:
             left = self.__dict__.get("_ws_retry_left", 0)
             if left > 0:
@@ -924,6 +926,10 @@ class App(ctk.CTk):
             self._ws_retry_left = 0
 
         connected = bool(state.get("connected"))
+        transient_checking = (
+            not connected
+            and ("checking the connection" in conn_low or "reconnecting" in conn_low)
+        )
         firewall = state.get("firewall")
 
         if firewall is None:
@@ -942,11 +948,12 @@ class App(ctk.CTk):
             parts.append(t("vpn_ip", ip=state["ip"]))
         if state.get("data_usage"):
             parts.append(t("data_used", v=state["data_usage"]))
-        self.lbl_ws_state.configure(text="   ".join(parts) if parts else t("status_unknown"))
+        if parts or not unreadable:
+            self.lbl_ws_state.configure(text="   ".join(parts) if parts else t("status_unknown"))
 
         # Sync the header connected pill when no test run owns the client, so opening the app
         # while already connected shows immediately in the top bar without triggering recursion.
-        # An unreadable empty CLI output must never clear an existing connected banner.
+        # Unreadable/incomplete CLI output or brief checking/reconnecting states must not clear Hero.
         if not unreadable:
             self._last_idle_sync = time.monotonic()
         if not unreadable and not self.worker_running() and hasattr(self, "lbl_conn"):
@@ -963,16 +970,16 @@ class App(ctk.CTk):
                     self._layout_header()
                 if hasattr(self, "_update_tray_tooltip"):
                     self._update_tray_tooltip(conn_text)
-            else:
+            elif not transient_checking:
                 self.connected_to = None
                 self.lbl_conn.grid_remove()
                 if hasattr(self, "_update_tray_tooltip"):
                     self._update_tray_tooltip(None)
+            effective_conn = bool(connected or (transient_checking and self.__dict__.get("connected_to")))
             if "rec_card" in self.__dict__ and (
-                prev_conn != self.__dict__.get("connected_to") or was_hero_conn != bool(connected)
+                prev_conn != self.__dict__.get("connected_to") or was_hero_conn != effective_conn
             ):
                 self.render_hero()
-            conn_low = (state.get("connection") or "").lower()
             if "connecting" in conn_low or "checking the connection" in conn_low:
                 self.refresh_windscribe_state(delay_ms=2500)
 
