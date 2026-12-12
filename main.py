@@ -1989,7 +1989,10 @@ class App(ctk.CTk):
         if wide is not None:
             try:
                 if rtl:
-                    canvas.create_image(w + 150, h // 2, image=wide, anchor="e")
+                    # Anchor it to the panel edge, not 150 px past it: the image already fades to
+                    # nothing on both sides, so the RTL layout is the LTR one mirrored instead of
+                    # a flag clipped by the card boundary.
+                    canvas.create_image(w, h // 2, image=wide, anchor="e")
                 else:
                     canvas.create_image(0, h // 2, image=wide, anchor="w")
             except tk.TclError:
@@ -2078,7 +2081,10 @@ class App(ctk.CTk):
         if wide is not None:
             try:
                 if rtl:
-                    canvas.create_image(w + 150, h // 2, image=wide, anchor="e")
+                    # Anchor it to the panel edge, not 150 px past it: the image already fades to
+                    # nothing on both sides, so the RTL layout is the LTR one mirrored instead of
+                    # a flag clipped by the card boundary.
+                    canvas.create_image(w, h // 2, image=wide, anchor="e")
                 else:
                     canvas.create_image(0, h // 2, image=wide, anchor="w")
             except tk.TclError:

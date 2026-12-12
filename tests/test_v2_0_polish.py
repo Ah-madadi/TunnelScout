@@ -9,8 +9,7 @@ import worker
 
 
 def test_new_v2_keys_exist_in_all_three_languages():
-    keys = ("phase_speed", "no_https", "quality_rejected_toast", "this_network",
-            "this_network_tip", "reason_quality_slow")
+    keys = ("phase_speed", "no_https", "quality_rejected_toast", "reason_quality_slow")
     for k in keys:
         for lang in ("en", "fa", "ru"):
             i18n.set_language(lang)

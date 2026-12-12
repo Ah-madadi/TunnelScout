@@ -20,6 +20,11 @@ setups rely on.
 - **The Results table listed a route once per connection.** Rows are stored per network, so a
   server tested on three connections filled three rows. The table now lists each route once, the
   newest test of it.
+- **The hero flag read as a pasted rectangle.** With the flag whole again the box showed its own
+  edges: a hard 360x114 panel behind the route name. The backdrop is now flattened and dimmed
+  the way the Windscribe header is, and every edge - both sides, top and bottom - eases to
+  zero alpha, so it sits in the card instead of on it. Symmetric on purpose: the RTL layout
+  anchors the same image from the other side.
 - **Most wide country flags were missing their lower half.** The bundled backdrop PNGs held two
   bands instead of the flag - Russia and Thailand were the ones you noticed - and Iran had no
   file at all. All 73 are regenerated from one source with the fade-in and fade-out the hero
