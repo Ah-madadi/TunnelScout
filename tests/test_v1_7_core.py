@@ -103,13 +103,13 @@ def test_network_fingerprint_hashes_local_and_gateway(monkeypatch):
 
     monkeypatch.setattr(net.socket, "socket", lambda *a, **kw: FakeSock())
     monkeypatch.setattr(net, "_default_gateway", lambda: "192.168.1.1")
-    fp1, lbl1 = net.network_fingerprint()
+    fp1, lbl1 = net.network_fingerprint(public=False)
     assert len(fp1) == 12
     assert "192.168.1.44" in lbl1 and "192.168.1.1" in lbl1
     assert probed_targets[-1] == ("192.168.1.1", 80)
 
     monkeypatch.setattr(net, "_default_gateway", lambda: "10.0.0.1")
-    fp2, _ = net.network_fingerprint()
+    fp2, _ = net.network_fingerprint(public=False)
     assert fp1 != fp2
     assert probed_targets[-1] == ("10.0.0.1", 80)
 
@@ -216,7 +216,7 @@ def test_worker_quality_gate_rejects_crawling_route_and_keeps_searching(monkeypa
         {"ok": True, "mbps": 8.5, "ttfb_ms": 120.0, "error": ""},  # fast -> keep!
     ]
     fake_net = type("NetStub", (), {
-        "network_fingerprint": staticmethod(lambda: ("fp_abc", "192.168.1.2")),
+        "network_fingerprint": staticmethod(lambda public=True: ("fp_abc", "192.168.1.2")),
         "measure_tunnel_quality": staticmethod(lambda: verdicts.pop(0)),
     })
     monkeypatch.setattr(_worker.host, "_net", fake_net, raising=False)
@@ -440,3 +440,27 @@ def test_manual_connect_measures_speed_when_quality_check_is_enabled(monkeypatch
     assert (_worker.WindscribeWorker.SPEED, "done") in phases
     assert finished and finished[0][1] is True
     assert finished[0][2]["speed_mbps"] == 4.25
+
+def test_the_public_address_separates_two_carriers(monkeypatch):
+    """A hotspot keeps gateway and local IP when the SIM changes; the NAT address does not."""
+    class FakeSock:
+        def connect(self, addr):
+            pass
+
+        def getsockname(self):
+            return ("192.168.43.10", 54321)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(net.socket, "socket", lambda *a, **kw: FakeSock())
+    monkeypatch.setattr(net, "_default_gateway", lambda: "192.168.43.1")
+
+    monkeypatch.setattr(net, "public_ip", lambda: "5.5.5.5")
+    mci, _ = net.network_fingerprint()
+    monkeypatch.setattr(net, "public_ip", lambda: "9.9.9.9")
+    irancell, _ = net.network_fingerprint()
+
+    assert mci != irancell, "same hotspot, different carrier, must differ"
+    # and the local part alone would have called them the same network
+    assert net.network_fingerprint(public=False)[0] == net.network_fingerprint(public=False)[0]

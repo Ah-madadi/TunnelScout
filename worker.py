@@ -776,13 +776,17 @@ class WindscribeWorker:
         kept_connection = None
         ok = fail = executed = 0
         stuck_recoveries = 0
-        net_mod = getattr(host, "_net", None)
-        net_fp = ""
-        if net_mod is not None and hasattr(net_mod, "network_fingerprint"):
-            try:
-                net_fp, _ = net_mod.network_fingerprint()
-            except Exception:
-                net_fp = ""
+        # The app owns the fingerprint: its background probe only runs while the tunnel is down,
+        # which is the only time the public address belongs to the carrier instead of the VPN.
+        # Probing here, at Start, would stamp rows with the VPN server's address.
+        net_fp = self.app.__dict__.get("_current_net_fp") or ""
+        if not net_fp:
+            net_mod = getattr(host, "_net", None)
+            if net_mod is not None and hasattr(net_mod, "network_fingerprint"):
+                try:
+                    net_fp, _ = net_mod.network_fingerprint(public=False)
+                except Exception:
+                    net_fp = ""
         if net_fp and hasattr(self.app, "update_network_fingerprint"):
             self.app.post(self.app.update_network_fingerprint, net_fp)
         quality_gate_active = bool(opts.get("quality_check"))

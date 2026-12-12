@@ -48,6 +48,9 @@ def add_result_row(app, host, city, node, country, proto, port, status, duration
         "reason": reason or "",
         "speed_mbps": speed_mbps,
         "net_fp": fp,
+        # Without this the row read "never" until the app reloaded it from the
+        # database, which is the only place the time was ever written.
+        "tested_at": host.now_iso(),
     }
     idx, key, idx_map = lookup_result_index(app, city, node, country, proto, port)
     if idx is not None:

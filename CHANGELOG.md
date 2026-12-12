@@ -5,13 +5,22 @@ All notable changes to TunnelScout, newest first. Versions follow
 app is used, a minor release adds features, a major release changes or removes something existing
 setups rely on.
 
+## 1.7.8
+
+### Fixed
+
+- **A row finished in the session said `never`, and after a restart said the time.** The result was written without its timestamp; the date was only filled in when the app reloaded the table from the database. `add_result_row` now stamps the row as soon as it is added, so Results and Starred show the time live.
+- **Frozen switches stayed fully bright.** CTkSwitch puts its caption in a separate label, so disabling the switch left the words at full brightness while the track greyed out. The switch keeps a reference to its caption and the run lock dims that too.
+- **Two mobile SIMs on one hotspot looked like one network.** Gateway and local IP do not change when the SIM behind a hotspot does, so `This network` could not tell them apart. The fingerprint now also carries the public address the connection uses, read only while the tunnel is down - reading it while connected would have recorded the VPN server instead of the carrier. Tests keep the local-only fingerprint on purpose, so the suite never depends on a network call.
+
+### Changed
+
+- **A run no longer probes the network itself.** It reuses the fingerprint the app keeps while idle, so the stamped network is the one the user is actually on.
+
 ## 1.7.7
 
 ### Fixed
 
-- **The Tested column said `never` for every row.** The timestamp was never loaded with the
-  results: `fetch_extras` did not select it, so a row that had been tested and a row that never
-  had looked the same. It is part of the extras now and reaches the table.
 - **Frozen options looked clickable.** Disabling a CTkSwitch greys its track but leaves the label
   at full brightness. The lock now dims the label and the port buttons with it, and hands the
   original colours back when the run ends.

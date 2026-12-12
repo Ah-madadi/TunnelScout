@@ -384,8 +384,43 @@ def _default_gateway(timeout=1.0):
     return ""
 
 
-def network_fingerprint():
-    """Return a short privacy-preserving hash + display label for the current physical network."""
+#: The address the internet sees. A hotspot keeps the same gateway and local IP when the SIM
+#: behind it changes, so nothing local can tell MCI from Irancell; the carrier's NAT address can.
+_PUBLIC_IP = {"value": "", "at": 0.0}
+PUBLIC_IP_TTL = 600        # ten minutes: a carrier hop is not something that happens twice a minute
+
+
+def public_ip(timeout=3.0):
+    """The public (NAT) address, cached, or "" when it cannot be read.
+
+    Best effort on purpose: behind a VPN, a captive portal or a filtered link this simply fails
+    and the fingerprint falls back to what the machine can see for itself.
+    """
+    now = time.time()
+    if _PUBLIC_IP["value"] and now - _PUBLIC_IP["at"] < PUBLIC_IP_TTL:
+        return _PUBLIC_IP["value"]
+    try:
+        with urllib.request.urlopen("https://cloudflare.com/cdn-cgi/trace",
+                                    timeout=timeout) as response:
+            body = response.read(2048).decode("utf-8", "replace")
+    except Exception:
+        return _PUBLIC_IP["value"]      # a stale address beats none at all
+    for line in body.splitlines():
+        if line.startswith("ip="):
+            ip = line[3:].strip()
+            if ip:
+                _PUBLIC_IP.update(value=ip, at=now)
+                return ip
+    return _PUBLIC_IP["value"]
+
+
+def network_fingerprint(public=True):
+    """Return a short privacy-preserving hash + display label for the current physical network.
+
+    `public=False` keeps this to what the machine knows by itself - used by the tests, which
+    must not depend on a network call.
+    """
+
     # Query the physical default gateway first and connect the UDP probe socket to it rather than
     # 1.1.1.1 so active VPN split routes (0.0.0.0/128.0.0.0) never replace the physical NIC IP.
     gateway = _default_gateway()
@@ -400,7 +435,8 @@ def network_fingerprint():
             sock.close()
     except OSError:
         pass
-    raw = f"{local_ip}|{gateway}".strip("|")
+    seen = public_ip() if public else ""
+    raw = "|".join(part for part in (local_ip, gateway, seen) if part)
     if not raw:
         return "", ""
     fp = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]

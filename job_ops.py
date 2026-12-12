@@ -96,7 +96,10 @@ def set_settings_locked(app, host, locked):
     for name in LOCKED_SWITCHES:
         sw = app.__dict__.get(name)
         if sw is not None:
-            _set_state(sw, state, text_color=label_colour)
+            _set_state(sw, state)
+            caption = getattr(sw, "caption", None)
+            if caption is not None:
+                _set_state(caption, state, text_color=label_colour)
     for btn in (app.__dict__.get("port_buttons") or {}).values():
         _set_state(btn, state, text_color=label_colour)
     for chk in (app.__dict__.get("proto_checks") or {}).values():

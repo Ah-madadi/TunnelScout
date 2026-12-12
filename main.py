@@ -74,7 +74,7 @@ _DARK_THEME = _theme._DARK_THEME
 _HIGH_CONTRAST_THEME = _theme._HIGH_CONTRAST_THEME
 
 APP_NAME = "TunnelScout"
-APP_VERSION = "1.7.7"
+APP_VERSION = "1.7.8"
 
 # ---------------------------------------------------------------------------
 # Theme
@@ -1562,6 +1562,9 @@ class App(ctk.CTk):
         sw = ctk.CTkSwitch(row, text="", width=40, switch_width=36, switch_height=20, progress_color=ACCENT,
                            button_color=TEXT, button_hover_color="#FFFFFF", fg_color=BORDER_2)
         sw.pack(side=end())
+        # The caption is a separate label, so greying the switch left it at full brightness.
+        # The run lock dims this one, which is the part the user actually reads.
+        sw.caption = lbl
         if command is None:
             bind_click([lbl], sw.toggle)
         else:

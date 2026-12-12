@@ -22,6 +22,7 @@ class Sw:
     def __init__(self):
         self.state = "normal"
         self.on_screen = None
+        self.caption = None
 
     def grid(self):
         self.on_screen = True
@@ -45,7 +46,9 @@ class LockedApp:
 
     def __init__(self):
         for name in job_ops.LOCKED_SWITCHES:
-            setattr(self, name, Sw())
+            sw = Sw()
+            sw.caption = Sw()
+            setattr(self, name, sw)
         self.sw_tray = Sw()
         self.sw_watchdog = Sw()
         self.port_buttons = {"ikev2": Sw(), "tcp": Sw()}
@@ -66,7 +69,8 @@ def test_the_lock_covers_the_options_ports_and_protocols():
         assert getattr(app, name).state == "disabled", name
     assert all(b.state == "disabled" for b in app.port_buttons.values())
     assert all(c.state == "disabled" for c in app.proto_checks.values())
-    assert app.sw_quality_check.text_color == main.MUTED, "a frozen option must look frozen"
+    assert app.sw_quality_check.caption.text_color == main.MUTED, \
+        "a frozen option must look frozen"
 
 
 def test_the_lock_leaves_the_live_options_alone():
@@ -87,7 +91,7 @@ def test_finishing_a_run_hands_the_controls_back():
     assert app.sw_quality_check.state == "normal"
     assert app.port_buttons["tcp"].state == "normal"
     assert app.proto_checks["tcp"].state == "normal"
-    assert app.sw_quality_check.text_color == main.TEXT_2, "the label comes back with it"
+    assert app.sw_quality_check.caption.text_color == main.TEXT_2, "the label comes back with it"
 
 
 def test_a_stub_without_every_widget_still_runs():
@@ -273,3 +277,27 @@ def test_the_migration_runs_once(tmp_path):
     manager.create_table()
     manager.create_table()
     assert _index_columns(str(tmp_path / "r.db")) == before
+
+def test_a_finished_row_carries_the_time_it_finished():
+    """The live row had no timestamp, so Results read \"never\" until the app reloaded from disk."""
+    class App:
+        add_result_row = main.App.add_result_row
+
+        def __init__(self):
+            self.results = []
+            self._result_index = {}
+            self._result_index_len = 0
+            self._current_net_fp = "FP"
+
+        def schedule_render(self):
+            pass
+
+        def render_results(self):
+            pass
+
+        def apply_live_starred(self, *a):
+            pass
+
+    app = App()
+    app.add_result_row("C", "N", "X", "tcp", 443, "SUCCESS", 3.0, 90, 0)
+    assert app.results[0]["tested_at"], "a finished row must know when it finished"
