@@ -104,7 +104,7 @@ def test_network_fingerprint_hashes_local_and_gateway(monkeypatch):
     monkeypatch.setattr(net.socket, "socket", lambda *a, **kw: FakeSock())
     monkeypatch.setattr(net, "_default_gateway", lambda: "192.168.1.1")
     fp1, lbl1 = net.network_fingerprint(public=False)
-    assert len(fp1) == 12
+    assert fp1.count("|") == 1, f"<mac>|<asn>, got {fp1}"
     assert "192.168.1.44" in lbl1 and "192.168.1.1" in lbl1
     assert probed_targets[-1] == ("192.168.1.1", 80)
 
@@ -512,3 +512,22 @@ def test_two_boxes_on_the_same_gateway_address_are_different_networks(monkeypatc
     monkeypatch.setattr(net, "gateway_mac", lambda *a, **kw: "bb:bb:bb:bb:bb:bb")
     phone_b, _ = net.network_fingerprint(public=False)
     assert phone_a != phone_b
+
+def test_a_failed_operator_lookup_does_not_invent_a_network(monkeypatch):
+    """The lookup is best effort; a blank read used to change the key and split one network."""
+    monkeypatch.setattr(net, "carrier_identity", lambda probe=True: "")
+    monkeypatch.setattr(net, "gateway_mac", lambda *a, **kw: "aa:aa:aa:aa:aa:aa")
+    monkeypatch.setattr(net, "_default_gateway", lambda: "192.168.43.1")
+    unknown, _ = net.network_fingerprint()
+    assert unknown == "aa:aa:aa:aa:aa:aa|?", unknown
+    monkeypatch.setattr(net, "carrier_identity", lambda probe=True: "44244")
+    known, _ = net.network_fingerprint()
+    assert net.same_network(unknown, known), "the row was taken on this very device"
+
+
+def test_two_operators_on_one_device_are_two_networks(monkeypatch):
+    monkeypatch.setattr(net, "gateway_mac", lambda *a, **kw: "aa:aa:aa:aa:aa:aa")
+    assert not net.same_network("aa:aa:aa:aa:aa:aa|44244", "aa:aa:aa:aa:aa:aa|197207")
+    assert not net.same_network("aa:aa:aa:aa:aa:aa|44244", "bb:bb:bb:bb:bb:bb|44244")
+    assert net.same_network("aa:aa:aa:aa:aa:aa|44244", "aa:aa:aa:aa:aa:aa|44244")
+    assert not net.same_network("", "aa:aa:aa:aa:aa:aa|44244")

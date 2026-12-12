@@ -49,7 +49,7 @@ def pick_fallback_route(candidates, current_route=None, failed_keys=None, net_fp
         same_srv = 0 if (cur_city and r.get("city") == cur_city
                          and (r.get("node", "") or r.get("location", "")) == cur_node) else 1
         same_country = 0 if (cur_country and r.get("country") == cur_country) else 1
-        net_match = 0 if (net_fp and r.get("net_fp") == net_fp) else 1
+        net_match = 0 if (net_fp and _same_network(r.get("net_fp"), net_fp)) else 1
         unhealthy = 1 if (r.get("loss") is not None and r.get("loss") > 35) else 0
         loss = r.get("loss") if r.get("loss") is not None else 0.0
         ping = r.get("ping") if r.get("ping") is not None else float("inf")
@@ -263,3 +263,11 @@ class TunnelWatchdog:
             if self._stop.is_set():
                 break
             self.run_once()
+
+def _same_network(a, b):
+    """Row key vs the network in use; imported lazily to keep this module dependency-free."""
+    try:
+        from network import same_network
+        return bool(same_network(a, b))
+    except Exception:
+        return a == b

@@ -2746,6 +2746,12 @@ class App(ctk.CTk):
         ):
             self._last_idle_sync = time.monotonic()
             self.refresh_windscribe_state(delay_ms=0)
+            # The fingerprint used to be read only at startup and when the filter was toggled, so
+            # switching SIM went unnoticed. Idle is exactly when it must be re-read: no run is
+            # holding a snapshot, and the tunnel is down.
+            if (time.monotonic() - self.__dict__.get("_last_net_fp_sync", 0.0)) >= 30.0:
+                self._last_net_fp_sync = time.monotonic()
+                self.refresh_network_fingerprint_async()
         cadence_ms = 3000 if (hidden and not self.worker_running()) else 1000
         self.after(cadence_ms, self._tick)
 

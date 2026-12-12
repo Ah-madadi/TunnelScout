@@ -272,6 +272,16 @@ def search_matches(app, r, query):
     return all(tok in hay for tok in query.split())
 
 
+def _same_network(a, b):
+    """Row key vs the network in use. Falls back to equality for a bare stub."""
+    fn = getattr(getattr(host, "_net", None), "same_network", None)
+    if fn is None:
+        return a == b
+    try:
+        return bool(fn(a, b))
+    except Exception:
+        return a == b
+
 def render_starred(app):
     """Fills the Starred view: server, country, route, result, ping, loss, speed, and tested time."""
     if not hasattr(app, "starred_tree"):
@@ -293,7 +303,7 @@ def render_starred(app):
         if not rk:
             continue
         key = host.route_key(rk)
-        if current and row.get("net_fp") == current:
+        if current and _same_network(row.get("net_fp"), current):
             live[key] = row
         else:
             elsewhere[key] = row
@@ -307,7 +317,7 @@ def render_starred(app):
         row = live.get(key) if key else None
         merged = orig
         if row is not None:
-            on_this = (not current) or row.get("net_fp") == current
+            on_this = (not current) or _same_network(row.get("net_fp"), current)
             merged = dict(orig)
             for field in ("status", "ping", "loss", "speed_mbps", "tested_at", "reason"):
                 if row.get(field) is not None:

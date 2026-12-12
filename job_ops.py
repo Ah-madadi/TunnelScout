@@ -93,10 +93,14 @@ def set_settings_locked(app, host, locked):
     # Dim the label too. A CTkSwitch greys its own track when disabled, but the text beside it
     # stayed full brightness, so a frozen option still looked clickable.
     label_colour = host.MUTED if locked else host.TEXT_2
+    # CTkSwitch keeps its track colour when disabled, so a locked-and-on switch still looked
+    # exactly like a live one; the accent has to be taken away explicitly.
+    track = host.MUTED if locked else host.ACCENT
+    knob = host.MUTED if locked else host.TEXT
     for name in LOCKED_SWITCHES:
         sw = app.__dict__.get(name)
         if sw is not None:
-            _set_state(sw, state)
+            _set_state(sw, state, progress_color=track, button_color=knob)
             caption = getattr(sw, "caption", None)
             if caption is not None:
                 _set_state(caption, state, text_color=label_colour)

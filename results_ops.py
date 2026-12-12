@@ -282,7 +282,13 @@ def visible_results(app):
     rows = app.results
     fp = app.__dict__.get("_current_net_fp", type(app).__dict__.get("_current_net_fp", ""))
     if app.__dict__.get("network_only", type(app).__dict__.get("network_only", False)) and fp:
-        return [r for r in rows if r.get("net_fp") == fp]
+        try:
+            from network import same_network as same
+        except Exception:
+            same = None
+        if same is None:
+            return [r for r in rows if r.get("net_fp") == fp]
+        return [r for r in rows if same(r.get("net_fp"), fp)]
     return rows
 
 

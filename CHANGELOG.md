@@ -13,42 +13,35 @@ setups rely on.
   was written without its timestamp; the date was only filled in when the app reloaded the table
   from the database. `add_result_row` now stamps the row as soon as it is added, so Results and
   Starred show the time live.
-- **Frozen switches stayed fully bright.** CTkSwitch puts its caption in a separate label, so
-  disabling the switch left the words at full brightness while the track greyed out. The switch
-  keeps a reference to its caption and the run lock dims that too.
-- **Two mobile SIMs on one hotspot looked like one network.** Gateway and local IP do not change
-  when the SIM behind a hotspot does, so `This network` could not tell them apart. The
-  fingerprint now also carries the operator's ASN, read only while the tunnel is down - reading
-  it while connected would have recorded the VPN provider instead of the carrier. Tests keep the
-  local-only fingerprint on purpose, so the suite never depends on a network call.
+- **Locked switches looked live.** Disabling a CTkSwitch greys its knob but keeps the accent
+  track and leaves its caption at full brightness, so a frozen option looked exactly like one
+  you could still flip. The lock now takes the accent away and dims the caption, and hands both
+  back when the run ends.
+- **Most wide country flags were missing their lower half.** The bundled backdrop PNGs held two
+  bands instead of the flag - Russia and Thailand were the ones you noticed - and Iran had no
+  file at all. All 73 are regenerated from the same source, and the whole set is checked.
+- **The network identity changed under the user.** Gateway and local address cannot separate two
+  hotspots (every Android one is 192.168.43.1) and the local address can change on reconnect, so
+  the key is now the first hop's MAC plus the operator's ASN: `<mac>|<asn>`, read from the ARP
+  table and from ipapi.co. It is no longer a hash - a hash cannot be matched leniently, and a
+  failed lookup invented a new network, which is how one connection showed up as two.
 
 ### Changed
 
-- **Starred rows showed another network's numbers.** One star per route is right - a star is a
-  judgement about the route - but the row was paired with the result tested *last*, whatever
-  network that was, so a route measured at 80 ms on one connection read 300 ms on another. The
-  pairing now prefers the row from the network in use, and marks the date when the route has not
-  been tested on it yet.
-- **The network is keyed by the first hop's MAC, not by an address.** Every Android hotspot
-  hands out 192.168.43.1 and most routers are .1, so two boxes looked like one from the
-  addresses alone; DHCP could also hand out a different local address on every reconnect and
-  split one network in two. The MAC is stable per box and needs no elevation, unlike
-  `netsh wlan`, which wants location permission on Windows 11. Addresses remain as the
-  fallback when ARP has no entry.
-- **A run no longer probes the network itself.** It reads the operator fresh when the tunnel is
-  down and reuses the last reading when it is up, since a dial through the tunnel would answer
-  with the VPN provider.
-- **Rows recorded before this release keep their old fingerprint.** The hash now includes the
-  operator, so results from earlier builds look like they belong to another network until the
-  route is tested again.
+- **The fingerprint is re-read while idle, every 30 s.** It used to be read only at startup and
+  when This network was toggled, so swapping the SIM went unnoticed; a run still takes one
+  snapshot, so nothing is re-stamped mid-run.
+- **`?` is a first-class operator.** When the lookup fails the key keeps the MAC and an unknown
+  operator, and matching treats it as belonging to that device - the rows stay visible instead of
+  splitting off into a phantom network.
+- **Rows recorded before this release keep their old key.** The key format changed, so results
+  from earlier builds only show with This network off until the route is tested again.
 
 ### Notes
 
-- The operator is identified by ASN rather than by address: mobile carriers sit behind rotating
-  NAT pools shared by thousands of users, so their public address changes through the day and
-  would have split one SIM into a new network every few hours. When both lookup endpoints are
-  blocked on the filtered network, the fingerprint stays local-only - the same behaviour as
-  before this release, so nothing regresses.
+- The operator lookup goes to ipapi.co, falling back to ipwho.is, cached for a minute and read
+  only while the tunnel is down: a dial through the tunnel answers with the VPN provider. When
+  both are blocked the key keeps `?` and the device still separates from other devices.
 
 ## 1.7.7
 

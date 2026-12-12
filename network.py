@@ -16,7 +16,6 @@ For the same reason the methods dispatch through `paths.LocationManager` rather 
 here would resolve to this module's base class and quietly ignore the patch.
 """
 import datetime
-import hashlib
 import json
 import os
 import platform
@@ -388,7 +387,7 @@ def _default_gateway(timeout=1.0):
 #: address is not: mobile carriers sit behind rotating NAT pools shared by thousands of users,
 #: so it changes through the day and says nothing about which SIM produced a result. The ASN does.
 _CARRIER = {"key": "", "at": 0.0}
-CARRIER_TTL = 600
+CARRIER_TTL = 60        # a SIM swap should be noticed within a minute
 CARRIER_URLS = ("https://ipapi.co/json/", "https://ipwho.is/")
 
 
@@ -458,6 +457,21 @@ def _arp_lookup(gateway, timeout):
     return ""
 
 
+def same_network(a, b):
+    """Whether a row recorded on *a* belongs to the network *b* (or the other way round).
+
+    Same device is required - the first hop's MAC, or the address pair when ARP had no entry.
+    The operator only has to match when both sides know it: a row stamped while the lookup was
+    failing is still on this device, and hiding it would look like the results were lost.
+    """
+    if not a or not b:
+        return False
+    dev_a, _, op_a = str(a).partition("|")
+    dev_b, _, op_b = str(b).partition("|")
+    if dev_a != dev_b:
+        return False
+    return op_a in ("", "?", op_b) or op_b in ("", "?")
+
 def network_fingerprint(public=True, probe=True):
     """Return a short privacy-preserving hash + display label for the current physical network.
 
@@ -483,14 +497,14 @@ def network_fingerprint(public=True, probe=True):
                 sock.close()
         except OSError:
             pass
-    seen = carrier_identity(probe=probe) if public else ""
-    parts = [hop] if hop else [local_ip, gateway]
-    if seen:
-        parts.append(seen)
-    raw = "|".join(part for part in parts if part)
-    if not raw:
+    # The key says what it is made of instead of hiding behind a hash: a hash cannot be matched
+    # leniently, and an operator lookup that fails for one run used to invent a whole new
+    # network. `?` means the operator was unknown for that row - it belongs to this device.
+    device = hop or f"{local_ip}@{gateway}"
+    if not device:
         return "", ""
-    fp = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
+    seen = (carrier_identity(probe=probe) if public else "") or "?"
+    fp = f"{device}|{seen}"
     label = f"{local_ip} ({gateway})" if (local_ip and gateway) else (local_ip or gateway)
     return fp, label
 

@@ -525,7 +525,8 @@ def rank_history_for_quick_find(results, starred, locations, history_limit=6, cu
         loc = by_key.get((row.get("city", ""), row.get("node", "")))
         if loc is not None:
             entry = route_from(row, loc)
-            entry["_same_net"] = bool(current_net_fp and row.get("net_fp") == current_net_fp)
+            entry["_same_net"] = bool(current_net_fp
+                                     and _same_network(row.get("net_fp"), current_net_fp))
             ranked.append(entry)
 
     if current_net_fp:
@@ -787,3 +788,11 @@ def saw_manual_disconnect(log_text):
         if "clickdisconnect(" in _raw_client_log_msg(line).lower():
             return True
     return False
+
+def _same_network(a, b):
+    """Row key vs the network in use; imported lazily so this stays a pure-logic module."""
+    try:
+        from network import same_network
+        return bool(same_network(a, b))
+    except Exception:
+        return a == b
