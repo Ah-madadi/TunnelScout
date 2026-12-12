@@ -414,7 +414,7 @@ def speed_color(mbps):
 
 
 def rate_color(rate):
-    return GOOD if rate >= 0.75 else WARN if rate >= 0.45 else BAD
+    return GOOD if rate >= 0.35 else WARN if rate >= 0.10 else BAD
 
 
 def loc_key(loc):

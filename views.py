@@ -430,14 +430,17 @@ def render_insights(app):
             entry = {"row": row, "rate": rate_lbl, "count": count_lbl, "bar": bar}
             rows[proto] = entry
 
-        entry["rate"].configure(text=f"{rate:.0%}")
+        colour = host.rate_color(rate)
+        entry["rate"].configure(text=f"{rate:.0%}", text_color=colour)
         entry["count"].configure(text=f"{ok}/{total}")
         # The colour is the tier, and the bar carries it; only touch it when the tier moves.
-        colour = host.rate_color(rate)
         if entry.get("colour") != colour:
             entry["colour"] = colour
             try:
-                entry["bar"].configure(fg_color=colour)
+                if hasattr(entry["bar"], "_fill"):
+                    entry["bar"]._fill = colour
+                else:
+                    entry["bar"].configure(progress_color=colour)
             except (tk.TclError, AttributeError):
                 pass
         try:
