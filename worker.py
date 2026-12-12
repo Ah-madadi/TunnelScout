@@ -539,6 +539,17 @@ class WindscribeWorker:
         return done
 
     # -- job control --
+    def report_paid_skips(self, count):
+        """Says how many routes a Free account made us drop.
+
+        Those routes were skipped silently, so the step counter appeared to jump - a 48-test
+        batch finished having attempted roughly half of it, and nothing said why. A run that
+        does less than it promised has to say so.
+        """
+        if not count:
+            return
+        self.log(f"Skipped {count} paid-only servers for this Free account.", "WARN")
+
     def start(self, work_plan, opts):
         """Launch one batch run. False when a job is already in flight.
 
@@ -874,6 +885,7 @@ class WindscribeWorker:
                 # the first INVALID_LOC flips skip_paid mid-batch, the remaining paid nodes in THIS
                 # batch must still be skipped - but only when there is something left to run.
                 has_free_in_batch = any(t[0].get("is_free") for t in batch_tasks)
+                batch_skipped_paid = 0
                 if b_idx > 0 and batch_tasks:
                     cand = batch_tasks[0][0]
                     self.log(f"Smart Probe: trying fallback server {cand['city']} ({cand['country']})", "HEADER")
@@ -886,6 +898,7 @@ class WindscribeWorker:
                     # batch was built. Without this, the rest of a mixed batch marched on into
                     # servers a Free account cannot use, one timeout each.
                     if skip_paid and not loc.get("is_free") and has_free_in_batch:
+                        batch_skipped_paid += 1
                         continue
 
                     city, node, country = loc["city"], loc["location"], loc["country"]
@@ -1183,6 +1196,8 @@ class WindscribeWorker:
 
                     self.run_cli(["disconnect"])
                     self.stop_event.wait(2)
+
+                self.report_paid_skips(batch_skipped_paid)
 
                 if self.stop_event.is_set() or aborted or kept_connection:
                     break

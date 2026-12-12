@@ -5,6 +5,15 @@ All notable changes to TunnelScout, newest first. Versions follow
 app is used, a minor release adds features, a major release changes or removes something existing
 setups rely on.
 
+## 1.7.5
+
+### Fixed
+
+- **A Free account's run no longer hides the routes it dropped.** Once one paid server proved
+  the account cannot use them, the rest were skipped with a bare `continue`: the step counter
+  jumped by two, a 48-test batch finished having attempted about 24, and no line accounted for
+  the difference. Each skipped batch now reports how many servers it passed over.
+
 ## 1.7.4
 
 Undoes the damage in 1.7.3: the app could not read its own status or connect to anything.

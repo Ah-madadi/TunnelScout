@@ -248,3 +248,36 @@ def test_the_redirect_is_wired_into_startup():
     assert calls, "the helper is defined but nothing calls it"
     # and it must run after LOG_FILE exists, or it would point at the wrong path
     assert src.index("LOG_FILE = ") < src.index("\nredirect_streams_to_log()")
+
+# ---------------------------------------------------------------------------
+# 4. Paid-only servers were dropped without a word
+# ---------------------------------------------------------------------------
+
+def test_a_free_account_reports_the_paid_servers_it_dropped():
+    """The step counter jumped and nothing explained it: a 48-test batch attempted about half.
+
+    _run skips a paid node once a Free account has proved it cannot use one, and that branch was
+    a bare `continue`. The run then reported 48 tests having tried roughly 24, with no line
+    accounting for the rest.
+    """
+    from worker import WindscribeWorker
+
+    lines = []
+    w = WindscribeWorker.__new__(WindscribeWorker)
+    w.log = lambda msg, tag='INFO': lines.append((tag, msg))
+
+    w.report_paid_skips(0)
+    assert lines == [], 'a batch that skipped nothing must stay quiet'
+
+    w.report_paid_skips(7)
+    assert len(lines) == 1
+    assert lines[0][0] == 'WARN'
+    assert '7' in lines[0][1] and 'Free' in lines[0][1]
+
+
+def test_the_skip_branch_counts_and_reports():
+    """The counter and the report have to be wired into the loop, not just exist."""
+    import inspect
+    src = inspect.getsource(main.WindscribeWorker._run)
+    assert 'batch_skipped_paid += 1' in src, 'the skip branch no longer counts'
+    assert 'report_paid_skips(batch_skipped_paid)' in src, 'nothing reports the count'
