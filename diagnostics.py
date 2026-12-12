@@ -667,8 +667,14 @@ def parse_cli_status(out):
         vl = val.lower()
         if kl == "login":
             info["logged_in"] = ("logged in" in vl) and ("not logged in" not in vl)
-        elif kl in ("connection", "connect state"):
+        elif kl in ("connection", "connect state", "status"):
+            # "Status:" is what some client versions print instead of "Connection:". It was the
+            # only shape the old word-matching verdict understood, so the parser has to accept it
+            # or a connected tunnel reads as disconnected.
             info["connection"] = val
+            # The last connection-ish line decides. The flag used to be raised only, so a
+            # "Connected" followed by a later "Disconnected" stayed True.
+            info["connected"] = False
             if (
                 "disconnected" not in vl
                 and "connecting" not in vl

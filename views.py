@@ -110,8 +110,8 @@ def _apply_sort_specs(app, specs_attr, col_attr, desc_attr, specs):
     setattr(app, desc_attr, clean[0][1] if clean else False)
 
 
-def _starred_fallback_key(col, r):
-    """Default per-column key for Starred entries when sorting multiple columns."""
+def starred_sort_key(col, r):
+    """The sort key for one Starred column. The only copy: App.starred_sort_key delegates here."""
     if col == "#0":
         return (r["city"].lower(), r["node"].lower())
     if col == "country":
@@ -314,7 +314,7 @@ def render_starred(app):
                 if use_custom_key and col == app.__dict__.get("starred_sort_col"):
                     present.sort(key=lambda pair: app.starred_sort_key(pair[1]), reverse=desc)
                 else:
-                    present.sort(key=lambda pair, c=col: _starred_fallback_key(c, pair[1]), reverse=desc)
+                    present.sort(key=lambda pair, c=col: starred_sort_key(c, pair[1]), reverse=desc)
                 entries = present + missing
     else:
         entries = _smart_rank_starred(entries)

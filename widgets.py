@@ -17,7 +17,6 @@ host = None     # set by main.py to the main module itself
 # captured in a default argument: `color=TEXT` in a def binds once, so the high-contrast theme
 # could never reach it. main.py owns those names and re-exports these functions.
 
-SCALE = 1.0  # CustomTkinter's window scaling, set once the window exists
 _FONT_CACHE = {}
 
 

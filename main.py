@@ -669,7 +669,7 @@ class WindscribeWorker(_worker.WindscribeWorker):
 # patches main.frame / main.label / main.bind_click to substitute Tk widgets, and the RTL text
 # hooks are installed against the Tk classes from here.
 _hook_text = _widgets._hook_text
-SCALE = _widgets.SCALE
+SCALE = 1.0   # CustomTkinter's window scaling; App.__init__ replaces it once the window exists
 _FONT_CACHE = _widgets._FONT_CACHE
 measure = _widgets.measure
 display_text = _widgets.display_text
@@ -2903,20 +2903,8 @@ class App(ctk.CTk):
         _views.render_starred(self)
 
     def starred_sort_key(self, r):
-        col = self.starred_sort_col
-        if col == "#0":
-            return (r["city"].lower(), r["node"].lower())
-        if col == "country":
-            return r["country"].lower()
-        if col == "route":
-            return (r["proto"] or "", int(r["port"] or 0))
-        if col == "status":
-            return r.get("status") or ""
-        if col == "loss":
-            return r["loss"] if r.get("loss") is not None else float("inf")
-        if col == "speed":
-            return r["speed_mbps"] if r.get("speed_mbps") is not None else -1.0
-        return r["ping"] if r.get("ping") is not None else float("inf")
+        """The sort key for one Starred column; views owns the branch table."""
+        return _views.starred_sort_key(self.starred_sort_col, r)
 
     def _on_heading_click(self, event, tree, sort_fn, add=False):
         """Triggers heading sort immediately on click press regardless of click speed."""

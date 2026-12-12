@@ -141,29 +141,19 @@ class WindscribeWorker:
 
     @staticmethod
     def is_connected_output(out):
-        up = out.upper()
-        if "DISCONNECTED" in up or "CONNECTING" in up:
-            return False
-        # The CLI can append these to a "Connected to ..." line while the tunnel is not usable:
-        # "(checking the connection)" means the check has not finished, "(network interference
-        # detected)" means the check failed. Neither is a working connection.
-        if "CHECKING THE CONNECTION" in up or "NETWORK INTERFERENCE" in up:
-            return False
-        return "CONNECTED" in up
+        """True only for a usable tunnel.
+
+        Delegates to diagnostics.parse_cli_status. The verdict rules lived in two places - here
+        and in the parser - and the parser judges the Connection line itself instead of any line
+        that happens to contain the word, which is the stricter reading of the same rule.
+        """
+        return bool(host.diag.parse_cli_status(out)["connected"])
 
     @staticmethod
     def connected_server(out):
         """The server Windscribe actually connected to, e.g. 'Melbourne - Yarra'; '' if unknown."""
-        for line in out.splitlines():
-            if line.strip().lower().startswith("connection:"):
-                value = line.split(":", 1)[1].strip()
-                if not value.lower().startswith("connected to "):
-                    return ""
-                name = value[len("Connected to "):]
-                for suffix in (" (checking the connection)", " (network interference detected)"):
-                    name = name.replace(suffix, "")
-                return name.strip()
-        return ""
+        return host.diag.parse_cli_status(out)["server"]
+
 
     def wait_for_connection(self, start_time, timeout, stable_reads=3):
         """Windscribe reports 'Connected' while the tunnel is still flapping, so one reading is not
