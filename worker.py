@@ -70,25 +70,26 @@ class WindscribeWorker:
         whenever a child still held it, because Windows refuses to delete an open file and the
         cleanup below swallows the error.
         """
-        cmd = [self.cli_cmd] + args
-        if getattr(self, "_cli_out_path", None) is None:
-            fd, self._cli_out_path = host.tempfile.mkstemp(prefix="ts_cli_", suffix=".log")
-            host.os.close(fd)
-        try:
-            with open(self._cli_out_path, "w", encoding="utf-8", errors="replace") as out_f:
-                result = host.subprocess.run(cmd, stdout=out_f, stderr=host.subprocess.STDOUT,
-                                        timeout=timeout, **host.hidden_process_kwargs())
-            self.consecutive_timeouts = 0
-            with open(self._cli_out_path, encoding="utf-8", errors="replace") as f:
-                return result.returncode, f.read()
-        except host.subprocess.TimeoutExpired:
-            self.consecutive_timeouts += 1
-            self.log(f"CLI did not answer within {timeout}s: {' '.join(args)}", "WARN")
-            return -1, ""
-        except Exception as e:
-            self.consecutive_timeouts = 0
-            self.log(f"CLI Error: {e}", "FAILURE")
-            return -1, ""
+        with self._cli_lock:
+            cmd = [self.cli_cmd] + args
+            if getattr(self, "_cli_out_path", None) is None:
+                fd, self._cli_out_path = host.tempfile.mkstemp(prefix="ts_cli_", suffix=".log")
+                host.os.close(fd)
+            try:
+                with open(self._cli_out_path, "w", encoding="utf-8", errors="replace") as out_f:
+                    result = host.subprocess.run(cmd, stdout=out_f, stderr=host.subprocess.STDOUT,
+                                            timeout=timeout, **host.hidden_process_kwargs())
+                self.consecutive_timeouts = 0
+                with open(self._cli_out_path, encoding="utf-8", errors="replace") as f:
+                    return result.returncode, f.read()
+            except host.subprocess.TimeoutExpired:
+                self.consecutive_timeouts += 1
+                self.log(f"CLI did not answer within {timeout}s: {' '.join(args)}", "WARN")
+                return -1, ""
+            except Exception as e:
+                self.consecutive_timeouts = 0
+                self.log(f"CLI Error: {e}", "FAILURE")
+                return -1, ""
 
     def probe_status(self, timeout=6):
         """A read-only `status` call for callers outside the run loop.

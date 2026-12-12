@@ -155,6 +155,31 @@ REPORTS_DIR = os.path.join(APP_PATH, "reports")
 LOG_FILE = os.path.join(APP_PATH, "tunnelscout.log")
 LOG_MAX_BYTES = 2 * 1024 * 1024   # one rotated copy is kept; a run's log is a few hundred KB
 
+
+def redirect_streams_to_log():
+    """Sends stdout/stderr to the log file in a packaged build, and leaves them alone otherwise.
+
+    A --noconsole build has no streams at all, so the import-time guard above points them at
+    os.devnull. Everything that reports through print() then went nowhere: the UI queue's
+    "UI error:", ConfigManager's load/save/backup failures, and Tk's own callback tracebacks.
+    In a packaged build the log file is the only place a user can look, so that is where they
+    belong. Running from source keeps the console it already has.
+
+    Returns True when the streams were repointed.
+    """
+    if not getattr(sys, "frozen", False):
+        return False
+    try:
+        stream = open(LOG_FILE, "a", encoding="utf-8", errors="replace", buffering=1)
+    except OSError:
+        return False          # no writable log; devnull is no worse than raising here
+    sys.stdout = stream
+    sys.stderr = stream
+    return True
+
+
+redirect_streams_to_log()
+
 _views.host = sys.modules[__name__]
 _dialogs.host = sys.modules[__name__]
 _probe.host = sys.modules[__name__]

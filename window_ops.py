@@ -272,14 +272,17 @@ def on_close(app, host, force=False):
             app.withdraw()
             return
     app._end_quick_find()
-    try:
-        app.worker.cleanup()
-    except Exception:
-        pass
+    # Ask first, tear down second. cleanup() drops _cli_out_path and force-removes the
+    # Docker containers this run is using, so calling it before the question left a user who
+    # answered "No" with a run whose pool had just been destroyed under it.
     if app.worker.running:
         if not host.ask_yes_no(app, host.t("quit"), host.t("quit_q")):
             return
         app.worker.stop_event.set()
+    try:
+        app.worker.cleanup()
+    except Exception:
+        pass
     if app.__dict__.get("_watchdog") is not None:
         app._disarm_watchdog()
     tray = app.__dict__.get("_tray")
