@@ -5,6 +5,26 @@ All notable changes to TunnelScout, newest first. Versions follow
 app is used, a minor release adds features, a major release changes or removes something existing
 setups rely on.
 
+## 1.7.2
+
+Fixes found while watching the `What works here` panel and starting runs on a fresh profile.
+
+### Fixed
+
+- **`What works here` bar colours and success rate.** `Bar._fill` now carries the tier colour, so
+  the bar and the percentage beside it agree again. Thresholds are `>= 35%` green, `>= 10%` amber,
+  below that red - the previous cut-offs painted working protocols red.
+- **`Start` refused to run with `Skip already tested` off.** `ask_yes_no` reached for
+  `messagebox` through the widget helper, but the name was never imported on `main`, so the call
+  raised before the run could begin. Imported it alongside `filedialog`.
+- **`Quality check` was read once, not live.** `Quick Find` now reads the toggle at click time
+  instead of trusting the saved config, and the `Speed` column is hidden from the header while
+  the option is off, so the table stops advertising a column that will stay empty.
+- **Hero connection state flickered off.** Brief `reconnecting` and unreadable `spdlog` lines no
+  longer count as a dropped tunnel, and the network fingerprint probes the physical gateway
+  (falling back to `1.1.1.1`) so an active VPN route cannot replace the local address and split
+  `This network` into pieces.
+
 ## 1.7.1
 
 Quality-of-life fixes from live testing plus foundational system-tray and multi-container core.
