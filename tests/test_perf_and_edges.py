@@ -410,3 +410,23 @@ def test_starring_from_the_hero_card_keeps_the_client_favourite(real_app):
         f"starring must not drop the favourite, got {real_app.client_favs}"
     real_app.client_favs = set()
     real_app.starred = []
+
+@needs_display
+def test_a_starred_row_shows_the_numbers_from_the_current_network(real_app):
+    """A row from another network used to win by being tested last."""
+    real_app.starred = [{"city": "A", "node": "a", "country": "X", "proto": "ikev2",
+                         "port": 500, "ping": 300, "status": "SUCCESS", "net_fp": "B"}]
+    real_app.results = [
+        {"city": "A", "node": "a", "country": "X", "proto": "ikev2", "port": 500,
+         "ping": 80, "status": "SUCCESS", "net_fp": "A"},
+        {"city": "A", "node": "a", "country": "X", "proto": "ikev2", "port": 500,
+         "ping": 300, "status": "SUCCESS", "net_fp": "B"},
+    ]
+    real_app._current_net_fp = "A"
+    real_app.set_view("Starred")
+    real_app.render_starred()
+    real_app.update()
+    row = real_app.starred_tree.get_children()[0]
+    cells = " ".join(str(c) for c in real_app.starred_tree.item(row, "values"))
+    assert "80" in cells, f"the current network measured 80, got {cells}"
+    assert "300" not in cells, f"another network leaked into the row: {cells}"

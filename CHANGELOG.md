@@ -24,6 +24,11 @@ setups rely on.
 
 ### Changed
 
+- **Starred rows showed another network's numbers.** One star per route is right - a star is a
+  judgement about the route - but the row was paired with the result tested *last*, whatever
+  network that was, so a route measured at 80 ms on one connection read 300 ms on another. The
+  pairing now prefers the row from the network in use, and marks the date when the route has not
+  been tested on it yet.
 - **The network is keyed by the first hop's MAC, not by an address.** Every Android hotspot
   hands out 192.168.43.1 and most routers are .1, so two boxes looked like one from the
   addresses alone; DHCP could also hand out a different local address on every reconnect and

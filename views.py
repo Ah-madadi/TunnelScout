@@ -283,20 +283,38 @@ def render_starred(app):
         return
     app.lbl_starred_empty.place_forget()
 
-    live_by_key = {}
+    # One star per route, but the numbers have to be the ones from the network the user is on:
+    # a row from another network used to win by being tested last, so the table read 300 ms on
+    # a connection where the route had been measured at 80.
+    current = app.__dict__.get("_current_net_fp") or ""
+    live, elsewhere = {}, {}
     for row in getattr(app, "results", ()) or ():
         rk = host.route_from_result(row)
-        if rk:
-            live_by_key[host.route_key(rk)] = row
+        if not rk:
+            continue
+        key = host.route_key(rk)
+        if current and row.get("net_fp") == current:
+            live[key] = row
+        else:
+            elsewhere[key] = row
+    for key, row in elsewhere.items():
+        live.setdefault(key, row)
 
     entries = []
     for orig in app.starred:
         rk = host.route_from_result(orig)
-        live = live_by_key.get(host.route_key(rk)) if rk else None
-        if live is not None and orig.get("loss") is None and live.get("loss") is not None:
-            merged = dict(orig, loss=live.get("loss"))
-        else:
-            merged = orig
+        key = host.route_key(rk) if rk else ""
+        row = live.get(key) if key else None
+        merged = orig
+        if row is not None:
+            on_this = (not current) or row.get("net_fp") == current
+            merged = dict(orig)
+            for field in ("status", "ping", "loss", "speed_mbps", "tested_at", "reason"):
+                if row.get(field) is not None:
+                    merged[field] = row.get(field)
+            if not on_this:
+                merged["_tested_elsewhere"] = True
+
         entries.append((orig, merged))
 
     starred_specs = _resolve_sort_specs(app, "starred_sort_specs", "starred_sort_col", "starred_sort_desc")
@@ -332,6 +350,8 @@ def render_starred(app):
         raw_status = r.get("status")
         status = app.status_label(raw_status) if raw_status else "–"
         tested = _format_tested_display(r.get("tested_at"))
+        if r.get("_tested_elsewhere"):
+            tested = f"{tested} · {host.t('tested_elsewhere')}"
         tags = ["odd" if n % 2 else "even"]
         if raw_status and raw_status != "SUCCESS":
             tags.append("muted")
