@@ -125,7 +125,7 @@ def test_the_tested_cell_holds_a_readable_time():
     values = App().result_values(row)
     # #0 is the tree column (the location name), so it is not part of the value tuple
     assert len(values) == len(main.App.RESULT_COLUMNS) - 1
-    assert values[-1] == views._format_tested_display("2026-12-12T09:15:00")
+    assert values[-2] == views._format_tested_display("2026-12-12T09:15:00")
 
 
 def test_a_row_with_no_timestamp_says_never():
@@ -136,7 +136,7 @@ def test_a_row_with_no_timestamp_says_never():
 
     row = {"country": "X", "city": "Y", "node": "Z", "proto": "tcp", "port": 443,
            "status": "FAILURE", "duration": 1.0, "ping": None, "loss": None, "speed_mbps": None}
-    assert App().result_values(row)[-1] == main.t("never_tested")
+    assert App().result_values(row)[-2] == main.t("never_tested")
 
 
 def test_sorting_by_tested_keeps_the_untested_rows_at_the_bottom():

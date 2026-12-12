@@ -602,6 +602,7 @@ STRINGS = {
                          "ru": "Выберите хотя бы один сервер или нажмите Escape."},
     "this_route": {"en": "this route", "fa": "این مسیر", "ru": "этот маршрут"},
     "col_tested": {"en": "Tested", "fa": "آخرین تست", "ru": "Проверено"},
+    "col_network": {"en": "Network", "fa": "شبکه", "ru": "Сеть"},
     "never_tested": {"en": "never", "fa": "هرگز", "ru": "никогда"},
     "menu_copy_route": {"en": "Copy route", "fa": "کپی مسیر", "ru": "Копировать маршрут"},
     "menu_copy_row": {"en": "Copy row", "fa": "کپی ردیف", "ru": "Копировать строку"},

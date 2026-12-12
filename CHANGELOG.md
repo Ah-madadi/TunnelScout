@@ -28,6 +28,13 @@ setups rely on.
 
 ### Changed
 
+- **Results shows one row per route again, with a Network column.** The database still keeps
+  one row per route per network - that is what makes This network possible - but the table
+  shows the route once, taken from the connection in use when there is one, and says which
+  connection that was. A route tested on ten Wi-Fi networks used to fill ten rows.
+- **The fingerprint no longer flashes a console window.** `arp` and the workaround `ping`
+  ran without CREATE_NO_WINDOW, so opening This network showed a command prompt for a
+  moment - on every probe.
 - **The fingerprint is re-read while idle, every 30 s.** It used to be read only at startup and
   when This network was toggled, so swapping the SIM went unnoticed; a run still takes one
   snapshot, so nothing is re-stamped mid-run.

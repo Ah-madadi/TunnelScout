@@ -193,3 +193,30 @@ def test_network_filter_narrows_visible_and_best_routes():
     assert app.rendered == 1
     assert [r["city"] for r in app.visible_results()] == ["Detroit"]
     assert app.best_result()["city"] == "Detroit"
+
+def test_one_route_tested_on_three_networks_is_one_row():
+    """A row per network is how the filter works, but Results must not repeat the route."""
+    class Bare:
+        visible_results = main.App.visible_results
+
+        def __init__(self):
+            self._current_net_fp = "aa|44244"
+            self.network_only = False
+            self.results = [
+                {"city": "Berlin", "node": "x", "country": "Germany", "proto": "tcp", "port": 443,
+                 "status": "SUCCESS", "duration": 9.0, "ping": 300.0, "loss": 0.0, "net_fp": "bb|44244"},
+                {"city": "Berlin", "node": "x", "country": "Germany", "proto": "tcp", "port": 443,
+                 "status": "SUCCESS", "duration": 9.0, "ping": 80.0, "loss": 0.0, "net_fp": "aa|44244"},
+                {"city": "Berlin", "node": "x", "country": "Germany", "proto": "tcp", "port": 443,
+                 "status": "SUCCESS", "duration": 9.0, "ping": 200.0, "loss": 0.0, "net_fp": "cc|44244"},
+            ]
+
+    app = Bare()
+    rows = app.visible_results()
+    assert len(rows) == 1, f"one route, got {len(rows)} rows"
+    assert rows[0]["net_fp"] == "aa|44244", "the row from the network in use has to win"
+
+    app.network_only = True
+    assert len(app.visible_results()) == 1
+    app._current_net_fp = "dd|44244"
+    assert app.visible_results() == [], "no row on this network, and the filter is on"

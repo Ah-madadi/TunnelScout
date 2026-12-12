@@ -278,18 +278,41 @@ def run_scheduled_search(app):
 
 
 def visible_results(app):
-    """Returns results filtered to the active network fingerprint when `network_only` is on."""
+    """The rows the tables show: one per route, not one per route per network.
+
+    Storing a row per network is what makes `This network` filterable, but it also meant a route
+    tested on ten connections appeared ten times in Results. The table now shows one row per
+    route - the one from the device in use when there is one - and the Network column says which.
+    """
     rows = app.results
     fp = app.__dict__.get("_current_net_fp", type(app).__dict__.get("_current_net_fp", ""))
-    if app.__dict__.get("network_only", type(app).__dict__.get("network_only", False)) and fp:
-        try:
-            from network import same_network as same
-        except Exception:
-            same = None
-        if same is None:
-            return [r for r in rows if r.get("net_fp") == fp]
-        return [r for r in rows if same(r.get("net_fp"), fp)]
-    return rows
+    try:
+        from network import same_network as same
+    except Exception:
+        same = None
+
+    def on_this(row):
+        return bool(same and fp and same(row.get("net_fp"), fp))
+
+    only = app.__dict__.get("network_only", type(app).__dict__.get("network_only", False))
+    if only and fp and same is not None:
+        return [r for r in rows if on_this(r)]
+
+    picked = {}
+    for row in rows:
+        key = (row.get("city"), row.get("node"), row.get("proto"), row.get("port"))
+        held = picked.get(key)
+        if held is None or (on_this(row) and not on_this(held)):
+            picked[key] = row
+    # keep the order the table would have had: one pass over the original list
+    seen, out = set(), []
+    for row in rows:
+        key = (row.get("city"), row.get("node"), row.get("proto"), row.get("port"))
+        if key in seen or picked.get(key) is not row:
+            continue
+        seen.add(key)
+        out.append(row)
+    return out
 
 
 #: Every control that shows the This network state. Results and Best routes both read the
@@ -363,4 +386,5 @@ def result_values(app, host, r):
         f"{r['loss']:.0f}%" if r["loss"] is not None else "–",
         f"{spd:.1f} {host.t('mbps')}" if spd is not None else "–",
         host._views._format_tested_display(r.get("tested_at")),
+        host._net.network_label(r.get("net_fp")) if getattr(host, "_net", None) else "",
     )

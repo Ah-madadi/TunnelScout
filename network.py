@@ -435,8 +435,8 @@ def gateway_mac(gateway, timeout=2.0):
             return mac
         # Freshly connected routes have no ARP entry yet; one packet is enough to create it.
         try:
-            subprocess.run(["ping", "-n", "1", "-w", "300", gateway],
-                           capture_output=True, timeout=5)
+            subprocess.run(["ping", "-n", "1", "-w", "300", gateway], capture_output=True,
+                           timeout=5, **hidden_process_kwargs())
         except Exception:
             return ""
     return ""
@@ -445,7 +445,7 @@ def gateway_mac(gateway, timeout=2.0):
 def _arp_lookup(gateway, timeout):
     try:
         out = subprocess.run(["arp", "-a", gateway], capture_output=True, text=True,
-                             timeout=timeout).stdout
+                             timeout=timeout, **hidden_process_kwargs()).stdout
     except Exception:
         return ""
     for line in out.splitlines():
@@ -456,6 +456,15 @@ def _arp_lookup(gateway, timeout):
                 return mac
     return ""
 
+
+def network_label(fp):
+    """How a stored key reads in a table column: the box that served the test."""
+    if not fp:
+        return "–"
+    device = str(fp).partition("|")[0]
+    if "@" in device:                  # no ARP entry: the key fell back to address pair
+        return device.split("@", 1)[1] or device
+    return device
 
 def same_network(a, b):
     """Whether a row recorded on *a* belongs to the network *b* (or the other way round).

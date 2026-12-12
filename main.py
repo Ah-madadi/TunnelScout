@@ -719,7 +719,7 @@ class App(ctk.CTk):
                       ("route", "col_route", 112, False), ("status", "col_result", 110, False),
                       ("time", "col_connect", 86, True), ("ping", "col_ping", 68, True),
                       ("loss", "col_loss", 64, True), ("speed", "col_speed", 76, True),
-                      ("tested", "col_tested", 96, True)]
+                      ("tested", "col_tested", 96, True), ("net", "col_network", 128, False)]
     BEST_COLUMNS = [("#0", "col_location", 220, False), ("country", "col_country", 120, False),
                     ("route", "col_route", 114, False), ("ping", "col_ping", 72, True),
                     ("loss", "col_loss", 66, True), ("time", "col_connect", 88, True),
@@ -738,6 +738,7 @@ class App(ctk.CTk):
         "loss": lambda r: r["loss"] if r["loss"] is not None else float("inf"),
         "speed": lambda r: r["speed_mbps"] if r.get("speed_mbps") is not None else -1.0,
         "tested": lambda r: r.get("tested_at") or "",
+        "net": lambda r: (r.get("net_fp") or "").lower(),
     }
     PHASES = ["phase_disconnect", "phase_connect", "phase_settle", "phase_ping", "phase_speed"]
     VIEWS = ["Results", "Best routes", "Starred", "Log"]
