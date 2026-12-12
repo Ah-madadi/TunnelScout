@@ -5,6 +5,24 @@ All notable changes to TunnelScout, newest first. Versions follow
 app is used, a minor release adds features, a major release changes or removes something existing
 setups rely on.
 
+## 1.7.4
+
+Undoes the damage in 1.7.3: the app could not read its own status or connect to anything.
+
+### Fixed
+
+- **The worker never created the lock its CLI runner takes.** `run_cli` wrapped itself in
+  `self._cli_lock`, but the line that was supposed to create it in `__init__` never landed, so
+  every call raised `AttributeError` and was swallowed as an empty result. That is why the
+  sidebar read `Status unavailable` and why no route could be tested or connected: the CLI was
+  never actually run.
+
+### Tests
+
+- The 1.7.3 tests built the worker with `__new__` and set the lock by hand, so they passed while
+  the real object was broken. There is now a test that constructs the worker and runs a command
+  through it; it fails if `__init__` stops creating the lock.
+
 ## 1.7.3
 
 Three defects found by reading the code, plus the duplication that let one of them hide.

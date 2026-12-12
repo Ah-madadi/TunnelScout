@@ -30,6 +30,10 @@ class WindscribeWorker:
         # running while the first was still testing. ponytail: one lock for the whole job state,
         # split it only if a job ever needs to be started while another is stopping.
         self._state_lock = host.threading.Lock()
+        # One CLI call at a time. run_cli keeps a single output file, so two concurrent calls
+        # truncated each other's and one read the other's stdout: a firewall toggle fired while
+        # an IP rotation was in flight parsed the rotation text and reported the wrong state.
+        self._cli_lock = host.threading.Lock()
         self.running = False
         self.cli_cmd = cli_cmd
         self.consecutive_timeouts = 0

@@ -49,6 +49,32 @@ def _worker_with_fake_cli(monkeypatch, delay=0.25):
     return w
 
 
+def test_a_real_worker_owns_the_lock_its_run_cli_takes():
+    """The regression that shipped in 1.7.3: run_cli took a lock __init__ never created.
+
+    Both tests below this one build the worker with __new__ and set _cli_lock by hand, so they
+    passed while every real worker raised AttributeError on its first status read - which is why
+    1.7.3 could not connect or report anything. This one constructs the real object.
+    """
+    from worker import WindscribeWorker
+
+    class App:
+        def post(self, *a, **k):
+            pass
+
+        def log_message(self, *a, **k):
+            pass
+
+        def __getattr__(self, name):
+            return lambda *a, **k: None
+
+    w = WindscribeWorker(App(), sys.executable)
+    assert hasattr(w, "_cli_lock"), "__init__ must create the lock run_cli takes"
+    code, out = w.run_cli(["-c", "print('cli-ok')"], timeout=30)
+    assert code == 0, out
+    assert "cli-ok" in out
+
+
 def test_two_cli_calls_do_not_steal_each_others_output(monkeypatch):
     """A firewall toggle while an IP rotation is in flight read the rotation's output.
 
