@@ -74,7 +74,7 @@ _DARK_THEME = _theme._DARK_THEME
 _HIGH_CONTRAST_THEME = _theme._HIGH_CONTRAST_THEME
 
 APP_NAME = "TunnelScout"
-APP_VERSION = "1.7.6"
+APP_VERSION = "1.7.7"
 
 # ---------------------------------------------------------------------------
 # Theme
@@ -2364,7 +2364,7 @@ class App(ctk.CTk):
             width=self.text_width(t("this_network"), sans(11)) + 22, font=sans(11),
             fg_color="transparent", border_color=BORDER_2, text_color=TEXT_2, hover_color=HOVER,
             command=self.toggle_network_filter)
-        self.btn_net_best.pack(side=start(), padx=pads(6, 0))
+        self.btn_net_best.pack(side=end())
         Tooltip(self.btn_net_best, t("this_network_tip"))
 
         self.btn_next_faster = ctk.CTkButton(
@@ -2372,7 +2372,7 @@ class App(ctk.CTk):
             width=self.text_width(t("next_faster"), sans(12)) + 30, height=30,
             corner_radius=8, fg_color=ACCENT_SOFT, hover_color=HOVER, border_width=1,
             border_color=ACCENT_LINE, text_color=TEXT, font=sans(12, True))
-        self.btn_next_faster.pack(side=end())
+        self.btn_next_faster.pack(side=start(), padx=pads(6, 0))
         Tooltip(self.btn_next_faster, t("next_faster_tip"))
 
         # Starred tab toolbar: re-test the saved routes, or move them between machines.
@@ -3486,7 +3486,7 @@ class App(ctk.CTk):
     def view_after_start(self):
         return _job_ops.view_after_start(self)
     def set_settings_locked(self, locked):
-        return _job_ops.set_settings_locked(self, locked)
+        return _job_ops.set_settings_locked(self, sys.modules[__name__], locked)
 
     def stop_job(self):
         return _job_ops.stop_job(self, sys.modules[__name__])

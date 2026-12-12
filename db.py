@@ -204,18 +204,21 @@ class DatabaseManager:
                 return {}
 
     def fetch_extras(self):
-        """Returns {(city, location, country, protocol, port): {'reason', 'net_fp', 'speed_mbps'}}."""
+        """Returns {(city, location, country, protocol, port): extras}, timestamp included."""
         with self.lock:
             try:
                 self.cursor.execute(
-                    "SELECT city, location, country, protocol, port, reason, net_fp, speed_mbps FROM tests")
+                    "SELECT city, location, country, protocol, port, reason, net_fp, speed_mbps,"
+                    " timestamp FROM tests")
                 return {
                     (city, loc or "", country, proto, port): {
                         "reason": reason or "",
                         "net_fp": net_fp or "",
                         "speed_mbps": speed_mbps,
+                        "timestamp": timestamp or "",
                     }
-                    for city, loc, country, proto, port, reason, net_fp, speed_mbps in self.cursor.fetchall()
+                    for (city, loc, country, proto, port, reason, net_fp, speed_mbps,
+                         timestamp) in self.cursor.fetchall()
                 }
             except Exception:
                 return {}

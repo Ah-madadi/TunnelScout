@@ -73,15 +73,15 @@ LOCKED_SWITCHES = ("sw_quality_check", "sw_random_cities", "sw_chaos", "sw_resum
                    "sw_stop_success")
 
 
-def _set_state(widget, state):
+def _set_state(widget, state, **extra):
     """configure(state=...) on whichever widget, ignoring the ones a stub may not model."""
     try:
-        widget.configure(state=state)
+        widget.configure(state=state, **extra)
     except Exception:
         pass          # a stub or a destroyed widget: the lock is cosmetic, not correctness
 
 
-def set_settings_locked(app, locked):
+def set_settings_locked(app, host, locked):
     """Greys out the controls that would silently do nothing mid-run.
 
     Every option is snapshotted when the run starts, so flipping Quality check or Shuffle
@@ -90,14 +90,17 @@ def set_settings_locked(app, locked):
     accepting input until the run ends.
     """
     state = "disabled" if locked else "normal"
+    # Dim the label too. A CTkSwitch greys its own track when disabled, but the text beside it
+    # stayed full brightness, so a frozen option still looked clickable.
+    label_colour = host.MUTED if locked else host.TEXT_2
     for name in LOCKED_SWITCHES:
         sw = app.__dict__.get(name)
         if sw is not None:
-            _set_state(sw, state)
+            _set_state(sw, state, text_color=label_colour)
     for btn in (app.__dict__.get("port_buttons") or {}).values():
-        _set_state(btn, state)
+        _set_state(btn, state, text_color=label_colour)
     for chk in (app.__dict__.get("proto_checks") or {}).values():
-        _set_state(chk, state)
+        _set_state(chk, state, text_color=host.MUTED if locked else host.TEXT)
 
 def set_running_ui(app, host, running, stoppable=True):
     """Swaps Start for Stop, and greys out everything that would start a second run."""
@@ -111,7 +114,7 @@ def set_running_ui(app, host, running, stoppable=True):
         app.update_scope_preview()
     app.btn_disconnect.configure(state="disabled" if running else "normal")
     # The scope/option controls only describe the next run; freeze them while this one goes.
-    set_settings_locked(app, running)
+    set_settings_locked(app, host, running)
     if hasattr(app, "btn_smart_probe"):
         app.btn_smart_probe.configure(state="disabled" if running else "normal")
     if hasattr(app, "btn_quick"):

@@ -32,6 +32,8 @@ class Sw:
     def configure(self, **kw):
         if "state" in kw:
             self.state = kw["state"]
+        if "text_color" in kw:
+            self.text_color = kw["text_color"]
 
     def get(self):
         return False
@@ -64,6 +66,7 @@ def test_the_lock_covers_the_options_ports_and_protocols():
         assert getattr(app, name).state == "disabled", name
     assert all(b.state == "disabled" for b in app.port_buttons.values())
     assert all(c.state == "disabled" for c in app.proto_checks.values())
+    assert app.sw_quality_check.text_color == main.MUTED, "a frozen option must look frozen"
 
 
 def test_the_lock_leaves_the_live_options_alone():
@@ -84,6 +87,7 @@ def test_finishing_a_run_hands_the_controls_back():
     assert app.sw_quality_check.state == "normal"
     assert app.port_buttons["tcp"].state == "normal"
     assert app.proto_checks["tcp"].state == "normal"
+    assert app.sw_quality_check.text_color == main.TEXT_2, "the label comes back with it"
 
 
 def test_a_stub_without_every_widget_still_runs():

@@ -140,6 +140,7 @@ def reload_results_table(app):
             "reason": reasons.get(key, ""),
             "net_fp": extra.get("net_fp", ""),
             "speed_mbps": extra.get("speed_mbps"),
+            "tested_at": extra.get("timestamp") or "",
         })
     app.__dict__["_result_index"] = idx_map
     app.__dict__["_result_index_len"] = len(app.results)

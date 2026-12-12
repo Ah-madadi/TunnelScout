@@ -5,6 +5,22 @@ All notable changes to TunnelScout, newest first. Versions follow
 app is used, a minor release adds features, a major release changes or removes something existing
 setups rely on.
 
+## 1.7.7
+
+### Fixed
+
+- **The Tested column said `never` for every row.** The timestamp was never loaded with the
+  results: `fetch_extras` did not select it, so a row that had been tested and a row that never
+  had looked the same. It is part of the extras now and reaches the table.
+- **Frozen options looked clickable.** Disabling a CTkSwitch greys its track but leaves the label
+  at full brightness. The lock now dims the label and the port buttons with it, and hands the
+  original colours back when the run ends.
+
+### Changed
+
+- In **Best routes**, Switch faster now sits beside the per-country switch and This network
+  moved to the right edge, so the network control is in the same place in both tabs.
+
 ## 1.7.6
 
 ### Fixed
