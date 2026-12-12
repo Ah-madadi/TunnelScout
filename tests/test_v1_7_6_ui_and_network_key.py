@@ -10,7 +10,6 @@ import sqlite3
 import main
 import db as _db
 import job_ops
-import results_ops
 import views
 
 
@@ -125,7 +124,7 @@ def test_the_tested_cell_holds_a_readable_time():
     values = App().result_values(row)
     # #0 is the tree column (the location name), so it is not part of the value tuple
     assert len(values) == len(main.App.RESULT_COLUMNS) - 1
-    assert values[-2] == views._format_tested_display("2026-12-12T09:15:00")
+    assert values[-1] == views._format_tested_display("2026-12-12T09:15:00")
 
 
 def test_a_row_with_no_timestamp_says_never():
@@ -136,7 +135,7 @@ def test_a_row_with_no_timestamp_says_never():
 
     row = {"country": "X", "city": "Y", "node": "Z", "proto": "tcp", "port": 443,
            "status": "FAILURE", "duration": 1.0, "ping": None, "loss": None, "speed_mbps": None}
-    assert App().result_values(row)[-2] == main.t("never_tested")
+    assert App().result_values(row)[-1] == main.t("never_tested")
 
 
 def test_sorting_by_tested_keeps_the_untested_rows_at_the_bottom():
@@ -148,45 +147,10 @@ def test_sorting_by_tested_keeps_the_untested_rows_at_the_bottom():
 # 3. This network is visible from Best routes too
 # ---------------------------------------------------------------------------
 
-class Btn:
-    def __init__(self):
-        self.painted = {}
-
-    def configure(self, **kw):
-        self.painted.update(kw)
-
-
-class NetApp:
-    paint = staticmethod(results_ops.paint_network_buttons)
-
-    def __init__(self, on=True):
-        self.network_only = on
-        self.btn_net_filter = Btn()
-        self.btn_net_best = Btn()
-
-
-def test_both_network_buttons_show_the_same_state():
-    on = NetApp(on=True)
-    results_ops.paint_network_buttons(on, main)
-    assert on.btn_net_filter.painted["fg_color"] == main.ACCENT_SOFT
-    assert on.btn_net_best.painted["fg_color"] == main.ACCENT_SOFT
-
-    off = NetApp(on=False)
-    results_ops.paint_network_buttons(off, main)
-    assert off.btn_net_best.painted["fg_color"] == "transparent"
-
-
-def test_the_best_toolbar_builds_the_button():
+def test_the_toolbar_no_longer_offers_the_network_filter():
+    """The filter is gone: one row per route is what the tables show now."""
     src = inspect.getsource(main.App.build_results_card)
-    assert "btn_net_best" in src, "Best routes has no This network control"
-    assert src.index("self.best_tools") < src.index("btn_net_best")
-
-
-def test_missing_buttons_do_not_break_the_painter():
-    class Bare:
-        network_only = True
-
-    results_ops.paint_network_buttons(Bare(), main)
+    assert "btn_net" not in src
 
 
 # ---------------------------------------------------------------------------

@@ -719,7 +719,7 @@ class App(ctk.CTk):
                       ("route", "col_route", 112, False), ("status", "col_result", 110, False),
                       ("time", "col_connect", 86, True), ("ping", "col_ping", 68, True),
                       ("loss", "col_loss", 64, True), ("speed", "col_speed", 76, True),
-                      ("tested", "col_tested", 96, True), ("net", "col_network", 128, False)]
+                      ("tested", "col_tested", 96, True)]
     BEST_COLUMNS = [("#0", "col_location", 220, False), ("country", "col_country", 120, False),
                     ("route", "col_route", 114, False), ("ping", "col_ping", 72, True),
                     ("loss", "col_loss", 66, True), ("time", "col_connect", 88, True),
@@ -738,7 +738,6 @@ class App(ctk.CTk):
         "loss": lambda r: r["loss"] if r["loss"] is not None else float("inf"),
         "speed": lambda r: r["speed_mbps"] if r.get("speed_mbps") is not None else -1.0,
         "tested": lambda r: r.get("tested_at") or "",
-        "net": lambda r: (r.get("net_fp") or "").lower(),
     }
     PHASES = ["phase_disconnect", "phase_connect", "phase_settle", "phase_ping", "phase_speed"]
     VIEWS = ["Results", "Best routes", "Starred", "Log"]
@@ -800,9 +799,7 @@ class App(ctk.CTk):
         self._docker_probing = False
         self._watchdog = None
         self._active_route = None
-        self._current_net_fp = ""
         self._log_line_count = 0
-        self.network_only = False
         self.step = None
         self.run = None
         self.connected_to = None
@@ -1113,42 +1110,6 @@ class App(ctk.CTk):
                 Tooltip(seg, t("docker_status_missing"))
         if lbl is not None:
             lbl.configure(text=t("docker_status_missing"), text_color=BAD)
-
-    def update_network_fingerprint(self, net_fp, re_render=False):
-        """Updates the active physical network fingerprint and refreshes views if it changed."""
-        if not net_fp:
-            return
-        prev = self.__dict__.get("_current_net_fp", "")
-        if net_fp == prev:
-            return
-        self._current_net_fp = net_fp
-        if prev and hasattr(self, "log_message"):
-            self.log_message(f"Active network changed ({net_fp}); updated network filter.", "INFO")
-        if re_render and self.__dict__.get("network_only") and hasattr(self, "render_data"):
-            self.render_data()
-
-    def refresh_network_fingerprint_async(self, re_render=False):
-        """Refreshes the physical network fingerprint in background when not behind an active tunnel."""
-        if self.worker_running() or self.__dict__.get("connected_to"):
-            return
-        if self.__dict__.get("_net_fp_probing"):
-            return
-        self._net_fp_probing = True
-
-        def work():
-            try:
-                fp, _ = _net.network_fingerprint()
-            except Exception:
-                fp = ""
-            self.post(self._finish_network_fingerprint_probe, fp, re_render)
-
-        threading.Thread(target=work, daemon=True).start()
-
-    def _finish_network_fingerprint_probe(self, net_fp, re_render=False):
-        self._net_fp_probing = False
-        if self.worker_running() or self.__dict__.get("connected_to"):
-            return
-        self.update_network_fingerprint(net_fp, re_render=re_render)
 
     # ---------------- thread-safe UI bridge ----------------
     def post(self, fn, *args, **kwargs):
@@ -2336,13 +2297,6 @@ class App(ctk.CTk):
                               font=sans(11), hover_color=HOVER, command=lambda n=name: self.set_result_filter(n))
             b.pack(side=start(), padx=pads(6, 0))
             self.filter_buttons[name] = b
-        self.btn_net_filter = ctk.CTkButton(
-            self.results_tools, text=t("this_network"), height=28, corner_radius=14, border_width=1,
-            width=self.text_width(t("this_network"), sans(11)) + 22, font=sans(11),
-            fg_color="transparent", border_color=BORDER_2, text_color=TEXT_2, hover_color=HOVER,
-            command=self.toggle_network_filter)
-        self.btn_net_filter.pack(side=start(), padx=pads(6, 0))
-        Tooltip(self.btn_net_filter, t("this_network_tip"))
         self.log_tools = frame(tb, fg_color=CARD)
         ghost_button(self.log_tools, t("copy"), self.copy_log, width=self.text_width(t("copy"), sans(12)) + 28,
                      height=30).pack(side=end())
@@ -2363,13 +2317,6 @@ class App(ctk.CTk):
             self.sw_best_country.select()
         # The filter is set in Results but it shortens this list too, so the control that
         # explains it belongs here as well: same state, same command, one shared painter.
-        self.btn_net_best = ctk.CTkButton(
-            self.best_tools, text=t("this_network"), height=28, corner_radius=14, border_width=1,
-            width=self.text_width(t("this_network"), sans(11)) + 22, font=sans(11),
-            fg_color="transparent", border_color=BORDER_2, text_color=TEXT_2, hover_color=HOVER,
-            command=self.toggle_network_filter)
-        self.btn_net_best.pack(side=end())
-        Tooltip(self.btn_net_best, t("this_network_tip"))
 
         self.btn_next_faster = ctk.CTkButton(
             self.best_tools, text=t("next_faster"), command=self.switch_faster_route,
@@ -3583,11 +3530,10 @@ class App(ctk.CTk):
             db = getattr(self.__dict__.get("worker"), "db", None)
             if db is not None:
                 profile = self.__dict__.get("current_profile_name") or "Manual"
-                net_fp = self.__dict__.get("_current_net_fp", "")
                 try:
                     db.record_result(r.get("node", ""), r["city"], r["country"], r["proto"], int(r["port"]),
                                      status_val, duration, ping_avg, loss, profile, reason=reason,
-                                     net_fp=net_fp, speed_mbps=speed_mbps)
+                                     speed_mbps=speed_mbps)
                 except TypeError:
                     try:
                         db.record_result(r.get("node", ""), r["city"], r["country"], r["proto"], int(r["port"]),

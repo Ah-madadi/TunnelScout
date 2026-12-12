@@ -278,35 +278,19 @@ def run_scheduled_search(app):
 
 
 def visible_results(app):
-    """The rows the tables show: one per route, not one per route per network.
+    """The rows the tables show: one per route.
 
-    Storing a row per network is what makes `This network` filterable, but it also meant a route
-    tested on ten connections appeared ten times in Results. The table now shows one row per
-    route - the one from the device in use when there is one - and the Network column says which.
+    The database can hold a row per network for the same route; the table is a list of routes, so
+    the newest row wins and the same server is never listed twice.
     """
-    rows = app.results
-    fp = app.__dict__.get("_current_net_fp", type(app).__dict__.get("_current_net_fp", ""))
-    try:
-        from network import same_network as same
-    except Exception:
-        same = None
-
-    def on_this(row):
-        return bool(same and fp and same(row.get("net_fp"), fp))
-
-    only = app.__dict__.get("network_only", type(app).__dict__.get("network_only", False))
-    if only and fp and same is not None:
-        return [r for r in rows if on_this(r)]
-
     picked = {}
-    for row in rows:
+    for row in app.results:
         key = (row.get("city"), row.get("node"), row.get("proto"), row.get("port"))
         held = picked.get(key)
-        if held is None or (on_this(row) and not on_this(held)):
+        if held is None or (row.get("tested_at") or "") >= (held.get("tested_at") or ""):
             picked[key] = row
-    # keep the order the table would have had: one pass over the original list
     seen, out = set(), []
-    for row in rows:
+    for row in app.results:
         key = (row.get("city"), row.get("node"), row.get("proto"), row.get("port"))
         if key in seen or picked.get(key) is not row:
             continue
@@ -314,35 +298,6 @@ def visible_results(app):
         out.append(row)
     return out
 
-
-#: Every control that shows the This network state. Results and Best routes both read the
-#: same filter, so a button in only one of them left the other looking mysteriously short.
-NETWORK_BUTTONS = ("btn_net_filter", "btn_net_best")
-
-
-def paint_network_buttons(app, host):
-    """Repaints every This network control to match the filter."""
-    active = bool(app.__dict__.get("network_only"))
-    for name in NETWORK_BUTTONS:
-        btn = app.__dict__.get(name)
-        if btn is None:
-            continue
-        try:
-            btn.configure(
-                fg_color=host.ACCENT_SOFT if active else "transparent",
-                border_color=host.ACCENT_LINE if active else host.BORDER_2,
-                text_color=host.TEXT if active else host.TEXT_2,
-            )
-        except Exception:
-            pass
-
-def toggle_network_filter(app, host):
-    """Toggles filtering Results/Best routes to the active physical network fingerprint."""
-    app.network_only = not bool(app.__dict__.get("network_only"))
-    paint_network_buttons(app, host)
-    if app.network_only and hasattr(app, "refresh_network_fingerprint_async"):
-        app.refresh_network_fingerprint_async(re_render=True)
-    app.render_data()
 
 
 def best_routes(app, host):
@@ -386,5 +341,4 @@ def result_values(app, host, r):
         f"{r['loss']:.0f}%" if r["loss"] is not None else "–",
         f"{spd:.1f} {host.t('mbps')}" if spd is not None else "–",
         host._views._format_tested_display(r.get("tested_at")),
-        host._net.network_label(r.get("net_fp")) if getattr(host, "_net", None) else "",
     )

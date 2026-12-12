@@ -236,14 +236,12 @@ def test_connection_and_window_ops_forward_live_host(monkeypatch):
     assert opened == ["D:/custom/reports"]
 
 
-def test_add_result_row_stamps_active_network_fingerprint():
+def test_add_result_row_lists_each_route_once():
     class Bare:
         add_result_row = main.App.add_result_row
         visible_results = main.App.visible_results
         results = []
         starred = []
-        network_only = True
-        _current_net_fp = "wifi-home-123"
 
         def apply_live_starred(self, *a, **kw):
             pass
@@ -253,7 +251,8 @@ def test_add_result_row_stamps_active_network_fingerprint():
 
     app = Bare()
     app.add_result_row("Frankfurt", "Castle", "Germany", "wireguard", 443, "SUCCESS", 8.0, 95.0, 0.0)
-    assert app.results[0]["net_fp"] == "wifi-home-123"
+    app.add_result_row("Frankfurt", "Castle", "Germany", "wireguard", 443, "SUCCESS", 8.0, 90.0, 0.0)
+    assert len(app.results) == 1, "the same route twice is one row"
     assert len(app.visible_results()) == 1
 
 
@@ -728,47 +727,6 @@ def test_clicking_a_best_heading_cycles_ascending_descending_smart_rank(real_app
             "the third click restores Smart Rank order"
     finally:
         real_app.best_sort_col, real_app.best_sort_desc = saved
-
-
-def test_update_network_fingerprint_rerenders_only_when_changed_and_skips_while_connected(monkeypatch):
-    class Stub:
-        update_network_fingerprint = main.App.update_network_fingerprint
-        refresh_network_fingerprint_async = main.App.refresh_network_fingerprint_async
-
-        def __init__(self):
-            self._current_net_fp = "fp-home"
-            self.network_only = True
-            self.connected_to = None
-            self.renders = 0
-            self.logs = []
-            self.threads = 0
-
-        def worker_running(self):
-            return False
-
-        def log_message(self, msg, tag="INFO"):
-            self.logs.append((msg, tag))
-
-        def render_data(self):
-            self.renders += 1
-
-    app = Stub()
-    app.update_network_fingerprint("fp-home", re_render=True)
-    assert app.renders == 0
-
-    app.update_network_fingerprint("fp-mobile", re_render=True)
-    assert app._current_net_fp == "fp-mobile"
-    assert app.renders == 1
-    assert app.logs
-
-    # While VPN is connected, async physical net_fp refresh must not run (socket would see VPN IP).
-    called = []
-    monkeypatch.setattr(main.threading, "Thread", lambda **kw: called.append(kw) or type("T", (), {"start": lambda s: None})())
-    app.connected_to = "Berlin"
-    app.refresh_network_fingerprint_async(re_render=True)
-    assert called == []
-
-
 def test_log_message_caps_widget_lines_while_preserving_disk_log(tmp_path):
     deletes = []
     inserted = []
@@ -1355,7 +1313,7 @@ def test_unsorted_default_uses_smart_rank_across_all_three_route_tabs(real_app):
     saved_starred = list(real_app.starred)
     saved_res_state = (
         real_app.sort_col, real_app.sort_desc, list(real_app.sort_specs),
-        real_app.entry_search.get(), real_app.result_filter, real_app.network_only,
+        real_app.entry_search.get(), real_app.result_filter,
     )
     saved_st_state = (
         real_app.starred_sort_col, real_app.starred_sort_desc, list(real_app.starred_sort_specs),
@@ -1364,7 +1322,6 @@ def test_unsorted_default_uses_smart_rank_across_all_three_route_tabs(real_app):
     try:
         real_app.entry_search.delete(0, "end")
         real_app.result_filter = "All"
-        real_app.network_only = False
         real_app.results = [
             {"id": 10, "city": "FastBadLoss", "node": "a", "country": "US", "proto": "udp", "port": 53,
              "status": "SUCCESS", "duration": 4.0, "ping": 90.0, "loss": 50.0, "speed_mbps": 1.0},
@@ -1419,7 +1376,7 @@ def test_unsorted_default_uses_smart_rank_across_all_three_route_tabs(real_app):
         real_app.results = saved_results
         real_app.starred = saved_starred
         (real_app.sort_col, real_app.sort_desc, real_app.sort_specs,
-         sq, real_app.result_filter, real_app.network_only) = saved_res_state
+         sq, real_app.result_filter) = saved_res_state
         real_app.entry_search.delete(0, "end")
         if sq:
             real_app.entry_search.insert(0, sq)

@@ -272,16 +272,6 @@ def search_matches(app, r, query):
     return all(tok in hay for tok in query.split())
 
 
-def _same_network(a, b):
-    """Row key vs the network in use. Falls back to equality for a bare stub."""
-    fn = getattr(getattr(host, "_net", None), "same_network", None)
-    if fn is None:
-        return a == b
-    try:
-        return bool(fn(a, b))
-    except Exception:
-        return a == b
-
 def render_starred(app):
     """Fills the Starred view: server, country, route, result, ping, loss, speed, and tested time."""
     if not hasattr(app, "starred_tree"):
@@ -293,22 +283,13 @@ def render_starred(app):
         return
     app.lbl_starred_empty.place_forget()
 
-    # One star per route, but the numbers have to be the ones from the network the user is on:
-    # a row from another network used to win by being tested last, so the table read 300 ms on
-    # a connection where the route had been measured at 80.
-    current = app.__dict__.get("_current_net_fp") or ""
-    live, elsewhere = {}, {}
+    # One star per route; it is merged with the newest test of that route, whichever
+    # connection ran it - the table is a list of routes, not of connections.
+    live = {}
     for row in getattr(app, "results", ()) or ():
         rk = host.route_from_result(row)
-        if not rk:
-            continue
-        key = host.route_key(rk)
-        if current and _same_network(row.get("net_fp"), current):
-            live[key] = row
-        else:
-            elsewhere[key] = row
-    for key, row in elsewhere.items():
-        live.setdefault(key, row)
+        if rk:
+            live[host.route_key(rk)] = row
 
     entries = []
     for orig in app.starred:
@@ -317,13 +298,10 @@ def render_starred(app):
         row = live.get(key) if key else None
         merged = orig
         if row is not None:
-            on_this = (not current) or _same_network(row.get("net_fp"), current)
             merged = dict(orig)
             for field in ("status", "ping", "loss", "speed_mbps", "tested_at", "reason"):
                 if row.get(field) is not None:
                     merged[field] = row.get(field)
-            if not on_this:
-                merged["_tested_elsewhere"] = True
 
         entries.append((orig, merged))
 
@@ -360,8 +338,6 @@ def render_starred(app):
         raw_status = r.get("status")
         status = app.status_label(raw_status) if raw_status else "–"
         tested = _format_tested_display(r.get("tested_at"))
-        if r.get("_tested_elsewhere"):
-            tested = f"{tested} · {host.t('tested_elsewhere')}"
         tags = ["odd" if n % 2 else "even"]
         if raw_status and raw_status != "SUCCESS":
             tags.append("muted")

@@ -17,38 +17,25 @@ setups rely on.
   track and leaves its caption at full brightness, so a frozen option looked exactly like one
   you could still flip. The lock now takes the accent away and dims the caption, and hands both
   back when the run ends.
+- **The Results table listed a route once per connection.** Rows are stored per network, so a
+  server tested on three connections filled three rows. The table now lists each route once, the
+  newest test of it.
 - **Most wide country flags were missing their lower half.** The bundled backdrop PNGs held two
   bands instead of the flag - Russia and Thailand were the ones you noticed - and Iran had no
-  file at all. All 73 are regenerated from the same source, and the whole set is checked.
-- **The network identity changed under the user.** Gateway and local address cannot separate two
-  hotspots (every Android one is 192.168.43.1) and the local address can change on reconnect, so
-  the key is now the first hop's MAC plus the operator's ASN: `<mac>|<asn>`, read from the ARP
-  table and from ipapi.co. It is no longer a hash - a hash cannot be matched leniently, and a
-  failed lookup invented a new network, which is how one connection showed up as two.
+  file at all. All 73 are regenerated from one source with the fade-in and fade-out the hero
+  expects, so they sit in the card instead of on top of it.
+
+### Removed
+
+- **This network is gone, in both tabs and in the sidebar.** It never earned its keep: it needed
+  a fingerprint that was hard to get right, it flashed a console window while probing, it wanted
+  a column in Results, and the list it filtered was one row per route anyway. `Skip already
+  tested` is per route again, like every other verdict.
 
 ### Changed
 
-- **Results shows one row per route again, with a Network column.** The database still keeps
-  one row per route per network - that is what makes This network possible - but the table
-  shows the route once, taken from the connection in use when there is one, and says which
-  connection that was. A route tested on ten Wi-Fi networks used to fill ten rows.
-- **The fingerprint no longer flashes a console window.** `arp` and the workaround `ping`
-  ran without CREATE_NO_WINDOW, so opening This network showed a command prompt for a
-  moment - on every probe.
-- **The fingerprint is re-read while idle, every 30 s.** It used to be read only at startup and
-  when This network was toggled, so swapping the SIM went unnoticed; a run still takes one
-  snapshot, so nothing is re-stamped mid-run.
-- **`?` is a first-class operator.** When the lookup fails the key keeps the MAC and an unknown
-  operator, and matching treats it as belonging to that device - the rows stay visible instead of
-  splitting off into a phantom network.
-- **Rows recorded before this release keep their old key.** The key format changed, so results
-  from earlier builds only show with This network off until the route is tested again.
-
-### Notes
-
-- The operator lookup goes to ipapi.co, falling back to ipwho.is, cached for a minute and read
-  only while the tunnel is down: a dial through the tunnel answers with the VPN provider. When
-  both are blocked the key keeps `?` and the device still separates from other devices.
+- **Rows still remember the connection that produced them**, so a later version can bring the
+  idea back without re-testing everything; nothing reads or filters on it now.
 
 ## 1.7.7
 

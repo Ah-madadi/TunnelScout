@@ -776,22 +776,7 @@ class WindscribeWorker:
         kept_connection = None
         ok = fail = executed = 0
         stuck_recoveries = 0
-        # The app owns the fingerprint: its background probe only runs while the tunnel is down,
-        # which is the only time the public address belongs to the carrier instead of the VPN.
-        # Probing here, at Start, would stamp rows with the VPN server's address.
-        connected = bool(self.app.__dict__.get("connected_to"))
-        net_fp = self.app.__dict__.get("_current_net_fp") or ""
         net_mod = getattr(host, "_net", None)
-        if net_mod is not None and hasattr(net_mod, "network_fingerprint"):
-            try:
-                # Tunnel down: read the address the carrier gave us right now, because
-                # switching SIM is fast and the cached one may predate it. Tunnel up: the
-                # same dial would answer with the VPN server, so keep the last good reading.
-                net_fp, _ = net_mod.network_fingerprint(probe=not connected)
-            except Exception:
-                net_fp = net_fp or ""        # keep the app's reading rather than none
-        if net_fp and hasattr(self.app, "update_network_fingerprint"):
-            self.app.post(self.app.update_network_fingerprint, net_fp)
         quality_gate_active = bool(opts.get("quality_check"))
         slow_rejects = 0
         try:
@@ -913,8 +898,7 @@ class WindscribeWorker:
 
                     # Kept as the belt to the filter's braces above: the database can gain a
                     # result while a long run is in progress.
-                    if opts["resume"] and self.db.is_tested(node, city, country, proto, port,
-                                                            net_fp=net_fp):
+                    if opts["resume"] and self.db.is_tested(node, city, country, proto, port):
                         continue
 
                     executed += 1
@@ -1161,7 +1145,7 @@ class WindscribeWorker:
                     try:
                         self.db.record_result(node, city, country, proto, port, status_str, duration,
                                               ping_avg, loss, opts["profile_name"], reason=reason,
-                                              net_fp=net_fp, speed_mbps=speed_mbps)
+                                              speed_mbps=speed_mbps)
                     except TypeError:
                         try:
                             self.db.record_result(node, city, country, proto, port, status_str, duration,

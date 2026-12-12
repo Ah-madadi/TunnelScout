@@ -88,12 +88,10 @@ def test_history_ranking_prefers_current_network_fingerprint():
     assert ranked[1]["city"] == "London"
 
 
-def test_network_fingerprint_hashes_local_and_gateway(monkeypatch):
-    probed_targets = []
-
+def test_network_fingerprint_prefers_the_first_hop(monkeypatch):
     class FakeSock:
         def connect(self, addr):
-            probed_targets.append(addr)
+            pass
 
         def getsockname(self):
             return ("192.168.1.44", 54321)
@@ -103,15 +101,22 @@ def test_network_fingerprint_hashes_local_and_gateway(monkeypatch):
 
     monkeypatch.setattr(net.socket, "socket", lambda *a, **kw: FakeSock())
     monkeypatch.setattr(net, "_default_gateway", lambda: "192.168.1.1")
-    fp1, lbl1 = net.network_fingerprint(public=False)
-    assert fp1.count("|") == 1, f"<mac>|<asn>, got {fp1}"
-    assert "192.168.1.44" in lbl1 and "192.168.1.1" in lbl1
-    assert probed_targets[-1] == ("192.168.1.1", 80)
+    monkeypatch.setattr(net, "gateway_mac", lambda *a, **kw: "aa:aa:aa:aa:aa:aa")
+    fp1, label1 = net.network_fingerprint()
+    assert fp1 == "aa:aa:aa:aa:aa:aa", fp1
+    assert label1 == "aa:aa:aa:aa:aa:aa"
 
+    # same router, different addresses: still the same network
+    monkeypatch.setattr(net, "gateway_mac", lambda *a, **kw: "aa:aa:aa:aa:aa:aa")
     monkeypatch.setattr(net, "_default_gateway", lambda: "10.0.0.1")
-    fp2, _ = net.network_fingerprint(public=False)
-    assert fp1 != fp2
-    assert probed_targets[-1] == ("10.0.0.1", 80)
+    assert net.network_fingerprint()[0] == fp1
+
+    # and no ARP entry falls back to the address pair
+    monkeypatch.setattr(net, "gateway_mac", lambda *a, **kw: "")
+    monkeypatch.setattr(net, "_default_gateway", lambda: "192.168.1.1")
+    fp3, label3 = net.network_fingerprint()
+    assert fp3 == "192.168.1.44|192.168.1.1", fp3
+    assert "192.168.1.44" in label3
 
 
 def test_measure_tunnel_quality_primary_and_fallback(monkeypatch):
@@ -257,7 +262,6 @@ def test_worker_quality_gate_rejects_crawling_route_and_keeps_searching(monkeypa
     w._run({}, opts)
     assert len(w.db.recorded) == 2
     assert w.db.recorded[0][1]["speed_mbps"] == 0.1
-    assert w.db.recorded[0][1]["net_fp"] == "fp_abc"
     assert w.db.recorded[1][1]["speed_mbps"] == 8.5
     assert finished and finished[0][0] == "FastCity – F1 · stealth:443"
 
@@ -440,61 +444,6 @@ def test_manual_connect_measures_speed_when_quality_check_is_enabled(monkeypatch
     assert (_worker.WindscribeWorker.SPEED, "done") in phases
     assert finished and finished[0][1] is True
     assert finished[0][2]["speed_mbps"] == 4.25
-
-def test_the_operator_separates_two_sims_on_one_hotspot(monkeypatch):
-    """A hotspot keeps gateway and local IP when the SIM changes; the operator does not."""
-    class FakeSock:
-        def connect(self, addr):
-            pass
-
-        def getsockname(self):
-            return ("192.168.43.10", 54321)
-
-        def close(self):
-            pass
-
-    monkeypatch.setattr(net.socket, "socket", lambda *a, **kw: FakeSock())
-    monkeypatch.setattr(net, "_default_gateway", lambda: "192.168.43.1")
-
-    monkeypatch.setattr(net, "carrier_identity", lambda probe=True: "as1-mci")
-    mci, _ = net.network_fingerprint()
-    monkeypatch.setattr(net, "carrier_identity", lambda probe=True: "as2-irancell")
-    irancell, _ = net.network_fingerprint()
-
-    assert mci != irancell, "same hotspot, different carrier, must differ"
-    # and the local part alone would have called them the same network
-    assert net.network_fingerprint(public=False)[0] == net.network_fingerprint(public=False)[0]
-
-def test_the_operator_is_not_dialled_while_the_tunnel_is_up(monkeypatch):
-    """Behind the VPN the dial would answer with the server, so the cache is all we may use."""
-    def refuse(*a, **kw):
-        raise AssertionError("must not dial the internet while connected")
-
-    monkeypatch.setattr(net.urllib.request, "urlopen", refuse)
-    net._CARRIER.update(key="as1-mci", at=0.0)   # stale on purpose
-
-    fp, _ = net.network_fingerprint(probe=False)
-    assert net.carrier_identity(probe=False) == "as1-mci"
-    assert fp
-
-def test_the_carrier_key_is_the_asn_not_the_address(monkeypatch):
-    """Both endpoints answer a different shape; either one identifies the operator."""
-    import io
-
-    bodies = [
-        '{"ip": "5.5.5.5", "asn": "AS197207", "org": "MCCI"}',
-        '{"ip": "5.5.5.5", "connection": {"asn": 44244, "org": "Irancell", "isp": "Irancell"}}',
-    ]
-
-    def fake_urlopen(url, timeout=None):
-        return io.BytesIO(bodies.pop(0).encode("utf-8"))
-
-    monkeypatch.setattr(net.urllib.request, "urlopen", fake_urlopen)
-    net._CARRIER.update(key="", at=0.0)
-    assert net.carrier_identity() == "as197207"
-    net._CARRIER.update(key="", at=0.0)
-    assert net.carrier_identity() == "44244"
-
 def test_the_hop_mac_is_read_from_the_arp_table(monkeypatch):
     class Done:
         stdout = "  10.0.0.1           32-32-85-a7-32-80     dynamic"
@@ -502,32 +451,3 @@ def test_the_hop_mac_is_read_from_the_arp_table(monkeypatch):
     monkeypatch.setattr(net.subprocess, "run", lambda *a, **kw: Done())
     assert net.gateway_mac("10.0.0.1") == "32:32:85:a7:32:80"
     assert net.gateway_mac("") == ""
-
-
-def test_two_boxes_on_the_same_gateway_address_are_different_networks(monkeypatch):
-    """Every Android hotspot is 192.168.43.1 and most routers are .1: the MAC is the only key."""
-    monkeypatch.setattr(net, "_default_gateway", lambda: "192.168.43.1")
-    monkeypatch.setattr(net, "gateway_mac", lambda *a, **kw: "aa:aa:aa:aa:aa:aa")
-    phone_a, _ = net.network_fingerprint(public=False)
-    monkeypatch.setattr(net, "gateway_mac", lambda *a, **kw: "bb:bb:bb:bb:bb:bb")
-    phone_b, _ = net.network_fingerprint(public=False)
-    assert phone_a != phone_b
-
-def test_a_failed_operator_lookup_does_not_invent_a_network(monkeypatch):
-    """The lookup is best effort; a blank read used to change the key and split one network."""
-    monkeypatch.setattr(net, "carrier_identity", lambda probe=True: "")
-    monkeypatch.setattr(net, "gateway_mac", lambda *a, **kw: "aa:aa:aa:aa:aa:aa")
-    monkeypatch.setattr(net, "_default_gateway", lambda: "192.168.43.1")
-    unknown, _ = net.network_fingerprint()
-    assert unknown == "aa:aa:aa:aa:aa:aa|?", unknown
-    monkeypatch.setattr(net, "carrier_identity", lambda probe=True: "44244")
-    known, _ = net.network_fingerprint()
-    assert net.same_network(unknown, known), "the row was taken on this very device"
-
-
-def test_two_operators_on_one_device_are_two_networks(monkeypatch):
-    monkeypatch.setattr(net, "gateway_mac", lambda *a, **kw: "aa:aa:aa:aa:aa:aa")
-    assert not net.same_network("aa:aa:aa:aa:aa:aa|44244", "aa:aa:aa:aa:aa:aa|197207")
-    assert not net.same_network("aa:aa:aa:aa:aa:aa|44244", "bb:bb:bb:bb:bb:bb|44244")
-    assert net.same_network("aa:aa:aa:aa:aa:aa|44244", "aa:aa:aa:aa:aa:aa|44244")
-    assert not net.same_network("", "aa:aa:aa:aa:aa:aa|44244")

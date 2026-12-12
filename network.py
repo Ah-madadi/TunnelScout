@@ -383,49 +383,11 @@ def _default_gateway(timeout=1.0):
     return ""
 
 
-#: The operator's identity, which is what `This network` is really asking about. The public
-#: address is not: mobile carriers sit behind rotating NAT pools shared by thousands of users,
-#: so it changes through the day and says nothing about which SIM produced a result. The ASN does.
-_CARRIER = {"key": "", "at": 0.0}
-CARRIER_TTL = 60        # a SIM swap should be noticed within a minute
-CARRIER_URLS = ("https://ipapi.co/json/", "https://ipwho.is/")
-
-
-def carrier_identity(timeout=3.0, probe=True):
-    """The ASN (or ISP name) this connection belongs to, cached, or "" when it cannot be read.
-
-    `probe=False` returns the last reading without dialling - the only thing allowed while the
-    tunnel is up, because a dial through it answers with the VPN provider's ASN, not the
-    carrier's. Filtered networks may also block both endpoints; then this stays empty and the
-    fingerprint is what the machine can see for itself, as it was before this existed.
-    """
-    now = time.time()
-    if not probe:
-        return _CARRIER["key"]
-    if _CARRIER["key"] and now - _CARRIER["at"] < CARRIER_TTL:
-        return _CARRIER["key"]
-    for url in CARRIER_URLS:
-        try:
-            with urllib.request.urlopen(url, timeout=timeout) as response:
-                info = json.loads(response.read(4096).decode("utf-8", "replace"))
-        except Exception:
-            continue
-        conn = info.get("connection") or {}
-        asn = info.get("asn") or conn.get("asn") or ""
-        org = info.get("org") or conn.get("org") or conn.get("isp") or ""
-        key = str(asn).strip().lower() or str(org).strip().lower()[:40]
-        if key:
-            _CARRIER.update(key=key, at=now)
-            return key
-    return _CARRIER["key"]
-
-
 def gateway_mac(gateway, timeout=2.0):
     """The hardware address of the first hop, or "" - what makes a hotspot *that* hotspot.
 
-    Gateway and local address cannot do it: every Android hotspot hands out 192.168.43.1 and most
-    home routers are .1, so two networks look identical while their boxes differ. The MAC does not
-    repeat. No elevation needed, unlike `netsh wlan`, which wants location permission on Win11.
+    Gateway and local address cannot do it: every Android hotspot hands out 192.168.43.1 and
+    most home routers are .1, so two networks look identical while their boxes differ.
     """
     if not gateway:
         return ""
@@ -457,65 +419,29 @@ def _arp_lookup(gateway, timeout):
     return ""
 
 
-def network_label(fp):
-    """How a stored key reads in a table column: the box that served the test."""
-    if not fp:
-        return "–"
-    device = str(fp).partition("|")[0]
-    if "@" in device:                  # no ARP entry: the key fell back to address pair
-        return device.split("@", 1)[1] or device
-    return device
+def network_fingerprint():
+    """A stable key for the physical network: the first hop's MAC, or the address pair.
 
-def same_network(a, b):
-    """Whether a row recorded on *a* belongs to the network *b* (or the other way round).
-
-    Same device is required - the first hop's MAC, or the address pair when ARP had no entry.
-    The operator only has to match when both sides know it: a row stamped while the lookup was
-    failing is still on this device, and hiding it would look like the results were lost.
+    Only used to tell one connection from another when a result needs to say where it came
+    from; the checkbox that used to filter on it is gone, because keeping one row per network
+    made a list of routes into a list of connections.
     """
-    if not a or not b:
-        return False
-    dev_a, _, op_a = str(a).partition("|")
-    dev_b, _, op_b = str(b).partition("|")
-    if dev_a != dev_b:
-        return False
-    return op_a in ("", "?", op_b) or op_b in ("", "?")
-
-def network_fingerprint(public=True, probe=True):
-    """Return a short privacy-preserving hash + display label for the current physical network.
-
-    `public=False` keeps this to what the machine knows by itself - used by the tests, which
-    must not depend on a network call. `probe=False` still mixes in the last operator read, it
-    just does not dial: that is the right call while the tunnel is up.
-    """
-
-    # Query the physical default gateway first and connect the UDP probe socket to it rather than
-    # 1.1.1.1 so active VPN split routes (0.0.0.0/128.0.0.0) never replace the physical NIC IP.
     gateway = _default_gateway()
     hop = gateway_mac(gateway)
+    if hop:
+        return hop, hop
     local_ip = ""
-    if not hop:
-        # No ARP entry: fall back to the addresses, which is all this had before.
-        probe_target = gateway or "1.1.1.1"
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
-            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            try:
-                sock.connect((probe_target, 80))
-                local_ip = sock.getsockname()[0]
-            finally:
-                sock.close()
-        except OSError:
-            pass
-    # The key says what it is made of instead of hiding behind a hash: a hash cannot be matched
-    # leniently, and an operator lookup that fails for one run used to invent a whole new
-    # network. `?` means the operator was unknown for that row - it belongs to this device.
-    device = hop or f"{local_ip}@{gateway}"
-    if not device:
-        return "", ""
-    seen = (carrier_identity(probe=probe) if public else "") or "?"
-    fp = f"{device}|{seen}"
-    label = f"{local_ip} ({gateway})" if (local_ip and gateway) else (local_ip or gateway)
-    return fp, label
+            sock.connect((gateway or "1.1.1.1", 80))
+            local_ip = sock.getsockname()[0]
+        finally:
+            sock.close()
+    except OSError:
+        pass
+    parts = [p for p in (local_ip, gateway) if p]
+    return "|".join(parts), local_ip or gateway
 
 
 def measure_tunnel_quality(
