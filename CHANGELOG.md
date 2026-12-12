@@ -5,6 +5,33 @@ All notable changes to TunnelScout, newest first. Versions follow
 app is used, a minor release adds features, a major release changes or removes something existing
 setups rely on.
 
+## 1.7.3
+
+Three defects found by reading the code, plus the duplication that let one of them hide.
+
+### Fixed
+
+- **Two Windscribe CLI calls at once corrupted each other.** The worker keeps one output file,
+  and the firewall, rotate-IP and favourites paths each call it from their own thread, so a
+  firewall toggle fired during an IP rotation parsed the rotation's text and could report the
+  wrong state. `run_cli` now serializes itself.
+- **Closing the window during a run tore the worker down before asking.** `cleanup()` drops the
+  CLI output file and force-removes the run's Docker containers, and it ran before the "quit?"
+  question: answering No left a live run with no pool.
+- **In the packaged build every error went nowhere.** `--noconsole` has no streams, so the
+  import-time guard pointed them at `os.devnull` and everything reported through `print()`
+  disappeared - the UI queue's errors, config load/save/backup failures, and Tk's own callback
+  tracebacks. They now go to `tunnelscout.log`.
+
+### Changed
+
+- **One status parser.** `is_connected_output` and `connected_server` re-implemented a rule the
+  diagnostics parser already owned. Collapsing them fixed two things: a `Status:` line (printed
+  by some client builds instead of `Connection:`) was not recognised, and a later `Disconnected`
+  line never cleared the flag - the last connection line now decides.
+- `App.starred_sort_key` repeated the views branch table and now delegates; `widgets.SCALE` was
+  a second copy of a value main owns and nothing read it.
+
 ## 1.7.2
 
 Fixes found while watching the `What works here` panel and starting runs on a fresh profile.
