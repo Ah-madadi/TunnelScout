@@ -282,17 +282,31 @@ def visible_results(app):
     return rows
 
 
+#: Every control that shows the This network state. Results and Best routes both read the
+#: same filter, so a button in only one of them left the other looking mysteriously short.
+NETWORK_BUTTONS = ("btn_net_filter", "btn_net_best")
+
+
+def paint_network_buttons(app, host):
+    """Repaints every This network control to match the filter."""
+    active = bool(app.__dict__.get("network_only"))
+    for name in NETWORK_BUTTONS:
+        btn = app.__dict__.get(name)
+        if btn is None:
+            continue
+        try:
+            btn.configure(
+                fg_color=host.ACCENT_SOFT if active else "transparent",
+                border_color=host.ACCENT_LINE if active else host.BORDER_2,
+                text_color=host.TEXT if active else host.TEXT_2,
+            )
+        except Exception:
+            pass
+
 def toggle_network_filter(app, host):
     """Toggles filtering Results/Best routes to the active physical network fingerprint."""
     app.network_only = not bool(app.__dict__.get("network_only"))
-    btn = app.__dict__.get("btn_net_filter")
-    if btn is not None:
-        active = app.network_only
-        btn.configure(
-            fg_color=host.ACCENT_SOFT if active else "transparent",
-            border_color=host.ACCENT_LINE if active else host.BORDER_2,
-            text_color=host.TEXT if active else host.TEXT_2,
-        )
+    paint_network_buttons(app, host)
     if app.network_only and hasattr(app, "refresh_network_fingerprint_async"):
         app.refresh_network_fingerprint_async(re_render=True)
     app.render_data()
@@ -338,4 +352,5 @@ def result_values(app, host, r):
         f"{r['ping']:.0f} {host.t('ms')}" if r["ping"] is not None else "–",
         f"{r['loss']:.0f}%" if r["loss"] is not None else "–",
         f"{spd:.1f} {host.t('mbps')}" if spd is not None else "–",
+        host._views._format_tested_display(r.get("tested_at")),
     )

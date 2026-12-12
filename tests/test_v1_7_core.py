@@ -226,7 +226,7 @@ def test_worker_quality_gate_rejects_crawling_route_and_keeps_searching(monkeypa
         def __init__(self):
             self.recorded = []
 
-        def tested_route_keys(self):
+        def tested_route_keys(self, net_fp=None):
             return set()
 
         def record_result(self, *args, **kw):
@@ -285,7 +285,7 @@ def test_worker_quality_gate_auto_pauses_on_slow_base_isp(monkeypatch):
     monkeypatch.setattr(_worker.host.diag, "client_log_offset", lambda: 0)
 
     class FakeDB:
-        def tested_route_keys(self):
+        def tested_route_keys(self, net_fp=None):
             return set()
 
         def record_result(self, *args, **kw):
@@ -369,7 +369,7 @@ def test_worker_keeps_recording_speed_after_quality_gate_auto_pauses(monkeypatch
     monkeypatch.setattr(_worker.host.diag, "client_log_offset", lambda: 0)
 
     class FakeDB:
-        def tested_route_keys(self):
+        def tested_route_keys(self, net_fp=None):
             return set()
 
         def record_result(self, *args, **kw):

@@ -906,7 +906,8 @@ class WindscribeWorker:
 
                     # Kept as the belt to the filter's braces above: the database can gain a
                     # result while a long run is in progress.
-                    if opts["resume"] and self.db.is_tested(node, city, country, proto, port):
+                    if opts["resume"] and self.db.is_tested(node, city, country, proto, port,
+                                                            net_fp=net_fp):
                         continue
 
                     executed += 1

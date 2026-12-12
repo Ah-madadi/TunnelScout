@@ -104,7 +104,8 @@ def pending_test_count(app):
     if tested_keys is None:
         return app.test_count()        # a stub, or a database older than this method
     try:
-        tested = tested_keys()
+        # Same rule as the run itself: what was tested on another network is not tested here.
+        tested = tested_keys(net_fp=app.__dict__.get("_current_net_fp") or None)
     except Exception:
         return app.test_count()
     plan = app.get_plan()

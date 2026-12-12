@@ -15,17 +15,20 @@ def refresh_protocol_list(app, host):
     for w in app.protocol_container.winfo_children():
         w.destroy()
     app.port_buttons = {}
+    app.proto_checks = {}      # kept so the run lock can grey them out
     last = len(app.priority_order) - 1
     for i, proto in enumerate(app.priority_order):
         row = ctk.CTkFrame(app.protocol_container, fg_color=host.ROW,
                             corner_radius=9 if i in (0, last) else 0)
         row.pack(fill="x", padx=1, pady=(1 if i == 0 else 0, 1))
-        ctk.CTkCheckBox(row, text=host.PROTO_NAMES[proto], variable=app.protocol_vars[proto],
-                        font=host.sans(12, True), text_color=host.TEXT, checkbox_width=17,
-                        checkbox_height=17, border_width=2, corner_radius=4,
-                        fg_color=host.ACCENT, hover_color=host.ACCENT_HOVER,
-                        border_color=host.DIM, checkmark_color=host.ON_ACCENT,
-                        width=100).pack(side=host.start(), padx=host.pads(10, 4), pady=8)
+        chk = ctk.CTkCheckBox(row, text=host.PROTO_NAMES[proto], variable=app.protocol_vars[proto],
+                             font=host.sans(12, True), text_color=host.TEXT, checkbox_width=17,
+                             checkbox_height=17, border_width=2, corner_radius=4,
+                             fg_color=host.ACCENT, hover_color=host.ACCENT_HOVER,
+                             border_color=host.DIM, checkmark_color=host.ON_ACCENT,
+                             width=100)
+        chk.pack(side=host.start(), padx=host.pads(10, 4), pady=8)
+        app.proto_checks[proto] = chk
         down = host.icon_button(row, "down", lambda p=proto: app.move(p, 1), size=24, icon_size=10,
                                 fg_color="transparent", border_color=host.ROW, text_color=host.MUTED,
                                 state="normal" if i < last else "disabled")
@@ -42,7 +45,8 @@ def refresh_protocol_list(app, host):
         app.port_buttons[proto] = btn
         app.update_summary(proto)
     app.update_scope_preview()
-
+    if app.worker_running():
+        app.set_settings_locked(True)     # the rows are new; the run lock is not
 
 def move(app, proto, delta):
     """Moves one protocol up or down the priority list, ignoring a move off either end."""

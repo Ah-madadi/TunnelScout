@@ -46,7 +46,7 @@ class _DB:
         self._keys = keys
         self.calls = 0
 
-    def tested_route_keys(self):
+    def tested_route_keys(self, net_fp=None):
         self.calls += 1
         return self._keys
 

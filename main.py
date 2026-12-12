@@ -74,7 +74,7 @@ _DARK_THEME = _theme._DARK_THEME
 _HIGH_CONTRAST_THEME = _theme._HIGH_CONTRAST_THEME
 
 APP_NAME = "TunnelScout"
-APP_VERSION = "1.7.5"
+APP_VERSION = "1.7.6"
 
 # ---------------------------------------------------------------------------
 # Theme
@@ -718,7 +718,8 @@ class App(ctk.CTk):
     RESULT_COLUMNS = [("#0", "col_location", 174, False), ("country", "col_country", 115, False),
                       ("route", "col_route", 112, False), ("status", "col_result", 110, False),
                       ("time", "col_connect", 86, True), ("ping", "col_ping", 68, True),
-                      ("loss", "col_loss", 64, True), ("speed", "col_speed", 76, True)]
+                      ("loss", "col_loss", 64, True), ("speed", "col_speed", 76, True),
+                      ("tested", "col_tested", 96, True)]
     BEST_COLUMNS = [("#0", "col_location", 220, False), ("country", "col_country", 120, False),
                     ("route", "col_route", 114, False), ("ping", "col_ping", 72, True),
                     ("loss", "col_loss", 66, True), ("time", "col_connect", 88, True),
@@ -736,6 +737,7 @@ class App(ctk.CTk):
         "ping": lambda r: r["ping"] if r["ping"] is not None else float("inf"),
         "loss": lambda r: r["loss"] if r["loss"] is not None else float("inf"),
         "speed": lambda r: r["speed_mbps"] if r.get("speed_mbps") is not None else -1.0,
+        "tested": lambda r: r.get("tested_at") or "",
     }
     PHASES = ["phase_disconnect", "phase_connect", "phase_settle", "phase_ping", "phase_speed"]
     VIEWS = ["Results", "Best routes", "Starred", "Log"]
@@ -2355,6 +2357,16 @@ class App(ctk.CTk):
         self.sw_best_country.pack(side=start())
         if self.best_per_country:
             self.sw_best_country.select()
+        # The filter is set in Results but it shortens this list too, so the control that
+        # explains it belongs here as well: same state, same command, one shared painter.
+        self.btn_net_best = ctk.CTkButton(
+            self.best_tools, text=t("this_network"), height=28, corner_radius=14, border_width=1,
+            width=self.text_width(t("this_network"), sans(11)) + 22, font=sans(11),
+            fg_color="transparent", border_color=BORDER_2, text_color=TEXT_2, hover_color=HOVER,
+            command=self.toggle_network_filter)
+        self.btn_net_best.pack(side=start(), padx=pads(6, 0))
+        Tooltip(self.btn_net_best, t("this_network_tip"))
+
         self.btn_next_faster = ctk.CTkButton(
             self.best_tools, text=t("next_faster"), command=self.switch_faster_route,
             width=self.text_width(t("next_faster"), sans(12)) + 30, height=30,
@@ -3473,6 +3485,8 @@ class App(ctk.CTk):
 
     def view_after_start(self):
         return _job_ops.view_after_start(self)
+    def set_settings_locked(self, locked):
+        return _job_ops.set_settings_locked(self, locked)
 
     def stop_job(self):
         return _job_ops.stop_job(self, sys.modules[__name__])

@@ -1008,7 +1008,7 @@ class FakeDB:
     def __init__(self, tested):
         self._tested = tested
 
-    def tested_route_keys(self):
+    def tested_route_keys(self, net_fp=None):
         return self._tested
 
 
@@ -1031,7 +1031,7 @@ def test_pending_count_falls_back_when_the_db_has_no_index():
 
 def test_pending_count_survives_a_db_that_raises():
     class Broken:
-        def tested_route_keys(self):
+        def tested_route_keys(self, net_fp=None):
             raise RuntimeError("no such table")
 
     app = ScopeStub(resume=True, plane={"tcp": [443]})

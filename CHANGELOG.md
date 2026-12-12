@@ -5,6 +5,28 @@ All notable changes to TunnelScout, newest first. Versions follow
 app is used, a minor release adds features, a major release changes or removes something existing
 setups rely on.
 
+## 1.7.6
+
+### Fixed
+
+- **Results are kept per network, not overwritten.** The table held one row per route, so
+  testing the same route on another connection replaced the previous result - including its
+  fingerprint - and `This network` then showed nothing for it. The unique key now includes the
+  network: one row per route per connection, and an existing database is rebuilt once on open
+  with a copy kept beside it. `Skip already tested` is scoped the same way, so changing ISP no
+  longer makes every route look tested.
+- **Options are frozen while a run is going.** Every option is a snapshot taken at Start, so
+  flipping Quality check mid-sweep changed the picture and nothing else - the phase bar even
+  redrew five slots into four. The scope and option controls are disabled until the run ends;
+  minimize-to-tray and the watchdog stay live, because they act immediately.
+
+### Added
+
+- **Tested column in Results**, sortable like the one in Starred, so a row carries when it was
+  last checked once results from more than one network share the table.
+- **This network in Best routes.** The filter was only reachable from Results while it also
+  shortens the Best routes list; both tabs now show the same control and the same state.
+
 ## 1.7.5
 
 ### Fixed

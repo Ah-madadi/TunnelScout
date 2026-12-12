@@ -325,11 +325,11 @@ def test_set_result_speed_and_result_values():
             self.rendered += 1
 
     app = Bare()
-    assert app.result_values(app.results[0])[-1] == "–"
+    assert app.result_values(app.results[0])[-2] == "–"   # speed; tested now follows it
     app.set_result_speed("Detroit", "Coney Dog", "US East", "udp", 54783, 6.4)
     assert app.rendered == 1
     assert app.results[0]["speed_mbps"] == 6.4
-    assert "6.4" in app.result_values(app.results[0])[-1]
+    assert "6.4" in app.result_values(app.results[0])[-2]
 
 
 def test_unreadable_status_retries_without_clearing_connected_and_tray_restore_refreshes():
