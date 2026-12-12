@@ -384,40 +384,41 @@ def _default_gateway(timeout=1.0):
     return ""
 
 
-#: The address the internet sees. A hotspot keeps the same gateway and local IP when the SIM
-#: behind it changes, so nothing local can tell MCI from Irancell; the carrier's NAT address can.
-_PUBLIC_IP = {"value": "", "at": 0.0}
-PUBLIC_IP_TTL = 600        # ten minutes: a carrier hop is not something that happens twice a minute
-# The probe has to work *without* the tunnel, which is the state it is read in - so more than one
-# endpoint, and a plain-text one for the case where a CDN endpoint is what the filter blocks.
-PUBLIC_IP_URLS = ("https://cloudflare.com/cdn-cgi/trace", "https://api.ipify.org")
-_IPV4 = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+#: The operator's identity, which is what `This network` is really asking about. The public
+#: address is not: mobile carriers sit behind rotating NAT pools shared by thousands of users,
+#: so it changes through the day and says nothing about which SIM produced a result. The ASN does.
+_CARRIER = {"key": "", "at": 0.0}
+CARRIER_TTL = 600
+CARRIER_URLS = ("https://ipapi.co/json/", "https://ipwho.is/")
 
 
-def public_ip(timeout=3.0, probe=True):
-    """The public (NAT) address, cached, or "" when it cannot be read.
+def carrier_identity(timeout=3.0, probe=True):
+    """The ASN (or ISP name) this connection belongs to, cached, or "" when it cannot be read.
 
-    Best effort on purpose: behind a VPN, a captive portal or a filtered link this simply fails
-    and the fingerprint falls back to what the machine can see for itself. `probe=False` returns
-    the last reading without dialling - the only thing allowed to be done while the tunnel is up,
-    because a dial would answer with the VPN server instead of the carrier.
+    `probe=False` returns the last reading without dialling - the only thing allowed while the
+    tunnel is up, because a dial through it answers with the VPN provider's ASN, not the
+    carrier's. Filtered networks may also block both endpoints; then this stays empty and the
+    fingerprint is what the machine can see for itself, as it was before this existed.
     """
     now = time.time()
     if not probe:
-        return _PUBLIC_IP["value"]
-    if _PUBLIC_IP["value"] and now - _PUBLIC_IP["at"] < PUBLIC_IP_TTL:
-        return _PUBLIC_IP["value"]
-    for url in PUBLIC_IP_URLS:
+        return _CARRIER["key"]
+    if _CARRIER["key"] and now - _CARRIER["at"] < CARRIER_TTL:
+        return _CARRIER["key"]
+    for url in CARRIER_URLS:
         try:
             with urllib.request.urlopen(url, timeout=timeout) as response:
-                body = response.read(2048).decode("utf-8", "replace")
+                info = json.loads(response.read(4096).decode("utf-8", "replace"))
         except Exception:
             continue
-        match = _IPV4.search(body)
-        if match:
-            _PUBLIC_IP.update(value=match.group(0), at=now)
-            return match.group(0)
-    return _PUBLIC_IP["value"]      # a stale address beats none at all
+        conn = info.get("connection") or {}
+        asn = info.get("asn") or conn.get("asn") or ""
+        org = info.get("org") or conn.get("org") or conn.get("isp") or ""
+        key = str(asn).strip().lower() or str(org).strip().lower()[:40]
+        if key:
+            _CARRIER.update(key=key, at=now)
+            return key
+    return _CARRIER["key"]
 
 
 def network_fingerprint(public=True, probe=True):
@@ -442,7 +443,7 @@ def network_fingerprint(public=True, probe=True):
             sock.close()
     except OSError:
         pass
-    seen = public_ip(probe=probe) if public else ""
+    seen = carrier_identity(probe=probe) if public else ""
     raw = "|".join(part for part in (local_ip, gateway, seen) if part)
     if not raw:
         return "", ""

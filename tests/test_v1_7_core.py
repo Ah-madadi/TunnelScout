@@ -441,8 +441,8 @@ def test_manual_connect_measures_speed_when_quality_check_is_enabled(monkeypatch
     assert finished and finished[0][1] is True
     assert finished[0][2]["speed_mbps"] == 4.25
 
-def test_the_public_address_separates_two_carriers(monkeypatch):
-    """A hotspot keeps gateway and local IP when the SIM changes; the NAT address does not."""
+def test_the_operator_separates_two_sims_on_one_hotspot(monkeypatch):
+    """A hotspot keeps gateway and local IP when the SIM changes; the operator does not."""
     class FakeSock:
         def connect(self, addr):
             pass
@@ -456,23 +456,41 @@ def test_the_public_address_separates_two_carriers(monkeypatch):
     monkeypatch.setattr(net.socket, "socket", lambda *a, **kw: FakeSock())
     monkeypatch.setattr(net, "_default_gateway", lambda: "192.168.43.1")
 
-    monkeypatch.setattr(net, "public_ip", lambda probe=True: "5.5.5.5")
+    monkeypatch.setattr(net, "carrier_identity", lambda probe=True: "as1-mci")
     mci, _ = net.network_fingerprint()
-    monkeypatch.setattr(net, "public_ip", lambda probe=True: "9.9.9.9")
+    monkeypatch.setattr(net, "carrier_identity", lambda probe=True: "as2-irancell")
     irancell, _ = net.network_fingerprint()
 
     assert mci != irancell, "same hotspot, different carrier, must differ"
     # and the local part alone would have called them the same network
     assert net.network_fingerprint(public=False)[0] == net.network_fingerprint(public=False)[0]
 
-def test_the_public_address_is_not_dialled_while_the_tunnel_is_up(monkeypatch):
+def test_the_operator_is_not_dialled_while_the_tunnel_is_up(monkeypatch):
     """Behind the VPN the dial would answer with the server, so the cache is all we may use."""
     def refuse(*a, **kw):
         raise AssertionError("must not dial the internet while connected")
 
     monkeypatch.setattr(net.urllib.request, "urlopen", refuse)
-    net._PUBLIC_IP.update(value="5.5.5.5", at=0.0)   # stale on purpose
+    net._CARRIER.update(key="as1-mci", at=0.0)   # stale on purpose
 
     fp, _ = net.network_fingerprint(probe=False)
-    assert net.public_ip(probe=False) == "5.5.5.5"
+    assert net.carrier_identity(probe=False) == "as1-mci"
     assert fp
+
+def test_the_carrier_key_is_the_asn_not_the_address(monkeypatch):
+    """Both endpoints answer a different shape; either one identifies the operator."""
+    import io
+
+    bodies = [
+        '{"ip": "5.5.5.5", "asn": "AS197207", "org": "MCCI"}',
+        '{"ip": "5.5.5.5", "connection": {"asn": 44244, "org": "Irancell", "isp": "Irancell"}}',
+    ]
+
+    def fake_urlopen(url, timeout=None):
+        return io.BytesIO(bodies.pop(0).encode("utf-8"))
+
+    monkeypatch.setattr(net.urllib.request, "urlopen", fake_urlopen)
+    net._CARRIER.update(key="", at=0.0)
+    assert net.carrier_identity() == "as197207"
+    net._CARRIER.update(key="", at=0.0)
+    assert net.carrier_identity() == "44244"

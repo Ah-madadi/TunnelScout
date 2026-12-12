@@ -9,14 +9,35 @@ setups rely on.
 
 ### Fixed
 
-- **A row finished in the session said `never`, and after a restart said the time.** The result was written without its timestamp; the date was only filled in when the app reloaded the table from the database. `add_result_row` now stamps the row as soon as it is added, so Results and Starred show the time live.
-- **Frozen switches stayed fully bright.** CTkSwitch puts its caption in a separate label, so disabling the switch left the words at full brightness while the track greyed out. The switch keeps a reference to its caption and the run lock dims that too.
-- **Two mobile SIMs on one hotspot looked like one network.** Gateway and local IP do not change when the SIM behind a hotspot does, so `This network` could not tell them apart. The fingerprint now also carries the public address the connection uses, read only while the tunnel is down - reading it while connected would have recorded the VPN server instead of the carrier. Tests keep the local-only fingerprint on purpose, so the suite never depends on a network call.
+- **A row finished in the session said `never`, and after a restart said the time.** The result
+  was written without its timestamp; the date was only filled in when the app reloaded the table
+  from the database. `add_result_row` now stamps the row as soon as it is added, so Results and
+  Starred show the time live.
+- **Frozen switches stayed fully bright.** CTkSwitch puts its caption in a separate label, so
+  disabling the switch left the words at full brightness while the track greyed out. The switch
+  keeps a reference to its caption and the run lock dims that too.
+- **Two mobile SIMs on one hotspot looked like one network.** Gateway and local IP do not change
+  when the SIM behind a hotspot does, so `This network` could not tell them apart. The
+  fingerprint now also carries the operator's ASN, read only while the tunnel is down - reading
+  it while connected would have recorded the VPN provider instead of the carrier. Tests keep the
+  local-only fingerprint on purpose, so the suite never depends on a network call.
 
 ### Changed
 
-- **A run no longer probes the network itself.** It reads a fresh public address when the tunnel is down and reuses the last one when it is up, since a dial through the tunnel would answer with the VPN server.
-- **Rows recorded before this release keep their old fingerprint.** The hash now includes the public address, so results from earlier builds look like they belong to another network until the route is tested again.
+- **A run no longer probes the network itself.** It reads the operator fresh when the tunnel is
+  down and reuses the last reading when it is up, since a dial through the tunnel would answer
+  with the VPN provider.
+- **Rows recorded before this release keep their old fingerprint.** The hash now includes the
+  operator, so results from earlier builds look like they belong to another network until the
+  route is tested again.
+
+### Notes
+
+- The operator is identified by ASN rather than by address: mobile carriers sit behind rotating
+  NAT pools shared by thousands of users, so their public address changes through the day and
+  would have split one SIM into a new network every few hours. When both lookup endpoints are
+  blocked on the filtered network, the fingerprint stays local-only - the same behaviour as
+  before this release, so nothing regresses.
 
 ## 1.7.7
 
