@@ -34,7 +34,6 @@ def schedule_or_render(app):
 def add_result_row(app, host, city, node, country, proto, port, status, duration, ping, loss, reason="", speed_mbps=None):
     """Records a finished test, replacing any earlier row for the same route."""
     node = node or ""
-    fp = app.__dict__.get("_current_net_fp", type(app).__dict__.get("_current_net_fp", ""))
     fresh = {
         "city": city,
         "node": node,
@@ -47,7 +46,7 @@ def add_result_row(app, host, city, node, country, proto, port, status, duration
         "loss": loss,
         "reason": reason or "",
         "speed_mbps": speed_mbps,
-        "net_fp": fp,
+        "net_fp": "",
         # Without this the row read "never" until the app reloaded it from the
         # database, which is the only place the time was ever written.
         "tested_at": host.now_iso(),

@@ -1776,3 +1776,12 @@ def test_ask_yes_no_wires_messagebox_and_quick_find_reads_live_quality_switch(mo
     monkeypatch.setattr(probe.diag, "discover_client_combos", lambda *_a: [("stealth", 443)])
     probe.start_quick_find(DummyQFApp())
     assert started and started[0]["overrides"]["quality_check"] is False
+
+def test_the_periodic_tick_only_calls_methods_that_exist():
+    """Removing a method left _tick calling it: the exception killed the after() chain."""
+    import re
+
+    src = inspect.getsource(main.App._tick)
+    called = set(re.findall(r"self\.([A-Za-z_][A-Za-z0-9_]*)\(", src))
+    missing = sorted(name for name in called if not hasattr(main.App, name))
+    assert not missing, f"_tick calls what is gone: {missing}"

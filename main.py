@@ -1078,20 +1078,14 @@ class App(ctk.CTk):
                 ok, detail = docker_pool.docker_available()
             except Exception as exc:
                 ok, detail = False, str(exc)
-            try:
-                net_fp, _ = _net.network_fingerprint()
-            except Exception:
-                net_fp = ""
-            self.post(self._apply_docker_state, ok, detail, net_fp)
+            self.post(self._apply_docker_state, ok, detail)
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _apply_docker_state(self, ok, detail, net_fp=""):
+    def _apply_docker_state(self, ok, detail):
         """Runs on the Tk thread. Pins the picker to 1 when Docker cannot be used."""
         self._docker_probing = False
         self.docker_ready = bool(ok)
-        if net_fp:
-            self._current_net_fp = net_fp
         seg = getattr(self, "seg_workers", None)
         lbl = getattr(self, "lbl_docker_status", None)
         if ok:
@@ -2694,12 +2688,7 @@ class App(ctk.CTk):
         ):
             self._last_idle_sync = time.monotonic()
             self.refresh_windscribe_state(delay_ms=0)
-            # The fingerprint used to be read only at startup and when the filter was toggled, so
-            # switching SIM went unnoticed. Idle is exactly when it must be re-read: no run is
-            # holding a snapshot, and the tunnel is down.
-            if (time.monotonic() - self.__dict__.get("_last_net_fp_sync", 0.0)) >= 30.0:
-                self._last_net_fp_sync = time.monotonic()
-                self.refresh_network_fingerprint_async()
+
         cadence_ms = 3000 if (hidden and not self.worker_running()) else 1000
         self.after(cadence_ms, self._tick)
 
