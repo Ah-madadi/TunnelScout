@@ -494,3 +494,21 @@ def test_the_carrier_key_is_the_asn_not_the_address(monkeypatch):
     assert net.carrier_identity() == "as197207"
     net._CARRIER.update(key="", at=0.0)
     assert net.carrier_identity() == "44244"
+
+def test_the_hop_mac_is_read_from_the_arp_table(monkeypatch):
+    class Done:
+        stdout = "  10.0.0.1           32-32-85-a7-32-80     dynamic"
+
+    monkeypatch.setattr(net.subprocess, "run", lambda *a, **kw: Done())
+    assert net.gateway_mac("10.0.0.1") == "32:32:85:a7:32:80"
+    assert net.gateway_mac("") == ""
+
+
+def test_two_boxes_on_the_same_gateway_address_are_different_networks(monkeypatch):
+    """Every Android hotspot is 192.168.43.1 and most routers are .1: the MAC is the only key."""
+    monkeypatch.setattr(net, "_default_gateway", lambda: "192.168.43.1")
+    monkeypatch.setattr(net, "gateway_mac", lambda *a, **kw: "aa:aa:aa:aa:aa:aa")
+    phone_a, _ = net.network_fingerprint(public=False)
+    monkeypatch.setattr(net, "gateway_mac", lambda *a, **kw: "bb:bb:bb:bb:bb:bb")
+    phone_b, _ = net.network_fingerprint(public=False)
+    assert phone_a != phone_b

@@ -421,30 +421,73 @@ def carrier_identity(timeout=3.0, probe=True):
     return _CARRIER["key"]
 
 
+def gateway_mac(gateway, timeout=2.0):
+    """The hardware address of the first hop, or "" - what makes a hotspot *that* hotspot.
+
+    Gateway and local address cannot do it: every Android hotspot hands out 192.168.43.1 and most
+    home routers are .1, so two networks look identical while their boxes differ. The MAC does not
+    repeat. No elevation needed, unlike `netsh wlan`, which wants location permission on Win11.
+    """
+    if not gateway:
+        return ""
+    for attempt in (0, 1):
+        mac = _arp_lookup(gateway, timeout)
+        if mac or attempt:
+            return mac
+        # Freshly connected routes have no ARP entry yet; one packet is enough to create it.
+        try:
+            subprocess.run(["ping", "-n", "1", "-w", "300", gateway],
+                           capture_output=True, timeout=5)
+        except Exception:
+            return ""
+    return ""
+
+
+def _arp_lookup(gateway, timeout):
+    try:
+        out = subprocess.run(["arp", "-a", gateway], capture_output=True, text=True,
+                             timeout=timeout).stdout
+    except Exception:
+        return ""
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[0] == gateway:
+            mac = parts[1].replace("-", ":").lower()
+            if re.fullmatch(r"[0-9a-f]{2}(?::[0-9a-f]{2}){5}", mac):
+                return mac
+    return ""
+
+
 def network_fingerprint(public=True, probe=True):
     """Return a short privacy-preserving hash + display label for the current physical network.
 
     `public=False` keeps this to what the machine knows by itself - used by the tests, which
-    must not depend on a network call. `probe=False` still mixes in the last public address
-    read, it just does not dial: that is the right call while the tunnel is up.
+    must not depend on a network call. `probe=False` still mixes in the last operator read, it
+    just does not dial: that is the right call while the tunnel is up.
     """
 
     # Query the physical default gateway first and connect the UDP probe socket to it rather than
     # 1.1.1.1 so active VPN split routes (0.0.0.0/128.0.0.0) never replace the physical NIC IP.
     gateway = _default_gateway()
-    probe_target = gateway or "1.1.1.1"
+    hop = gateway_mac(gateway)
     local_ip = ""
-    try:
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    if not hop:
+        # No ARP entry: fall back to the addresses, which is all this had before.
+        probe_target = gateway or "1.1.1.1"
         try:
-            sock.connect((probe_target, 80))
-            local_ip = sock.getsockname()[0]
-        finally:
-            sock.close()
-    except OSError:
-        pass
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
+                sock.connect((probe_target, 80))
+                local_ip = sock.getsockname()[0]
+            finally:
+                sock.close()
+        except OSError:
+            pass
     seen = carrier_identity(probe=probe) if public else ""
-    raw = "|".join(part for part in (local_ip, gateway, seen) if part)
+    parts = [hop] if hop else [local_ip, gateway]
+    if seen:
+        parts.append(seen)
+    raw = "|".join(part for part in parts if part)
     if not raw:
         return "", ""
     fp = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]

@@ -24,6 +24,12 @@ setups rely on.
 
 ### Changed
 
+- **The network is keyed by the first hop's MAC, not by an address.** Every Android hotspot
+  hands out 192.168.43.1 and most routers are .1, so two boxes looked like one from the
+  addresses alone; DHCP could also hand out a different local address on every reconnect and
+  split one network in two. The MAC is stable per box and needs no elevation, unlike
+  `netsh wlan`, which wants location permission on Windows 11. Addresses remain as the
+  fallback when ARP has no entry.
 - **A run no longer probes the network itself.** It reads the operator fresh when the tunnel is
   down and reuses the last reading when it is up, since a dial through the tunnel would answer
   with the VPN provider.
