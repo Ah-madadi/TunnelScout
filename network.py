@@ -388,37 +388,44 @@ def _default_gateway(timeout=1.0):
 #: behind it changes, so nothing local can tell MCI from Irancell; the carrier's NAT address can.
 _PUBLIC_IP = {"value": "", "at": 0.0}
 PUBLIC_IP_TTL = 600        # ten minutes: a carrier hop is not something that happens twice a minute
+# The probe has to work *without* the tunnel, which is the state it is read in - so more than one
+# endpoint, and a plain-text one for the case where a CDN endpoint is what the filter blocks.
+PUBLIC_IP_URLS = ("https://cloudflare.com/cdn-cgi/trace", "https://api.ipify.org")
+_IPV4 = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 
 
-def public_ip(timeout=3.0):
+def public_ip(timeout=3.0, probe=True):
     """The public (NAT) address, cached, or "" when it cannot be read.
 
     Best effort on purpose: behind a VPN, a captive portal or a filtered link this simply fails
-    and the fingerprint falls back to what the machine can see for itself.
+    and the fingerprint falls back to what the machine can see for itself. `probe=False` returns
+    the last reading without dialling - the only thing allowed to be done while the tunnel is up,
+    because a dial would answer with the VPN server instead of the carrier.
     """
     now = time.time()
+    if not probe:
+        return _PUBLIC_IP["value"]
     if _PUBLIC_IP["value"] and now - _PUBLIC_IP["at"] < PUBLIC_IP_TTL:
         return _PUBLIC_IP["value"]
-    try:
-        with urllib.request.urlopen("https://cloudflare.com/cdn-cgi/trace",
-                                    timeout=timeout) as response:
-            body = response.read(2048).decode("utf-8", "replace")
-    except Exception:
-        return _PUBLIC_IP["value"]      # a stale address beats none at all
-    for line in body.splitlines():
-        if line.startswith("ip="):
-            ip = line[3:].strip()
-            if ip:
-                _PUBLIC_IP.update(value=ip, at=now)
-                return ip
-    return _PUBLIC_IP["value"]
+    for url in PUBLIC_IP_URLS:
+        try:
+            with urllib.request.urlopen(url, timeout=timeout) as response:
+                body = response.read(2048).decode("utf-8", "replace")
+        except Exception:
+            continue
+        match = _IPV4.search(body)
+        if match:
+            _PUBLIC_IP.update(value=match.group(0), at=now)
+            return match.group(0)
+    return _PUBLIC_IP["value"]      # a stale address beats none at all
 
 
-def network_fingerprint(public=True):
+def network_fingerprint(public=True, probe=True):
     """Return a short privacy-preserving hash + display label for the current physical network.
 
     `public=False` keeps this to what the machine knows by itself - used by the tests, which
-    must not depend on a network call.
+    must not depend on a network call. `probe=False` still mixes in the last public address
+    read, it just does not dial: that is the right call while the tunnel is up.
     """
 
     # Query the physical default gateway first and connect the UDP probe socket to it rather than
@@ -435,7 +442,7 @@ def network_fingerprint(public=True):
             sock.close()
     except OSError:
         pass
-    seen = public_ip() if public else ""
+    seen = public_ip(probe=probe) if public else ""
     raw = "|".join(part for part in (local_ip, gateway, seen) if part)
     if not raw:
         return "", ""

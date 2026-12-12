@@ -15,7 +15,8 @@ setups rely on.
 
 ### Changed
 
-- **A run no longer probes the network itself.** It reuses the fingerprint the app keeps while idle, so the stamped network is the one the user is actually on.
+- **A run no longer probes the network itself.** It reads a fresh public address when the tunnel is down and reuses the last one when it is up, since a dial through the tunnel would answer with the VPN server.
+- **Rows recorded before this release keep their old fingerprint.** The hash now includes the public address, so results from earlier builds look like they belong to another network until the route is tested again.
 
 ## 1.7.7
 

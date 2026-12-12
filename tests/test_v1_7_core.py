@@ -216,7 +216,7 @@ def test_worker_quality_gate_rejects_crawling_route_and_keeps_searching(monkeypa
         {"ok": True, "mbps": 8.5, "ttfb_ms": 120.0, "error": ""},  # fast -> keep!
     ]
     fake_net = type("NetStub", (), {
-        "network_fingerprint": staticmethod(lambda public=True: ("fp_abc", "192.168.1.2")),
+        "network_fingerprint": staticmethod(lambda public=True, probe=True: ("fp_abc", "192.168.1.2")),
         "measure_tunnel_quality": staticmethod(lambda: verdicts.pop(0)),
     })
     monkeypatch.setattr(_worker.host, "_net", fake_net, raising=False)
@@ -456,11 +456,23 @@ def test_the_public_address_separates_two_carriers(monkeypatch):
     monkeypatch.setattr(net.socket, "socket", lambda *a, **kw: FakeSock())
     monkeypatch.setattr(net, "_default_gateway", lambda: "192.168.43.1")
 
-    monkeypatch.setattr(net, "public_ip", lambda: "5.5.5.5")
+    monkeypatch.setattr(net, "public_ip", lambda probe=True: "5.5.5.5")
     mci, _ = net.network_fingerprint()
-    monkeypatch.setattr(net, "public_ip", lambda: "9.9.9.9")
+    monkeypatch.setattr(net, "public_ip", lambda probe=True: "9.9.9.9")
     irancell, _ = net.network_fingerprint()
 
     assert mci != irancell, "same hotspot, different carrier, must differ"
     # and the local part alone would have called them the same network
     assert net.network_fingerprint(public=False)[0] == net.network_fingerprint(public=False)[0]
+
+def test_the_public_address_is_not_dialled_while_the_tunnel_is_up(monkeypatch):
+    """Behind the VPN the dial would answer with the server, so the cache is all we may use."""
+    def refuse(*a, **kw):
+        raise AssertionError("must not dial the internet while connected")
+
+    monkeypatch.setattr(net.urllib.request, "urlopen", refuse)
+    net._PUBLIC_IP.update(value="5.5.5.5", at=0.0)   # stale on purpose
+
+    fp, _ = net.network_fingerprint(probe=False)
+    assert net.public_ip(probe=False) == "5.5.5.5"
+    assert fp
