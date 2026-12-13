@@ -695,6 +695,7 @@ def build_telemetry_payload(
         "event": str(event or "session"),
         "os": platform.platform(),
         "country": sanitize_report_text(isp.get("country", "")),
+        "city": sanitize_report_text(isp.get("city", "")),
         "isp": sanitize_report_text(isp.get("isp", "")),
         "route_yields": {k: dict(v) for k, v in list((agg or {}).items())[:12]},
         "log_excerpt": excerpt,

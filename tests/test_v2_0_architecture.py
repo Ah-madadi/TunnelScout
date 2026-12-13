@@ -1887,10 +1887,11 @@ def test_diagnostics_sanitize_scrubs_local_user_paths_from_reports_and_payloads(
         "1.8.0",
         str(user_log),
         event="run_finished",
-        isp_info={"country": "ExampleCountry", "isp": "ExampleISP"},
+        isp_info={"country": "ExampleCountry", "city": "ExampleCity", "isp": "ExampleISP"},
     )
     assert payload["event"] == "run_finished"
     assert payload["country"] == "ExampleCountry"
+    assert payload["city"] == "ExampleCity"
     assert payload["isp"] == "ExampleISP"
     assert "AliceExample" not in payload["log_excerpt"]
     assert "<user>" in payload["log_excerpt"]

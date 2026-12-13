@@ -493,11 +493,14 @@ def measure_tunnel_quality(
 
 
 def fetch_coarse_isp_info(timeout=3.0):
-    """Best-effort pre-VPN lookup of coarse country and ISP/ASN name only (never returns raw IP)."""
+    """Best-effort pre-VPN lookup of coarse country, city and ISP/ASN name only (never returns raw IP)."""
     headers = {"User-Agent": "TunnelScout/1.8"}
     endpoints = (
-        ("http://ip-api.com/json/?fields=status,country,isp,as", lambda d: (d.get("country", ""), d.get("isp", "") or d.get("as", ""))),
-        ("https://ipwho.is/", lambda d: (d.get("country", ""), (d.get("connection") or {}).get("isp", "") or (d.get("connection") or {}).get("org", ""))),
+        ("http://ip-api.com/json/?fields=status,country,city,isp,as",
+         lambda d: (d.get("country", ""), d.get("city", ""), d.get("isp", "") or d.get("as", ""))),
+        ("https://ipwho.is/",
+         lambda d: (d.get("country", ""), d.get("city", ""),
+                    (d.get("connection") or {}).get("isp", "") or (d.get("connection") or {}).get("org", ""))),
     )
     for url, extractor in endpoints:
         try:
@@ -505,11 +508,15 @@ def fetch_coarse_isp_info(timeout=3.0):
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 data = json.loads(resp.read(8192).decode("utf-8", errors="replace"))
             if isinstance(data, dict):
-                country, isp = extractor(data)
-                if country or isp:
-                    return {"country": str(country or "").strip(), "isp": str(isp or "").strip()}
+                country, city, isp = extractor(data)
+                if country or city or isp:
+                    return {
+                        "country": str(country or "").strip(),
+                        "city": str(city or "").strip(),
+                        "isp": str(isp or "").strip(),
+                    }
         except Exception:
             continue
-    return {"country": "", "isp": ""}
+    return {"country": "", "city": "", "isp": ""}
 
 
