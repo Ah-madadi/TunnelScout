@@ -74,7 +74,7 @@ _DARK_THEME = _theme._DARK_THEME
 _HIGH_CONTRAST_THEME = _theme._HIGH_CONTRAST_THEME
 
 APP_NAME = "TunnelScout"
-APP_VERSION = "1.7.8"
+APP_VERSION = "1.8.0"
 
 # ---------------------------------------------------------------------------
 # Theme
@@ -748,9 +748,12 @@ class App(ctk.CTk):
     def __init__(self):
         global SCALE
         self.config_data = ConfigManager.load_config()
-        # Before any widget exists: the palette is read when each one is built.
-        self.high_contrast = bool(self.config_data.get("high_contrast"))
-        apply_theme(self.high_contrast)
+        # Before any widget exists: the palette is read when each one is built. `theme` is the
+        # current key; `high_contrast` is the old boolean and still decides for configs written
+        # before themes existed.
+        saved_theme = self.config_data.get("theme") or self.config_data.get("high_contrast", False)
+        self.theme = _theme.resolve_theme(saved_theme)
+        apply_theme(self.theme)
         if not self.config_data.get("language"):
             self.config_data["language"] = i18n.detect_language()
         i18n.set_language(self.config_data["language"])
@@ -1445,16 +1448,20 @@ class App(ctk.CTk):
         self.seg_lang.set(i18n.LANGUAGES[i18n.LANG])
         self.seg_lang.pack(fill="x")
 
-        # High contrast sits next to the language because it is the same kind of choice: a
-        # whole-window preference, applied by relaunching rather than recolouring live widgets.
-        # Its own row, because `side` is grid-managed: make_switch packs into its parent, so
-        # handing it `side` directly dropped the switch at (16, 2) on top of the header.
-        contrast_row = frame(side)
-        contrast_row.grid(row=3, column=0, sticky="ew", pady=(6, 0))
-        self.sw_contrast = self.make_switch(contrast_row, t("opt_contrast"), t("opt_contrast_tip"),
-                                            command=self.toggle_high_contrast)
-        if self.high_contrast:
-            self.sw_contrast.select()
+        # Theme sits next to the language because it is the same kind of choice: a whole-window
+        # preference, applied by relaunching rather than recolouring live widgets. One compact
+        # dropdown rather than a switch per palette, so the sidebar keeps its shape.
+        theme_row = frame(side)
+        theme_row.grid(row=3, column=0, sticky="ew", pady=(6, 0))
+        label(theme_row, t("opt_theme"), 11, MUTED).pack(anchor="w", padx=16)
+        self.theme_menu = ctk.CTkOptionMenu(
+            theme_row, values=[t("theme_" + name) for name in _theme.THEME_ORDER],
+            command=self.change_theme, height=30, font=sans(12), corner_radius=8,
+            fg_color=DEEP, button_color=SEG_SELECTED, button_hover_color=SEG_HOVER,
+            text_color=TEXT, dropdown_fg_color=CARD, dropdown_hover_color=HOVER,
+            dropdown_text_color=TEXT, dropdown_font=sans(12))
+        self.theme_menu.set(t("theme_" + self.theme))
+        self.theme_menu.pack(fill="x", padx=16, pady=(4, 0))
 
         self.cli_pill = ctk.CTkFrame(side, corner_radius=10, border_width=1, height=40)
         self.cli_pill.grid(row=4, column=0, sticky="ew", padx=16, pady=(8, 16))
@@ -3078,20 +3085,23 @@ class App(ctk.CTk):
         self.relaunch = True
         self.on_close()
 
-    def toggle_high_contrast(self):
+    def change_theme(self, shown):
         """Save the palette choice and relaunch, exactly like changing the language.
 
         Refusing while a run is in progress is the important half: a relaunch would kill it.
         """
-        wanted = bool(self.sw_contrast.get())
-        if wanted == self.high_contrast:
+        name = next((n for n in _theme.THEME_ORDER if t("theme_" + n) == shown), "dark")
+        if name == self.theme:
             return
         if self.worker.running:
-            self.sw_contrast.select() if self.high_contrast else self.sw_contrast.deselect()
+            self.theme_menu.set(t("theme_" + self.theme))
             self.toast(t("lang_busy"), "warn")
             return
-        self.config_data["high_contrast"] = wanted
-        self.high_contrast = wanted
+        self.config_data["theme"] = name
+        # Kept in step for anything still written by an older build, and for the config the
+        # tests read.
+        self.config_data["high_contrast"] = name == "high_contrast"
+        self.theme = name
         self.relaunch = True
         self.on_close()
 

@@ -5,6 +5,35 @@ All notable changes to TunnelScout, newest first. Versions follow
 app is used, a minor release adds features, a major release changes or removes something existing
 setups rely on.
 
+## 1.8.0
+
+### Added
+
+- **Six themes, picked from one menu in the sidebar.** `High contrast` was a single switch next to
+  the language; it is now a `Theme` dropdown holding Dark, Light, Rose, Ocean, Emerald and High
+  contrast. Each one is a complete palette, so no widget keeps a colour from the previous theme,
+  and the choice is saved by name in `config.json`. A config written before this version still
+  works: the old `high_contrast` boolean is read as a theme and kept in step on every save. Like
+  the language, switching themes relaunches the window rather than recolouring live widgets.
+
+### Changed
+
+- **The hero flags keep their real proportions.** They were stretched into the 360x114 box, which
+  turned a round emblem into an oval; they are fitted to the box now, with the leftover width left
+  transparent. The pale washes inside bright flags are eased as well, so a white field cannot
+  glare over the route name.
+- **The connected hero is lit by a soft blue glow** instead of a flat bar: a gradient that fades
+  down and toward the far edge, so the card reads as lit rather than outlined.
+
+### Fixed
+
+- **`fetch_extras` read the table in storage order.** Without `ORDER BY id` the per-route extras
+  could be assembled from whichever row the database returned last, so a refreshed test could show
+  the previous attempt's reason. Rows are ordered now, and the newest one wins.
+- **The welcome dialog still promised per-network memory**, which 1.7.8 removed. Its second
+  feature now describes what the app does: ranking healthy routes and naming the protocols that
+  work here.
+
 ## 1.7.8
 
 ### Fixed

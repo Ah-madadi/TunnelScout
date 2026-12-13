@@ -75,8 +75,15 @@ def test_probe_reads_i18n_through_the_host(monkeypatch):
 
 
 def test_no_palette_value_is_frozen_at_import():
-    """The check that would have caught the first attempt: no theme name bound by from-import."""
-    for module in (dialogs, probe):
+    """The check that would have caught the first attempt: no theme name bound by from-import.
+
+    Every module that draws reads its colours through `host` and picks up a theme change with it;
+    a from-import would freeze whichever palette was active when the file was first loaded.
+    """
+    import protocol_ops
+    import views
+    import widgets
+    for module in (dialogs, probe, views, widgets, protocol_ops):
         src = inspect.getsource(module)
         assert "from theme import" not in src, f"{module.__name__} froze the palette"
 

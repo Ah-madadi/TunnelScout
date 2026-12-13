@@ -65,11 +65,22 @@ UPDATE_BG = "#7CC4FF"
 UPDATE_HOVER = "#9BD2FF"
 UPDATE_TEXT = "#0B0D10"
 
-# The palette above is the default dark theme; apply_theme() can swap it for a high-contrast one.
-# Colours are module globals that the rest of the file reads at widget-build time, so the switch has
-# to happen before App() exists - hence the relaunch, exactly like changing the language.
+# The palette above is the default dark theme. A theme name swaps it for another; the switch has to
+# happen before App() exists - hence the relaunch, exactly like changing the language.
 _DARK_THEME = {name: value for name, value in list(globals().items())
                if name.isupper() and isinstance(value, str) and value.startswith("#")}
+
+
+def _palette(**overrides):
+    """The dark palette with this theme's own colours on top.
+
+    Built by merge, not typed out six times: a token added to the file then lands in every theme
+    rather than silently missing from five of them.
+    """
+    palette = dict(_DARK_THEME)
+    palette.update(overrides)
+    return palette
+
 
 # WCAG AAA on black: 21:1 for body text, 12:1 for the accent, and every semantic colour keeps a
 # readable contrast against the card it sits on. Bright and unambiguous, not pretty.
@@ -94,17 +105,122 @@ _HIGH_CONTRAST_THEME = {
     "UPDATE_BG": "#58C4FF", "UPDATE_HOVER": "#8FD9FF", "UPDATE_TEXT": "#000000",
 }
 
+# Paper white, dark ink. Every accent is dark enough to stay AA on the lightest surface, because
+# the same token is used for text and for button fills.
+_LIGHT_THEME = _palette(
+    BG="#F4F6F9", SIDEBAR="#ECEEF3", CARD="#FFFFFF", INPUT="#FFFFFF", DEEP="#E8EBF1",
+    ROW="#FFFFFF", ROW_ALT="#F7F8FA", BORDER="#D2D8E1", BORDER_2="#BFC7D3", HOVER="#E6EAF1",
+    TEXT="#14181F", TEXT_2="#3B4450", MUTED="#58616E", DIM="#8A93A0",
+    ACCENT="#1667C7", ACCENT_HOVER="#0F54A6", ON_ACCENT="#FFFFFF",
+    ACCENT_SOFT="#E4EFFB", ACCENT_LINE="#A6C8EC", CHIP="#E4EFFB", CHIP_TEXT="#0B4A92",
+    SELECTED="#D3E4F8",
+    GOOD="#0E7A47", GOOD_SOFT="#E2F5EA", GOOD_LINE="#9FD8BA", GOOD_TEXT="#0A5C36",
+    WARN="#8A5A00", WARN_SOFT="#FCF2DA", WARN_TEXT="#6B4500",
+    BAD="#B32626", BAD_SOFT="#FBE6E6", BAD_LINE="#EFB2B2", BAD_TEXT="#8A1414",
+    BAD_HOVER="#F5D4D4",
+    REC_BG="#E7EEF7", REC_LINE="#B4C7DD", CONN_BG="#DBE8F7", CONN_LINE="#1F6BC4",
+    SCOPE_BOX="#F1F3F7", SCOPE_LINE="#CBD2DD", SEG_SELECTED="#FFFFFF", SEG_HOVER="#E1E6EE",
+    ICON_BOX="#E9EDF4", ICON_LINE="#BCC6D3", GOOD_HOVER="#C9EBDA",
+    UPDATE_BG="#1667C7", UPDATE_HOVER="#0F54A6", UPDATE_TEXT="#FFFFFF",
+)
 
-def apply_theme(high_contrast, sync_main=True):
+# Soft pink on a warm near-black. Kept dark rather than pastel so the hero flags, the log and the
+# result rows still read the way they do on the default theme.
+_ROSE_THEME = _palette(
+    BG="#150E12", SIDEBAR="#1B1118", CARD="#211620", INPUT="#271B25", DEEP="#120B0F",
+    ROW="#211620", ROW_ALT="#271B25", BORDER="#3C2733", BORDER_2="#4E3444", HOVER="#2E1C26",
+    TEXT="#F8EAEF", TEXT_2="#DEBFCC", MUTED="#B79AA8", DIM="#836877",
+    ACCENT="#FF8FB8", ACCENT_HOVER="#FFB0CC", ON_ACCENT="#25101A",
+    ACCENT_SOFT="#3B2030", ACCENT_LINE="#6E3A52", CHIP="#3B2030", CHIP_TEXT="#FFC9DE",
+    SELECTED="#4C2637",
+    GOOD="#7DE0B0", GOOD_SOFT="#15301F", GOOD_LINE="#2D5B3F", GOOD_TEXT="#C0F3D7",
+    WARN="#F5C46B", WARN_SOFT="#2F2413", WARN_TEXT="#FADD9F",
+    BAD="#FF8A8A", BAD_SOFT="#341A1D", BAD_LINE="#6C3136", BAD_TEXT="#FFC0C0",
+    BAD_HOVER="#452226",
+    REC_BG="#2A1723", REC_LINE="#5C3450", CONN_BG="#2C1220", CONN_LINE="#FF8FB8",
+    SCOPE_BOX="#241822", SCOPE_LINE="#412A39", SEG_SELECTED="#3B2532", SEG_HOVER="#472C3C",
+    ICON_BOX="#2C1B25", ICON_LINE="#513545", GOOD_HOVER="#1F4131",
+    UPDATE_BG="#FF8FB8", UPDATE_HOVER="#FFB0CC", UPDATE_TEXT="#25101A",
+)
+
+# Deep water blue: the same layout, colder.
+_OCEAN_THEME = _palette(
+    BG="#07111C", SIDEBAR="#0A1624", CARD="#0C1B2B", INPUT="#0F2134", DEEP="#050E17",
+    ROW="#0C1B2B", ROW_ALT="#0F2134", BORDER="#1A334C", BORDER_2="#24455F", HOVER="#122740",
+    TEXT="#E6F1FB", TEXT_2="#B4CBE0", MUTED="#8FA9C0", DIM="#5F7994",
+    ACCENT="#4FC3F7", ACCENT_HOVER="#83D7FF", ON_ACCENT="#04121D",
+    ACCENT_SOFT="#0E2A40", ACCENT_LINE="#2A5A7C", CHIP="#0E2A40", CHIP_TEXT="#A9E1FF",
+    SELECTED="#123B58",
+    GOOD="#5FE3B0", GOOD_SOFT="#0F2E24", GOOD_LINE="#245A47", GOOD_TEXT="#B5F3DC",
+    WARN="#F7C86A", WARN_SOFT="#2A2413", WARN_TEXT="#FBE0A2",
+    BAD="#FF8F8F", BAD_SOFT="#2C191C", BAD_LINE="#5E2E33", BAD_TEXT="#FFC4C4",
+    BAD_HOVER="#3B2024",
+    REC_BG="#0B2434", REC_LINE="#24506B", CONN_BG="#0A2547", CONN_LINE="#4FC3F7",
+    SCOPE_BOX="#0D1E2F", SCOPE_LINE="#1F3B52", SEG_SELECTED="#143850", SEG_HOVER="#1B4665",
+    ICON_BOX="#102436", ICON_LINE="#264A66", GOOD_HOVER="#143E2F",
+    UPDATE_BG="#4FC3F7", UPDATE_HOVER="#83D7FF", UPDATE_TEXT="#04121D",
+)
+
+# Deep green: calm, for long runs.
+_EMERALD_THEME = _palette(
+    BG="#0A1411", SIDEBAR="#0D1A16", CARD="#11201B", INPUT="#15271F", DEEP="#08110E",
+    ROW="#11201B", ROW_ALT="#15271F", BORDER="#1F3A31", BORDER_2="#2B4C40", HOVER="#193328",
+    TEXT="#E8F6F0", TEXT_2="#B6D3C8", MUTED="#90AEA3", DIM="#628074",
+    ACCENT="#5EE0A6", ACCENT_HOVER="#8CECC4", ON_ACCENT="#04150D",
+    ACCENT_SOFT="#133025", ACCENT_LINE="#2B6150", CHIP="#133025", CHIP_TEXT="#A9F2D3",
+    SELECTED="#184530",
+    GOOD="#6EE7A8", GOOD_SOFT="#12301F", GOOD_LINE="#275A3D", GOOD_TEXT="#C0F3D7",
+    WARN="#F5C86B", WARN_SOFT="#2B2412", WARN_TEXT="#F9DFA2",
+    BAD="#FF9494", BAD_SOFT="#2F191A", BAD_LINE="#602D31", BAD_TEXT="#FFC5C5",
+    BAD_HOVER="#3C2022",
+    REC_BG="#0F2721", REC_LINE="#265546", CONN_BG="#0D2B2A", CONN_LINE="#5EE0A6",
+    SCOPE_BOX="#12231D", SCOPE_LINE="#234639", SEG_SELECTED="#1C3B2E", SEG_HOVER="#234737",
+    ICON_BOX="#152822", ICON_LINE="#2D5245", GOOD_HOVER="#17432F",
+    UPDATE_BG="#5EE0A6", UPDATE_HOVER="#8CECC4", UPDATE_TEXT="#04150D",
+)
+
+THEMES = {
+    "dark": _DARK_THEME,
+    "light": _LIGHT_THEME,
+    "rose": _ROSE_THEME,
+    "ocean": _OCEAN_THEME,
+    "emerald": _EMERALD_THEME,
+    "high_contrast": _HIGH_CONTRAST_THEME,
+}
+
+# The order the sidebar menu lists them in: the ordinary dark first, the accessibility theme last.
+THEME_ORDER = ("dark", "light", "rose", "ocean", "emerald", "high_contrast")
+
+# What apply_theme() last installed, so the UI can show the current choice and code that only has
+# the module handle can ask.
+CURRENT_THEME = "dark"
+
+
+def resolve_theme(choice):
+    """Accepts a theme name, or the old True/False high-contrast flag, and always returns a name.
+
+    Unknown or damaged config values fall back to dark rather than handing back a palette that
+    does not exist.
+    """
+    if isinstance(choice, bool):
+        return "high_contrast" if choice else "dark"
+    name = str(choice or "").strip().lower()
+    return name if name in THEMES else "dark"
+
+
+def apply_theme(choice, sync_main=True):
     """Swaps the module palette. Must run before any widget is built, which is why it relaunches.
 
     Nothing here touches Tk: the colours are plain module globals that label()/button()/frame()
     read when they create a widget. Recolouring a live window would need every widget rebuilt, and
     a relaunch already does that correctly for the language switch.
     """
-    palette = _HIGH_CONTRAST_THEME if high_contrast else _DARK_THEME
-    for name, value in palette.items():
-        globals()[name] = value
+    global CURRENT_THEME
+    name = resolve_theme(choice)
+    palette = THEMES[name]
+    CURRENT_THEME = name
+    for token, value in palette.items():
+        globals()[token] = value
     if sync_main:
         # Every namespace that reads the palette: main.py as imported by the tests, and __main__
         # when the app is started as a script or a frozen exe. Only `main` was handled before, so
@@ -114,7 +230,9 @@ def apply_theme(high_contrast, sync_main=True):
         for module in (host, _sys.modules.get("main")):
             if module is None:
                 continue
-            for name, value in palette.items():
-                setattr(module, name, value)
-    return bool(high_contrast)
-
+            setattr(module, "CURRENT_THEME", name)
+            for token, value in palette.items():
+                setattr(module, token, value)
+    # bool in, bool out: test_v1_4 asserts `apply_theme(True) is True` and the old call sites
+    # treat the return value as the flag.
+    return choice if isinstance(choice, bool) else name
