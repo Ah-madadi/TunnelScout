@@ -602,13 +602,35 @@ def summarise_log_text(log_text):
     return dict(sorted(agg.items(), key=lambda kv: (-kv[1]["ok"], -kv[1]["tried"], kv[0])))
 
 
+_WIN_USER_PATH_RE = re.compile(r"([A-Za-z]:\\Users\\)[^\\\r\n/:*?\"<>|]+")
+_WIN_USER_SLASH_RE = re.compile(r"([A-Za-z]:/Users/)[^/\r\n/:*?\"<>|]+")
+_POSIX_USER_PATH_RE = re.compile(r"(/(?:Users|home)/)[^/\r\n\s]+")
+
+
+def sanitize_report_text(text):
+    """Scrub local usernames and home-directory paths from logs and support bundles."""
+    if not text:
+        return ""
+    cleaned = str(text)
+    home = os.path.expanduser("~")
+    if home and len(home) > 3:
+        for variant in (home, home.replace("\\", "/"), home.replace("/", "\\")):
+            if variant:
+                cleaned = re.sub(re.escape(variant), "<home>", cleaned, flags=re.IGNORECASE)
+    cleaned = _WIN_USER_PATH_RE.sub(r"\1<user>", cleaned)
+    cleaned = _WIN_USER_SLASH_RE.sub(r"\1<user>", cleaned)
+    cleaned = _POSIX_USER_PATH_RE.sub(r"\1<user>", cleaned)
+    return cleaned
+
+
 def build_support_report(app_name, app_version, log_path, tail_lines=150):
     """Builds a self-contained diagnostic bundle from the app log and environment."""
+    safe_log_name = os.path.basename(log_path) if log_path else ""
     lines = [
         f"{app_name} {app_version} Support Report",
         f"OS: {platform.platform()}",
         f"Python: {sys.version.split()[0]}",
-        f"Log file: {log_path}",
+        f"Log file: <app>/{safe_log_name}" if safe_log_name else "Log file: (none)",
     ]
     awg = read_active_amneziawg()
     awg_active = awg.get("name") or awg.get("id")
@@ -621,7 +643,7 @@ def build_support_report(app_name, app_version, log_path, tail_lines=150):
             with open(log_path, encoding="utf-8", errors="replace") as f:
                 log_text = f.read()
         except OSError as e:
-            lines.append(f"Could not read log file: {e}")
+            lines.append(f"Could not read log file: {sanitize_report_text(e)}")
 
     agg = summarise_log_text(log_text)
     if agg:
@@ -637,10 +659,47 @@ def build_support_report(app_name, app_version, log_path, tail_lines=150):
         lines.append("No finished test blocks found in log.")
         lines.append("")
 
-    tail = log_text.splitlines()[-tail_lines:] if log_text else []
+    tail = [sanitize_report_text(line) for line in log_text.splitlines()[-tail_lines:]] if log_text else []
     lines.append(f"=== Recent Log ({len(tail)} lines) ===")
     lines.extend(tail)
     return "\n".join(lines) + "\n"
+
+
+def build_telemetry_payload(
+    app_name,
+    app_version,
+    log_path,
+    event="session",
+    isp_info=None,
+    extra=None,
+    tail_lines=80,
+    max_log_chars=8000,
+):
+    """Build a stripped JSON payload (no local paths, usernames, or IP addresses) for opt-in telemetry."""
+    log_text = ""
+    if log_path and os.path.exists(log_path):
+        try:
+            with open(log_path, encoding="utf-8", errors="replace") as f:
+                log_text = f.read()
+        except OSError:
+            log_text = ""
+    agg = summarise_log_text(log_text)
+    tail = [sanitize_report_text(line) for line in log_text.splitlines()[-tail_lines:]] if log_text else []
+    excerpt = "\n".join(tail)
+    if len(excerpt) > max_log_chars:
+        excerpt = excerpt[-max_log_chars:]
+    isp = dict(isp_info) if isinstance(isp_info, dict) else {}
+    return {
+        "app": str(app_name),
+        "version": str(app_version),
+        "event": str(event or "session"),
+        "os": platform.platform(),
+        "country": sanitize_report_text(isp.get("country", "")),
+        "isp": sanitize_report_text(isp.get("isp", "")),
+        "route_yields": {k: dict(v) for k, v in list((agg or {}).items())[:12]},
+        "log_excerpt": excerpt,
+        "extra": dict(extra) if isinstance(extra, dict) else {},
+    }
 
 
 def parse_cli_status(out):

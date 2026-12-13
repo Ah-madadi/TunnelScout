@@ -92,7 +92,8 @@ class ConfigManager:
     def load_config():
         default_data = {"saved_profiles": {}, "last_settings": paths.ConfigManager.default_settings(),
                         "cli_path": paths.DEFAULT_CLI, "window": "", "sidebar_open": True,
-                        "language": "", "high_contrast": False, "welcome_seen": False}
+                        "language": "", "high_contrast": False, "welcome_seen": False,
+                        "diagnostics_opt_in": False}
         if not os.path.exists(paths.CONFIG_FILE):
             return default_data
         try:
@@ -486,4 +487,26 @@ def measure_tunnel_quality(
     except Exception as fallback_err:
         return {"ok": False, "mbps": None, "ttfb_ms": None, "error": str(fallback_err)}
     return {"ok": False, "mbps": None, "ttfb_ms": None, "error": err_msg}
+
+
+def fetch_coarse_isp_info(timeout=3.0):
+    """Best-effort pre-VPN lookup of coarse country and ISP/ASN name only (never returns raw IP)."""
+    headers = {"User-Agent": "TunnelScout/1.8"}
+    endpoints = (
+        ("http://ip-api.com/json/?fields=status,country,isp,as", lambda d: (d.get("country", ""), d.get("isp", "") or d.get("as", ""))),
+        ("https://ipwho.is/", lambda d: (d.get("country", ""), (d.get("connection") or {}).get("isp", "") or (d.get("connection") or {}).get("org", ""))),
+    )
+    for url, extractor in endpoints:
+        try:
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read(8192).decode("utf-8", errors="replace"))
+            if isinstance(data, dict):
+                country, isp = extractor(data)
+                if country or isp:
+                    return {"country": str(country or "").strip(), "isp": str(isp or "").strip()}
+        except Exception:
+            continue
+    return {"country": "", "isp": ""}
+
 

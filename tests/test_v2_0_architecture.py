@@ -1868,4 +1868,67 @@ def test_theme_swatch_pairs_distinguish_light_dark_and_high_contrast(real_app):
     assert swatches[main.t("theme_light")][0] == "#FFFFFF"
 
 
+def test_diagnostics_sanitize_scrubs_local_user_paths_from_reports_and_payloads(tmp_path):
+    user_log = tmp_path / "tunnelscout.log"
+    user_log.write_text(
+        r"2026-12-13 ERROR failed reading C:\Users\AliceExample\AppData\Local\secret.txt" + "\n"
+        r"2026-12-13 WARN connected via stealth:443 -> Connected" + "\n",
+        encoding="utf-8",
+    )
+    report = main.diag.build_support_report(
+        "TunnelScout", "1.8.0", r"C:\Users\AliceExample\AppData\Local\tunnelscout.log"
+    )
+    assert "AliceExample" not in report
+    assert "Log file: <app>/tunnelscout.log" in report
+
+    payload = main.diag.build_telemetry_payload(
+        "TunnelScout",
+        "1.8.0",
+        str(user_log),
+        event="run_finished",
+        isp_info={"country": "ExampleCountry", "isp": "ExampleISP"},
+    )
+    assert payload["event"] == "run_finished"
+    assert payload["country"] == "ExampleCountry"
+    assert payload["isp"] == "ExampleISP"
+    assert "AliceExample" not in payload["log_excerpt"]
+    assert "<user>" in payload["log_excerpt"]
+
+
+def test_send_telemetry_async_is_gated_by_opt_in_and_endpoint(real_app, monkeypatch):
+    saved_diag = real_app.config_data.get("diagnostics_opt_in")
+    monkeypatch.setattr(main, "TELEMETRY_URL", "")
+    try:
+        real_app.config_data["diagnostics_opt_in"] = True
+        assert real_app.send_telemetry_async("run_finished") is False
+
+        monkeypatch.setattr(main, "TELEMETRY_URL", "https://example.workers.dev/telemetry")
+        real_app.config_data["diagnostics_opt_in"] = False
+        assert real_app.send_telemetry_async("run_finished") is False
+    finally:
+        real_app.config_data["diagnostics_opt_in"] = saved_diag
+
+
+def test_welcome_modal_is_frameless_and_interactive_tour_steps_cleanly(real_app, monkeypatch):
+    saved_seen = real_app.config_data.get("welcome_seen")
+    saved_diag = real_app.config_data.get("diagnostics_opt_in")
+    monkeypatch.setattr(main.ConfigManager, "save_config", lambda _d: None)
+    try:
+        dlg = real_app.open_welcome_dialog(startup=True)
+        assert bool(dlg.overrideredirect()) is True
+        dlg._close_welcome()
+
+        tour = real_app.start_interactive_tour()
+        assert bool(tour.overrideredirect()) is True
+        assert tour._step_index[0] == 0
+        tour._show_step(2)
+        assert tour._step_index[0] == 2
+        tour._close_tour()
+        assert "_tour_dialog" not in real_app.__dict__
+    finally:
+        real_app.config_data["welcome_seen"] = saved_seen
+        real_app.config_data["diagnostics_opt_in"] = saved_diag
+
+
+
 

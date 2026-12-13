@@ -205,6 +205,8 @@ _net.paths = sys.modules[__name__]
 DEFAULT_CLI = r"C:\Program Files\Windscribe\windscribe-cli.exe" if IS_WINDOWS else "windscribe-cli"
 REPO_URL = "https://github.com/Ah-madadi/TunnelScout"
 SUPPORT_URL = ""
+# Cloudflare Worker endpoint for optional opt-in diagnostics (set once deployed).
+TELEMETRY_URL = ""
 _COUNTRY_ISO = {
     "albania": "al", "argentina": "ar", "australia": "au", "austria": "at", "belgium": "be",
     "bosnia": "ba", "brazil": "br", "bulgaria": "bg", "canada east": "ca", "canada west": "ca",
@@ -874,6 +876,7 @@ class App(ctk.CTk):
         self.refresh_cli_status()
         self._started_at = time.monotonic()
         self._last_focus_sync = 0.0
+        self._coarse_isp = None
         # Short delay so first paint lands cleanly; retries twice if cold CLI returns empty output.
         self.refresh_windscribe_state(delay_ms=250, retries=2)
         self.probe_docker_async()
@@ -887,11 +890,18 @@ class App(ctk.CTk):
         self.after(60, self._drain_ui_queue)
         self.after(1000, self._tick)
         if (
+            self.config_data.get("diagnostics_opt_in")
+            and not os.environ.get("PYTEST_CURRENT_TEST")
+            and "--smoke-test" not in sys.argv
+        ):
+            self.after(1600, self.refresh_coarse_isp_async)
+        self._welcome_after = None
+        if (
             not self.config_data.get("welcome_seen")
             and not os.environ.get("PYTEST_CURRENT_TEST")
             and "--smoke-test" not in sys.argv
         ):
-            self.after(450, lambda: self.open_welcome_dialog(startup=True))
+            self._welcome_after = self.after(450, lambda: self.open_welcome_dialog(startup=True))
 
     # ---------------- Windscribe state (never on the Tk thread) ----------------
     def _on_app_focus_in(self):
@@ -2547,6 +2557,7 @@ class App(ctk.CTk):
     def build_insights(self, parent):
         works = card(parent)
         works.pack(fill="x")
+        self.works_card = works
         label(works, t("works_title"), 14, bold=True).pack(anchor=a_start(), fill="x", padx=16, pady=(14, 0))
         label(works, t("works_sub"), 11, MUTED).pack(anchor=a_start(), fill="x", padx=16)
         self.works_rows = frame(works, fg_color=CARD)
@@ -3122,7 +3133,7 @@ class App(ctk.CTk):
                 except (tk.TclError, AttributeError):
                     pass
                 self.__dict__[attr] = None
-        for dlg_attr in ("_picker", "_welcome_dialog"):
+        for dlg_attr in ("_picker", "_welcome_dialog", "_welcome_overlay", "_tour_dialog"):
             dlg = self.__dict__.get(dlg_attr)
             if dlg is not None:
                 try:
@@ -3423,6 +3434,72 @@ class App(ctk.CTk):
     def open_welcome_dialog(self, startup=False):
         return _dialogs.open_welcome_dialog(self, startup=startup)
 
+    def start_interactive_tour(self):
+        return _dialogs.start_interactive_tour(self)
+
+    def refresh_coarse_isp_async(self):
+        """Cache coarse pre-VPN country & ISP once per session when opted in and disconnected."""
+        if (
+            self.__dict__.get("connected")
+            or self.__dict__.get("_coarse_isp") is not None
+            or not self.config_data.get("diagnostics_opt_in")
+            or os.environ.get("PYTEST_CURRENT_TEST")
+        ):
+            return
+
+        def work():
+            try:
+                info = _net.fetch_coarse_isp_info(timeout=3.0)
+                self.post(lambda i=info: setattr(self, "_coarse_isp", i))
+            except Exception:
+                pass
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def send_telemetry_async(self, event="session", extra=None):
+        """Post stripped telemetry JSON to TELEMETRY_URL only when opted in and endpoint is set."""
+        url = (TELEMETRY_URL or "").strip()
+        if (
+            not url
+            or not self.config_data.get("diagnostics_opt_in")
+            or os.environ.get("PYTEST_CURRENT_TEST")
+        ):
+            return False
+        isp = self.__dict__.get("_coarse_isp") or {}
+        payload = diag.build_telemetry_payload(
+            APP_NAME,
+            APP_VERSION,
+            LOG_FILE,
+            event=event,
+            isp_info=isp,
+            extra=extra,
+        )
+
+        def work():
+            try:
+                body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                req = urllib.request.Request(
+                    url,
+                    data=body,
+                    headers={"Content-Type": "application/json", "User-Agent": f"{APP_NAME}/{APP_VERSION}"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=6):
+                    pass
+            except Exception:
+                pass
+
+        threading.Thread(target=work, daemon=True).start()
+        return True
+
+    def report_callback_exception(self, exc, val, tb):
+        super().report_callback_exception(exc, val, tb)
+        try:
+            if callable(self.__dict__.get("send_telemetry_async")) or hasattr(type(self), "send_telemetry_async"):
+                self.send_telemetry_async("tk_error", extra={"error": diag.sanitize_report_text(f"{exc.__name__}: {val}")})
+        except Exception:
+            pass
+
     def save_profile(self, name):
         _config_ops.save_profile(self, sys.modules[__name__], name)
 
@@ -3661,7 +3738,8 @@ class App(ctk.CTk):
         self.sync_starred_pings()
         probed = self.__dict__.get("_probing_routes")
         self._probing_routes = None
-        if self.__dict__.get("_quick_find") is not None:
+        was_quick_find = self.__dict__.get("_quick_find") is not None
+        if was_quick_find:
             # Quick Find finished (it has no chain): report the free-account case, then drop it.
             invalid = sum(1 for r in self.results if r.get("status") == "INVALID_LOC")
             connected = sum(1 for r in self.results if r.get("status") == "SUCCESS")
@@ -3697,6 +3775,13 @@ class App(ctk.CTk):
                 self.toast(t("finished_toast", ok=num(ok), fail=num(fail)), "success",
                            action=lambda: self.set_view("Best routes"), action_text=t("tab_best"), ms=7000)
         self.bell()
+        send_tel = getattr(type(self), "send_telemetry_async", None)
+        if callable(send_tel):
+            send_tel(
+                self,
+                "quick_find" if was_quick_find else "run_finished",
+                extra={"ok": int(ok or 0), "fail": int(fail or 0), "kept": bool(kept_connection)},
+            )
 
     def connect_selected(self, tree):
         _connection_ops.connect_selected(self, tree)

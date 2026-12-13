@@ -135,8 +135,163 @@ def ask_profile_name(app):
     d.after(200, e.focus_set)
 
 
+def _close_tour(app):
+    tour = app.__dict__.pop("_tour_dialog", None)
+    if tour is not None:
+        try:
+            tour.destroy()
+        except Exception:
+            pass
+
+
+def start_interactive_tour(app):
+    """Launches a 3-step anchored UI callout tour over the live main window."""
+    pending_welcome = app.__dict__.pop("_welcome_after", None)
+    if pending_welcome is not None:
+        try:
+            app.after_cancel(pending_welcome)
+        except Exception:
+            pass
+    _close_tour(app)
+    d = ctk.CTkToplevel(app)
+    app._tour_dialog = d
+    d.title("TunnelScout Tour")
+    d.overrideredirect(True)
+    d.transient(app)
+    d.resizable(False, False)
+
+    shell = ctk.CTkFrame(d, fg_color=host.CARD, corner_radius=12, border_width=2, border_color=host.ACCENT)
+    shell.pack(fill="both", expand=True)
+
+    head = host.frame(shell, fg_color=host.CARD)
+    head.pack(fill="x", padx=16, pady=(12, 4))
+    lbl_step = ctk.CTkLabel(
+        head, text="", font=host.sans(10, True), text_color=host.ACCENT,
+        fg_color=host.ACCENT_SOFT, corner_radius=6, padx=8, pady=2,
+    )
+    lbl_step.pack(side=host.start())
+    ctk.CTkButton(
+        head, text="✕", width=26, height=24, corner_radius=6,
+        fg_color="transparent", hover_color=host.HOVER, text_color=host.MUTED,
+        font=host.sans(11, True), command=lambda: _close_tour(app),
+    ).pack(side=host.end())
+
+    lbl_title = host.label(shell, "", 14, bold=True, wraplength=300)
+    lbl_title.pack(anchor=host.a_start(), padx=16, pady=(2, 4))
+    lbl_body = host.label(shell, "", 11, host.TEXT_2, wraplength=300)
+    lbl_body.pack(anchor=host.a_start(), padx=16, pady=(0, 10))
+
+    host.divider(shell).pack(fill="x")
+    foot = host.frame(shell, fg_color=host.CARD)
+    foot.pack(fill="x", padx=16, pady=10)
+
+    steps = (
+        ("btn_quick", "tour_1_title", "tour_1_body"),
+        ("works_card", "tour_2_title", "tour_2_body"),
+        ("sw_watchdog", "tour_3_title", "tour_3_body"),
+    )
+    idx_box = [0]
+
+    btn_skip = host.ghost_button(
+        foot, host.t("tour_skip"), lambda: _close_tour(app),
+        width=max(70, app.text_width(host.t("tour_skip"), host.sans(11)) + 20), height=30,
+        font=host.sans(11),
+    )
+    btn_skip.pack(side=host.start())
+
+    btn_next = host.primary_button(
+        foot, host.t("welcome_next"), lambda: None,
+        width=max(82, app.text_width(host.t("welcome_next"), host.sans(12, True)) + 24), height=30,
+    )
+    btn_next.pack(side=host.end())
+
+    btn_back = host.ghost_button(
+        foot, host.t("welcome_back"), lambda: None,
+        width=max(68, app.text_width(host.t("welcome_back"), host.sans(11)) + 20), height=30,
+        font=host.sans(11), fg_color=host.INPUT,
+    )
+
+    def place_near(widget):
+        d.update_idletasks()
+        cw = max(340, d.winfo_reqwidth())
+        ch = max(185, d.winfo_reqheight())
+        ax = app.winfo_rootx()
+        ay = app.winfo_rooty()
+        aw = max(600, app.winfo_width())
+        ah = max(420, app.winfo_height())
+        x = ax + (aw - cw) // 2
+        y = ay + (ah - ch) // 2
+        if widget is not None:
+            try:
+                if widget.winfo_exists() and widget.winfo_width() > 4:
+                    wx = widget.winfo_rootx()
+                    wy = widget.winfo_rooty()
+                    ww = widget.winfo_width()
+                    wh = widget.winfo_height()
+                    if wx - cw - 16 >= ax:
+                        x = wx - cw - 14
+                        y = wy + max(-20, (wh - ch) // 2)
+                    elif wx + ww + cw + 16 <= ax + aw:
+                        x = wx + ww + 14
+                        y = wy + max(-20, (wh - ch) // 2)
+                    else:
+                        x = wx + max(0, (ww - cw) // 2)
+                        below = wy + wh + 12
+                        x = min(max(ax + 12, x), ax + aw - cw - 12)
+                        y = below if below + ch <= ay + ah - 12 else max(ay + 12, wy - ch - 12)
+            except Exception:
+                pass
+        x = min(max(ax + 10, x), ax + aw - cw - 10)
+        y = min(max(ay + 10, y), ay + ah - ch - 10)
+        d.geometry(f"{cw}x{ch}+{x}+{y}")
+
+    def show_step(i):
+        idx_box[0] = max(0, min(len(steps) - 1, i))
+        attr, kt, kb = steps[idx_box[0]]
+        if attr == "sw_watchdog":
+            sb = app.__dict__.get("sidebar_scroll")
+            canvas = getattr(sb, "_parent_canvas", None)
+            if canvas is not None:
+                try:
+                    canvas.yview_moveto(0.78)
+                    app.update_idletasks()
+                except Exception:
+                    pass
+        lbl_step.configure(text=host.vis(host.t("tour_step_fmt", i=host.num(idx_box[0] + 1), n=host.num(len(steps)))))
+        lbl_title.configure(text=host.t(kt))
+        lbl_body.configure(text=host.t(kb))
+        if idx_box[0] > 0:
+            btn_back.pack(side=host.end(), padx=host.pads(0, 6))
+        else:
+            btn_back.pack_forget()
+        if idx_box[0] < len(steps) - 1:
+            btn_next.configure(text=host.t("welcome_next"), command=lambda: show_step(idx_box[0] + 1))
+        else:
+            btn_next.configure(text=host.t("tour_done"), command=lambda: _close_tour(app))
+        place_near(app.__dict__.get(attr))
+        d.lift()
+
+    btn_back.configure(command=lambda: show_step(idx_box[0] - 1))
+    d.bind("<Escape>", lambda _e: _close_tour(app))
+    d.protocol("WM_DELETE_WINDOW", lambda: _close_tour(app))
+    d._steps = steps
+    d._show_step = show_step
+    d._step_index = idx_box
+    d._close_tour = lambda: _close_tour(app)
+    show_step(0)
+    return d
+
+
 def open_welcome_dialog(app, startup=False):
-    """Opens a Plexo-inspired 3-step centered Welcome, Diagnostics & Community wizard."""
+    """Opens a frameless centered 3-step Welcome, Telemetry & Community modal with dim backdrop."""
+    pending_welcome = app.__dict__.pop("_welcome_after", None)
+    if pending_welcome is not None:
+        try:
+            app.after_cancel(pending_welcome)
+        except Exception:
+            pass
+    if startup and app.__dict__.get("_tour_dialog") is not None:
+        return app.__dict__.get("_welcome_dialog")
     existing = app.__dict__.get("_welcome_dialog")
     if existing is not None:
         try:
@@ -147,34 +302,99 @@ def open_welcome_dialog(app, startup=False):
         except tk.TclError:
             pass
 
+    _close_tour(app)
+    modal_w, modal_h = 620, 480
+    overlay = None
+    try:
+        if app.winfo_viewable() and app.winfo_width() > 80:
+            overlay = tk.Toplevel(app)
+            overlay.overrideredirect(True)
+            overlay.transient(app)
+            overlay.configure(bg="#06080C")
+            try:
+                overlay.attributes("-alpha", 0.56)
+            except tk.TclError:
+                pass
+            overlay.geometry(
+                f"{app.winfo_width()}x{app.winfo_height()}+{app.winfo_rootx()}+{app.winfo_rooty()}"
+            )
+    except Exception:
+        overlay = None
+
     d = ctk.CTkToplevel(app)
     app._welcome_dialog = d
+    app._welcome_overlay = overlay
+    d._overlay = overlay
     d.title(host.vis(host.t("welcome_title")))
-    host.place_dialog(d, app, 600, 445, top=None)
+    d.overrideredirect(True)
+    d.transient(app)
+    host.place_dialog(d, app, modal_w, modal_h, top=None)
     d.resizable(False, False)
 
+    def sync_overlay(_event=None):
+        if overlay is not None:
+            try:
+                if overlay.winfo_exists() and app.winfo_viewable():
+                    overlay.geometry(
+                        f"{app.winfo_width()}x{app.winfo_height()}+{app.winfo_rootx()}+{app.winfo_rooty()}"
+                    )
+            except tk.TclError:
+                pass
+        try:
+            if d.winfo_exists():
+                host.place_dialog(d, app, modal_w, modal_h, top=None)
+                d.lift()
+        except tk.TclError:
+            pass
+
+    cfg_bind_id = app.bind("<Configure>", sync_overlay, add="+")
+    if overlay is not None:
+        overlay.bind("<Button-1>", lambda _e: (d.lift(), d.focus_set()))
+
     shell = ctk.CTkFrame(d, fg_color=host.CARD, corner_radius=14, border_width=1, border_color=host.BORDER_2)
-    shell.pack(fill="both", expand=True, padx=14, pady=14)
+    shell.pack(fill="both", expand=True)
     shell.grid_rowconfigure(0, weight=1)
     shell.grid_columnconfigure(0, weight=1)
 
     body = host.frame(shell, fg_color=host.CARD)
-    body.grid(row=0, column=0, sticky="nsew", padx=24, pady=(20, 10))
+    body.grid(row=0, column=0, sticky="nsew", padx=24, pady=(18, 10))
     body.grid_rowconfigure(0, weight=1)
     body.grid_columnconfigure(0, weight=1)
 
     repo_url = getattr(host, "REPO_URL", "https://github.com/Ah-madadi/TunnelScout")
-    diag_var = ctk.BooleanVar(value=bool(app.config_data.get("diagnostics_opt_in", True)))
+    diag_var = ctk.BooleanVar(value=bool(app.config_data.get("diagnostics_opt_in", False)))
     dont_show = ctk.BooleanVar(value=False)
     d._dont_show_var = dont_show
     d._diag_var = diag_var
 
-    # --- Slide 1: 6-tile feature overview (Plexo style) ---
+    # --- Slide 1: Tailored welcome + live CLI check + interactive tour trigger ---
     s1 = host.frame(body, fg_color=host.CARD)
     head1 = host.frame(s1, fg_color=host.CARD)
     head1.pack(fill="x")
-    host.label(head1, host.t("welcome_head", v=host.APP_VERSION), 17, bold=True).pack(anchor=host.a_start())
-    host.label(head1, host.t("welcome_subtitle"), 12, host.MUTED).pack(anchor=host.a_start(), pady=(3, 12))
+    title_bar = host.frame(head1, fg_color=host.CARD)
+    title_bar.pack(fill="x")
+    host.label(title_bar, host.t("welcome_head", v=host.APP_VERSION), 17, bold=True).pack(side=host.start())
+    ctk.CTkButton(
+        title_bar, text="✕", width=28, height=26, corner_radius=7,
+        fg_color="transparent", hover_color=host.HOVER, text_color=host.MUTED,
+        font=host.sans(12, True), command=lambda: close_welcome(),
+    ).pack(side=host.end())
+    host.label(head1, host.t("welcome_subtitle"), 12, host.MUTED, wraplength=540).pack(
+        anchor=host.a_start(), pady=(2, 8))
+
+    cli_path = app.entry_cli.get() if hasattr(app, "entry_cli") else ""
+    cli_ok = bool(host.resolve_cli(cli_path))
+    cli_pill = ctk.CTkFrame(
+        s1, fg_color=host.GOOD_SOFT if cli_ok else host.WARN_SOFT,
+        corner_radius=8, border_width=1, border_color=host.GOOD_LINE if cli_ok else host.BORDER_2,
+    )
+    cli_pill.pack(fill="x", pady=(0, 10))
+    ctk.CTkLabel(
+        cli_pill,
+        text=f"●  {host.vis(host.t('welcome_cli_ok' if cli_ok else 'welcome_cli_missing'))}",
+        font=host.sans(11, True),
+        text_color=host.GOOD_TEXT if cli_ok else host.WARN_TEXT,
+    ).pack(anchor=host.a_start(), padx=12, pady=5)
 
     grid1 = host.frame(s1, fg_color=host.CARD)
     grid1.pack(fill="x")
@@ -191,39 +411,61 @@ def open_welcome_dialog(app, startup=False):
         r, c = divmod(idx, 2)
         tile = host.frame(grid1, fg_color=host.CARD)
         tile.grid(row=r, column=host.gcol(c, 2), sticky="nsew",
-                  padx=host.pads(0, 14) if c == 0 else host.pads(8, 0), pady=(0, 12))
-        badge = ctk.CTkFrame(tile, width=32, height=32, corner_radius=8,
+                  padx=host.pads(0, 14) if c == 0 else host.pads(8, 0), pady=(0, 10))
+        badge = ctk.CTkFrame(tile, width=30, height=30, corner_radius=8,
                              fg_color=host.INPUT, border_width=1, border_color=host.BORDER_2)
         badge.pack(side=host.start(), padx=host.pads(0, 10), anchor="n", pady=2)
         badge.pack_propagate(False)
-        ctk.CTkLabel(badge, text=glyph, font=host.sans(13), text_color=host.ACCENT).place(
+        ctk.CTkLabel(badge, text=glyph, font=host.sans(12), text_color=host.ACCENT).place(
             relx=0.5, rely=0.5, anchor="center")
         tcol = host.frame(tile, fg_color=host.CARD)
         tcol.pack(side=host.start(), fill="x", expand=True)
         host.label(tcol, host.t(kt), 12, bold=True).pack(anchor=host.a_start())
-        host.label(tcol, host.t(kd), 11, host.MUTED, wraplength=200).pack(anchor=host.a_start(), pady=(1, 0))
+        host.label(tcol, host.t(kd), 11, host.MUTED, wraplength=205).pack(anchor=host.a_start(), pady=(1, 0))
 
-    host.label(s1, host.t("welcome_slide1_note"), 11, host.TEXT_2, wraplength=510).pack(
-        anchor=host.a_start(), pady=(6, 0))
+    tour_row = host.frame(s1, fg_color=host.CARD)
+    tour_row.pack(fill="x", pady=(6, 0))
+    host.label(tour_row, host.t("welcome_slide1_note"), 11, host.TEXT_2, wraplength=340).pack(
+        side=host.start(), anchor=host.a_start())
 
-    # --- Slide 2: Diagnostics & anonymized support reports ---
+    def launch_tour_from_welcome():
+        close_welcome()
+        app.after(60, lambda: start_interactive_tour(app))
+
+    host.ghost_button(
+        tour_row, f"🎯  {host.t('welcome_tour_btn')}", launch_tour_from_welcome,
+        width=max(165, app.text_width(host.t("welcome_tour_btn"), host.sans(11, True)) + 44), height=30,
+        font=host.sans(11, True), fg_color=host.INPUT,
+    ).pack(side=host.end())
+
+    # --- Slide 2: Opt-in session log telemetry (clean, honest, zero clutter) ---
     s2 = host.frame(body, fg_color=host.CARD)
-    host.label(s2, host.t("welcome_diag_title"), 17, bold=True).pack(anchor=host.a_start(), pady=(0, 14))
-    opt_row = host.frame(s2, fg_color=host.CARD)
-    opt_row.pack(fill="x")
+    tbar2 = host.frame(s2, fg_color=host.CARD)
+    tbar2.pack(fill="x", pady=(0, 14))
+    host.label(tbar2, host.t("welcome_diag_title"), 17, bold=True).pack(side=host.start())
+    ctk.CTkButton(
+        tbar2, text="✕", width=28, height=26, corner_radius=7,
+        fg_color="transparent", hover_color=host.HOVER, text_color=host.MUTED,
+        font=host.sans(12, True), command=lambda: close_welcome(),
+    ).pack(side=host.end())
+
+    opt_card = ctk.CTkFrame(s2, fg_color=host.INPUT, corner_radius=10, border_width=1, border_color=host.BORDER)
+    opt_card.pack(fill="x", pady=(0, 12))
+    opt_row = host.frame(opt_card, fg_color=host.INPUT)
+    opt_row.pack(fill="x", padx=14, pady=12)
     host.label(opt_row, host.t("welcome_diag_toggle"), 13, bold=True).pack(side=host.start())
     ctk.CTkSwitch(
-        opt_row, text="", variable=diag_var, width=40, switch_width=36, switch_height=20,
+        opt_row, text="", variable=diag_var, width=42, switch_width=36, switch_height=20,
         progress_color=host.GOOD, button_color=host.TEXT, fg_color=host.BORDER_2,
     ).pack(side=host.end())
-    host.label(s2, host.t("welcome_diag_desc"), 12, host.MUTED, wraplength=510).pack(
-        anchor=host.a_start(), pady=(6, 12))
+    host.label(opt_card, host.t("welcome_diag_desc"), 11, host.MUTED, wraplength=520).pack(
+        anchor=host.a_start(), padx=14, pady=(0, 12))
 
     details_open = [False]
     details_box = ctk.CTkFrame(s2, fg_color=host.INPUT, corner_radius=9, border_width=1, border_color=host.BORDER)
     for key in ("welcome_diag_item1", "welcome_diag_item2", "welcome_diag_item3", "welcome_diag_item4"):
-        host.label(details_box, f"•  {host.t(key)}", 11, host.TEXT_2, wraplength=480).pack(
-            anchor=host.a_start(), padx=12, pady=2)
+        host.label(details_box, f"•  {host.t(key)}", 11, host.TEXT_2, wraplength=505).pack(
+            anchor=host.a_start(), padx=12, pady=3)
 
     def toggle_details():
         details_open[0] = not details_open[0]
@@ -236,35 +478,27 @@ def open_welcome_dialog(app, startup=False):
 
     btn_details = ctk.CTkButton(
         s2, text=f"▶  {host.t('welcome_diag_whats_sent')}", command=toggle_details,
-        height=24, fg_color="transparent", hover_color=host.HOVER, text_color=host.TEXT,
+        height=26, fg_color="transparent", hover_color=host.HOVER, text_color=host.TEXT,
         anchor=host.a_start(), font=host.sans(12, True),
     )
     btn_details.pack(fill="x", anchor=host.a_start())
+    host.label(s2, host.t("welcome_diag_footer"), 11, host.MUTED, wraplength=540).pack(
+        anchor=host.a_start(), pady=(12, 0))
 
-    diag_actions = host.frame(s2, fg_color=host.CARD)
-    diag_actions.pack(fill="x", pady=(12, 6))
-    host.ghost_button(
-        diag_actions, host.t("welcome_diag_save"), lambda: app.export_support_report(),
-        width=max(145, app.text_width(host.t("welcome_diag_save"), host.sans(11)) + 28), height=32,
-        font=host.sans(11),
-    ).pack(side=host.start(), padx=host.pads(0, 8))
-    host.ghost_button(
-        diag_actions, host.t("welcome_diag_issue"),
-        lambda: webbrowser.open(f"{repo_url}/issues/new"),
-        width=max(145, app.text_width(host.t("welcome_diag_issue"), host.sans(11)) + 28), height=32,
-        font=host.sans(11),
-    ).pack(side=host.start())
-    host.label(s2, host.t("welcome_diag_footer"), 11, host.MUTED, wraplength=510).pack(
-        anchor=host.a_start(), pady=(8, 0))
-
-    # --- Slide 3: Thank you & links ---
+    # --- Slide 3: Thank you & GitHub links only ---
     s3 = host.frame(body, fg_color=host.CARD)
-    trow = host.frame(s3, fg_color=host.CARD)
-    trow.pack(fill="x", pady=(0, 12))
-    host.label(trow, host.t("welcome_thanks_title"), 17, bold=True).pack(side=host.start())
-    ctk.CTkLabel(trow, text=" ♥", font=host.sans(16), text_color=host.BAD).pack(side=host.start())
-    host.label(s3, host.t("welcome_thanks_body"), 12, host.TEXT_2, wraplength=515).pack(
-        anchor=host.a_start(), pady=(0, 16))
+    tbar3 = host.frame(s3, fg_color=host.CARD)
+    tbar3.pack(fill="x", pady=(0, 12))
+    host.label(tbar3, host.t("welcome_thanks_title"), 17, bold=True).pack(side=host.start())
+    ctk.CTkLabel(tbar3, text=" ♥", font=host.sans(16), text_color=host.BAD).pack(side=host.start())
+    ctk.CTkButton(
+        tbar3, text="✕", width=28, height=26, corner_radius=7,
+        fg_color="transparent", hover_color=host.HOVER, text_color=host.MUTED,
+        font=host.sans(12, True), command=lambda: close_welcome(),
+    ).pack(side=host.end())
+
+    host.label(s3, host.t("welcome_thanks_body"), 12, host.TEXT_2, wraplength=545).pack(
+        anchor=host.a_start(), pady=(0, 18))
 
     pills = host.frame(s3, fg_color=host.CARD)
     pills.pack(fill="x", pady=(0, 12))
@@ -277,28 +511,15 @@ def open_welcome_dialog(app, startup=False):
         btn_star.configure(text=host.t("welcome_starred_thanks"), fg_color=host.GOOD_SOFT,
                            border_color=host.GOOD, text_color=host.GOOD_TEXT)
 
-    def on_copy():
-        try:
-            app.clipboard_clear()
-            app.clipboard_append(repo_url)
-        except Exception:
-            pass
-        app.toast(host.t("welcome_support_copied"), "success", ms=3000)
-
     btn_star = host.ghost_button(
         pills, f"★  {host.t('welcome_star_btn')}", on_star,
-        width=max(126, app.text_width(host.t("welcome_star_btn"), host.sans(11)) + 40), height=32,
+        width=max(134, app.text_width(host.t("welcome_star_btn"), host.sans(11)) + 44), height=34,
         font=host.sans(11, True), fg_color=host.INPUT,
     )
-    btn_star.pack(side=host.start(), padx=host.pads(0, 8))
+    btn_star.pack(side=host.start(), padx=host.pads(0, 10))
     host.ghost_button(
         pills, f"💬  {host.t('welcome_ideas_btn')}", lambda: webbrowser.open(f"{repo_url}/issues"),
-        width=max(115, app.text_width(host.t("welcome_ideas_btn"), host.sans(11)) + 40), height=32,
-        font=host.sans(11), fg_color=host.INPUT,
-    ).pack(side=host.start(), padx=host.pads(0, 8))
-    host.ghost_button(
-        pills, f"📋  {host.t('welcome_support_btn')}", on_copy,
-        width=max(130, app.text_width(host.t("welcome_support_btn"), host.sans(11)) + 40), height=32,
+        width=max(124, app.text_width(host.t("welcome_ideas_btn"), host.sans(11)) + 44), height=34,
         font=host.sans(11), fg_color=host.INPUT,
     ).pack(side=host.start())
 
@@ -323,17 +544,31 @@ def open_welcome_dialog(app, startup=False):
     ).pack(side=host.start(), padx=host.pads(14, 0))
 
     def close_welcome():
+        opted_in = bool(diag_var.get())
         try:
             app.config_data["welcome_seen"] = bool(dont_show.get())
-            app.config_data["diagnostics_opt_in"] = bool(diag_var.get())
+            app.config_data["diagnostics_opt_in"] = opted_in
             if hasattr(app, "save_all_config") and callable(app.save_all_config):
                 host.ConfigManager.save_config(app.config_data)
+            if opted_in and callable(getattr(type(app), "refresh_coarse_isp_async", None)):
+                app.refresh_coarse_isp_async()
+        except Exception:
+            pass
+        try:
+            if cfg_bind_id:
+                app.unbind("<Configure>", cfg_bind_id)
         except Exception:
             pass
         try:
             d.grab_release()
         except Exception:
             pass
+        if overlay is not None:
+            try:
+                overlay.destroy()
+            except Exception:
+                pass
+        app._welcome_overlay = None
         try:
             d.destroy()
         except Exception:
@@ -375,6 +610,14 @@ def open_welcome_dialog(app, startup=False):
     btn_back.configure(command=lambda: show_slide(idx_box[0] - 1))
     show_slide(0)
 
+    if overlay is not None:
+        try:
+            overlay.lift()
+            d.lift()
+            d.grab_set()
+        except tk.TclError:
+            pass
+    d.focus_set()
     d.protocol("WM_DELETE_WINDOW", close_welcome)
     d.bind("<Escape>", lambda _e: close_welcome())
     d._show_slide = show_slide
