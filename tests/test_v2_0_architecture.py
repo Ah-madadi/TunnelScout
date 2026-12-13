@@ -1920,7 +1920,7 @@ def test_welcome_modal_is_frameless_and_interactive_tour_steps_cleanly(real_app,
     monkeypatch.setattr(main, "CONFIG_FILE", str(cfg_path))
     fresh = main.ConfigManager.load_config()
     assert fresh["diagnostics_opt_in"] is True
-    assert fresh["theme"] == "velvet"
+    assert fresh["theme"] == "dark"
 
     cfg_path.write_text('{"diagnostics_opt_in": false}', encoding="utf-8")
     assert main.ConfigManager.load_config()["diagnostics_opt_in"] is True

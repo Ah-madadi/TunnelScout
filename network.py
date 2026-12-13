@@ -92,7 +92,7 @@ class ConfigManager:
     def load_config():
         default_data = {"saved_profiles": {}, "last_settings": paths.ConfigManager.default_settings(),
                         "cli_path": paths.DEFAULT_CLI, "window": "", "sidebar_open": True,
-                        "language": "", "theme": "velvet", "high_contrast": False,
+                        "language": "", "theme": "dark", "high_contrast": False,
                         "welcome_seen": False, "diagnostics_opt_in": True,
                         "diagnostics_prompted": False}
         if not os.path.exists(paths.CONFIG_FILE):

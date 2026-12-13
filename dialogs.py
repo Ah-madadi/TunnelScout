@@ -291,7 +291,7 @@ def start_interactive_tour(app):
     return d
 
 
-def open_welcome_dialog(app, startup=False):
+def open_welcome_dialog(app, startup=False, _reuse_overlay=None):
     """Opens a frameless centered 3-step Welcome, Telemetry & Community modal with dim backdrop."""
     pending_welcome = app.__dict__.pop("_welcome_after", None)
     if pending_welcome is not None:
@@ -314,21 +314,28 @@ def open_welcome_dialog(app, startup=False):
     _close_tour(app)
     modal_w, modal_h = 620, 480
     overlay = None
-    try:
-        if app.winfo_viewable() and app.winfo_width() > 80:
-            overlay = tk.Toplevel(app)
-            overlay.overrideredirect(True)
-            overlay.transient(app)
-            overlay.configure(bg="#06080C")
-            try:
-                overlay.attributes("-alpha", 0.56)
-            except tk.TclError:
-                pass
-            overlay.geometry(
-                f"{app.winfo_width()}x{app.winfo_height()}+{app.winfo_rootx()}+{app.winfo_rooty()}"
-            )
-    except Exception:
-        overlay = None
+    if _reuse_overlay is not None:
+        try:
+            if _reuse_overlay.winfo_exists():
+                overlay = _reuse_overlay
+        except tk.TclError:
+            overlay = None
+    if overlay is None:
+        try:
+            if app.winfo_viewable() and app.winfo_width() > 80:
+                overlay = tk.Toplevel(app)
+                overlay.overrideredirect(True)
+                overlay.transient(app)
+                overlay.configure(bg="#06080C")
+                try:
+                    overlay.attributes("-alpha", 0.56)
+                except tk.TclError:
+                    pass
+                overlay.geometry(
+                    f"{app.winfo_width()}x{app.winfo_height()}+{app.winfo_rootx()}+{app.winfo_rooty()}"
+                )
+        except Exception:
+            overlay = None
 
     d = ctk.CTkToplevel(app)
     app._welcome_dialog = d
@@ -418,6 +425,10 @@ def open_welcome_dialog(app, startup=False):
         app.config_data["welcome_seen"] = cur_seen
         app._reopen_welcome = {"slide": cur_slide, "dont_show": cur_seen, "startup": startup}
         unbind_parent()
+        try:
+            d.grab_release()
+        except Exception:
+            pass
         app.change_language(host.i18n.LANGUAGES[code])
 
     for lcode, lshort in (("en", "EN"), ("fa", "فا"), ("ru", "RU")):

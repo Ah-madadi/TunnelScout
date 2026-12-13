@@ -901,7 +901,8 @@ class App(ctk.CTk):
             and not os.environ.get("PYTEST_CURRENT_TEST")
             and "--smoke-test" not in sys.argv
         ):
-            self._welcome_after = self.after(450, lambda: self.open_welcome_dialog(startup=True))
+            self.update_idletasks()
+            self._welcome_after = self.after(20, lambda: self.open_welcome_dialog(startup=True))
 
     # ---------------- Windscribe state (never on the Tk thread) ----------------
     def _on_app_focus_in(self):
@@ -3133,7 +3134,12 @@ class App(ctk.CTk):
                 except (tk.TclError, AttributeError):
                     pass
                 self.__dict__[attr] = None
+        reopen_welcome = self.__dict__.pop("_reopen_welcome", None)
+        old_welcome = self.__dict__.get("_welcome_dialog") if isinstance(reopen_welcome, dict) else None
+        keep_overlay = self.__dict__.get("_welcome_overlay") if isinstance(reopen_welcome, dict) else None
         for dlg_attr in ("_picker", "_welcome_dialog", "_welcome_overlay", "_tour_dialog"):
+            if isinstance(reopen_welcome, dict) and dlg_attr in ("_welcome_dialog", "_welcome_overlay"):
+                continue
             dlg = self.__dict__.get(dlg_attr)
             if dlg is not None:
                 try:
@@ -3193,6 +3199,8 @@ class App(ctk.CTk):
             self.proto_checks = {}
 
             for child in list(self.winfo_children()):
+                if child is old_welcome or child is keep_overlay:
+                    continue
                 try:
                     child.destroy()
                 except Exception:
@@ -3235,14 +3243,27 @@ class App(ctk.CTk):
             self.apply_sidebar_state()
             self.reset_live_idle()
             self.update_idletasks()
-            reopen_welcome = self.__dict__.pop("_reopen_welcome", None)
-            if isinstance(reopen_welcome, dict):
-                nd = self.open_welcome_dialog(startup=bool(reopen_welcome.get("startup", False)))
-                if nd is not None:
-                    nd._dont_show_var.set(bool(reopen_welcome.get("dont_show", False)))
-                    nd._show_slide(int(reopen_welcome.get("slide", 0)))
         finally:
             self._set_redraw(True)
+        if isinstance(reopen_welcome, dict):
+            self._welcome_dialog = None
+            nd = self.open_welcome_dialog(
+                startup=bool(reopen_welcome.get("startup", False)),
+                _reuse_overlay=keep_overlay,
+            )
+            if nd is not None:
+                nd._dont_show_var.set(bool(reopen_welcome.get("dont_show", False)))
+                nd._show_slide(int(reopen_welcome.get("slide", 0)))
+                try:
+                    nd.update_idletasks()
+                    nd.lift()
+                except Exception:
+                    pass
+            if old_welcome is not None and old_welcome is not nd:
+                try:
+                    old_welcome.destroy()
+                except Exception:
+                    pass
 
     def change_language(self, shown):
         code = next((c for c, name in i18n.LANGUAGES.items() if name == shown), "en")
@@ -3440,8 +3461,8 @@ class App(ctk.CTk):
     def ask_profile_name(self):
         _dialogs.ask_profile_name(self)
 
-    def open_welcome_dialog(self, startup=False):
-        return _dialogs.open_welcome_dialog(self, startup=startup)
+    def open_welcome_dialog(self, startup=False, _reuse_overlay=None):
+        return _dialogs.open_welcome_dialog(self, startup=startup, _reuse_overlay=_reuse_overlay)
 
     def start_interactive_tour(self):
         return _dialogs.start_interactive_tour(self)
