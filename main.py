@@ -3618,20 +3618,26 @@ class App(ctk.CTk):
         return _dialogs.start_interactive_tour(self)
 
     def refresh_coarse_isp_async(self):
-        """Cache coarse pre-VPN country & ISP once per session when confirmed disconnected."""
+        """Cache coarse pre-VPN country & ISP once obtained while confirmed disconnected."""
         ws = self.__dict__.get("_last_ws_state")
+        cached = self.__dict__.get("_coarse_isp")
+        now = time.monotonic()
         if (
             not isinstance(ws, dict)
             or ws.get("connected")
-            or self.__dict__.get("_coarse_isp") is not None
+            or (isinstance(cached, dict) and any(cached.values()))
+            or (now - self.__dict__.get("_coarse_isp_at", -1e9)) < 30.0
             or not self.config_data.get("diagnostics_opt_in")
             or os.environ.get("PYTEST_CURRENT_TEST")
         ):
             return
+        self._coarse_isp_at = now
 
         def work():
             try:
                 info = _net.fetch_coarse_isp_info(timeout=3.0)
+                if not isinstance(info, dict) or not any(info.values()):
+                    return
                 if not isinstance(self.__dict__.get("_last_ws_state"), dict) or not self._last_ws_state.get("connected"):
                     self.post(lambda i=info: setattr(self, "_coarse_isp", i))
             except Exception:

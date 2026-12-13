@@ -1921,6 +1921,52 @@ def test_send_telemetry_async_is_gated_by_opt_in_and_endpoint(real_app, monkeypa
         real_app.config_data["diagnostics_opt_in"] = saved_diag
 
 
+def test_refresh_coarse_isp_retries_empty_lookups_after_cooldown(real_app, monkeypatch):
+    saved_diag = real_app.config_data.get("diagnostics_opt_in")
+    saved_ws = real_app.__dict__.get("_last_ws_state")
+    saved_isp = real_app.__dict__.get("_coarse_isp")
+    saved_at = real_app.__dict__.get("_coarse_isp_at")
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr(main.threading, "Thread", lambda target, daemon=True: type("T", (), {"start": lambda _s: target()})())
+    monkeypatch.setattr(real_app, "post", lambda fn, *a: fn(*a))
+
+    replies = iter([
+        {"country": "", "city": "", "isp": ""},
+        {"country": "Iran", "city": "Tehran", "isp": "Hamrah-e Aval"},
+    ])
+    monkeypatch.setattr(main._net, "fetch_coarse_isp_info", lambda timeout=3.0: next(replies))
+    clock = [100.0]
+    monkeypatch.setattr(main.time, "monotonic", lambda: clock[0])
+
+    try:
+        real_app.config_data["diagnostics_opt_in"] = True
+        real_app._last_ws_state = {"connected": False}
+        real_app._coarse_isp = None
+        real_app._coarse_isp_at = -1e9
+
+        # First lookup returns empty -> must NOT lock _coarse_isp with empty dict.
+        real_app.refresh_coarse_isp_async()
+        assert real_app._coarse_isp is None
+
+        # Within 30s cooldown, repeated focus events skip redundant HTTP calls.
+        clock[0] = 110.0
+        real_app.refresh_coarse_isp_async()
+        assert real_app._coarse_isp is None
+
+        # Once past 30s cooldown, next disconnected check retries and caches valid ISP info.
+        clock[0] = 140.0
+        real_app.refresh_coarse_isp_async()
+        assert real_app._coarse_isp == {"country": "Iran", "city": "Tehran", "isp": "Hamrah-e Aval"}
+    finally:
+        real_app.config_data["diagnostics_opt_in"] = saved_diag
+        real_app._last_ws_state = saved_ws
+        real_app._coarse_isp = saved_isp
+        if saved_at is None:
+            real_app.__dict__.pop("_coarse_isp_at", None)
+        else:
+            real_app._coarse_isp_at = saved_at
+
+
 def test_welcome_modal_is_frameless_and_interactive_tour_steps_cleanly(real_app, monkeypatch, tmp_path):
     cfg_path = tmp_path / "missing_cfg.json"
     monkeypatch.setattr(main, "CONFIG_FILE", str(cfg_path))
