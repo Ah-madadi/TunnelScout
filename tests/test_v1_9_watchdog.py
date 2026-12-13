@@ -1,5 +1,6 @@
 """Tests for Docker worker hookup, network-aware DB ranking, and v1.9.0 TunnelWatchdog safe recovery."""
 
+import connection_ops
 import db as _db
 import docker_pool
 import main
@@ -612,6 +613,163 @@ def test_measure_tunnel_quality_stops_at_wall_deadline_on_trickling_stream(monke
     res = _net.measure_tunnel_quality(timeout=5.5)
     assert res["ok"] is True
     assert resp.reads == 2  # initial chunk + deadline break chunk, never 20+ chunks
+
+
+def test_all_route_rankers_prefer_verified_speed_over_none_over_crawl(tmp_path):
+    import db
+    import diagnostics as diag
+    import views
+
+    detroit_none = {"id": 1, "city": "Detroit", "node": "Coney Dog", "country": "US East",
+                    "proto": "udp", "port": 123, "status": "SUCCESS", "ping": 248.0,
+                    "loss": 0.0, "speed_mbps": None, "duration": 14.7}
+    atlanta_crawl = {"id": 2, "city": "Atlanta", "node": "Magic City", "country": "US Central",
+                     "proto": "stealth", "port": 8080, "status": "SUCCESS", "ping": 252.6,
+                     "loss": 0.0, "speed_mbps": 0.04, "duration": 20.0}
+    phoenix_fast = {"id": 3, "city": "Phoenix", "node": "Copper Cactus", "country": "US West",
+                    "proto": "wireguard", "port": 443, "status": "SUCCESS", "ping": 290.0,
+                    "loss": 0.0, "speed_mbps": 4.57, "duration": 9.5}
+    pool = [detroit_none, atlanta_crawl, phoenix_fast]
+
+    assert [r["city"] for r in diag.rank_best_routes(pool)] == ["Phoenix", "Detroit", "Atlanta"]
+
+    assert [r["city"] for r in views._smart_rank_results(pool)] == ["Phoenix", "Detroit", "Atlanta"]
+
+    nxt = watchdog.pick_fallback_route(pool, {"city": "Dallas", "node": "X", "country": "US Central", "proto": "udp", "port": 53}, allow_country_switch=False)
+    assert nxt["city"] == "Phoenix"
+
+    mgr = db.DatabaseManager(db_file=str(tmp_path / "r.db"), reports_dir=str(tmp_path / "rep"))
+    try:
+        for r in pool:
+            mgr.record_result(r["node"], r["city"], r["country"], r["proto"], r["port"],
+                              "SUCCESS", r["duration"], r["ping"], r["loss"], "Manual",
+                              speed_mbps=r["speed_mbps"])
+        db_rows = mgr.fetch_best_for_network("", limit=10)
+        assert [r["city"] for r in db_rows] == ["Phoenix", "Detroit", "Atlanta"]
+    finally:
+        mgr.conn.close()
+
+    captured = {}
+
+    class SwitchApp:
+        worker = type("W", (), {"running": False})()
+        results = pool
+        _active_route = None
+
+        def start_job(self, **kw):
+            captured["routes"] = kw["routes"]
+
+    connection_ops.switch_faster_route(SwitchApp(), main)
+    assert [r["city"] for r in captured["routes"]] == ["Phoenix", "Detroit", "Atlanta"]
+
+
+def test_render_best_marks_crawling_speed_route_as_slow_dot(monkeypatch):
+    import views
+
+    monkeypatch.setattr(views, "host", main)
+    inserted = []
+
+    class FakeBestTree:
+        def get_children(self):
+            return []
+
+        def delete(self, *a):
+            pass
+
+    crawl = {"id": 1, "city": "Atlanta", "node": "Magic City", "country": "US Central",
+             "proto": "stealth", "port": 8080, "status": "SUCCESS", "ping": 252.6,
+             "loss": 0.0, "speed_mbps": 0.04, "duration": 20.0}
+
+    app = type("A", (), {
+        "best_routes": lambda self: [crawl],
+        "best_tree": FakeBestTree(),
+        "best_sort_specs": [],
+        "best_sort_col": None,
+        "best_sort_desc": False,
+        "dots": {"good": "G", "ok": "O", "slow": "S"},
+        "tree_insert": lambda self, tree, iid, text, dot, vals, tags: inserted.append(dot),
+    })()
+    views.render_best(app)
+    assert inserted == ["S"]
+
+
+def test_watchdog_resumes_scanning_if_failover_reconnect_fails(monkeypatch):
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    armed_with = []
+
+    class FakeWD:
+        max_failures = 2
+
+        def __init__(self, **kw):
+            self._failures = 0
+            self._retried_same = set()
+            self._failed_keys = set()
+
+        def start(self, current_route=None, original_route=None):
+            armed_with.append((current_route, original_route, set(self._failed_keys), self._failures))
+
+        def stop(self):
+            pass
+
+    monkeypatch.setattr(connection_ops._watchdog, "TunnelWatchdog", FakeWD)
+
+    class _Var:
+        def __init__(self, v):
+            self._v = v
+
+        def get(self):
+            return self._v
+
+    class FailApp:
+        def __init__(self):
+            self.sw_watchdog = _Var(True)
+            self.entry_ping_host = _Var("1.1.1.1")
+            self.worker = type("W", (), {
+                "stop_requested": False,
+                "db": None,
+                "read_full_status": lambda _s, retries=0: {"connected": False},
+            })()
+            self._watchdog = None
+            self._wd_handoff = {
+                "original": {"city": "Phoenix", "node": "Copper Cactus", "country": "US West", "proto": "wireguard", "port": 443},
+                "retried": set(),
+                "failed": set(),
+                "at": main.time.monotonic(),
+            }
+
+        def worker_running(self):
+            return False
+
+        def set_running_ui(self, _v):
+            pass
+
+        def toast(self, *a, **kw):
+            pass
+
+        def render_hero(self):
+            pass
+
+        def _disarm_watchdog(self):
+            self._watchdog = None
+
+        def _arm_watchdog(self, route):
+            connection_ops.arm_watchdog(self, main, route)
+
+        def _resume_watchdog_after_failed_failover(self, route, cancelled=False):
+            return connection_ops.resume_watchdog_after_failed_failover(self, main, route, cancelled=cancelled)
+
+    app = FailApp()
+    failed_backup = {"city": "Los Angeles", "node": "Cube", "country": "US West", "proto": "tcp", "port": 443}
+    main.App.manual_connect_finished(app, failed_backup, connected=False, attempted=False)
+    assert app._watchdog is not None
+    assert app._watchdog._failures == 1  # triggers next candidate on next poll
+    assert watchdog.route_id(failed_backup) in armed_with[0][2]
+
+    # Explicit cancel/stop clears handoff instead of restarting watchdog.
+    app._wd_handoff = {"original": failed_backup, "retried": set(), "failed": set(), "at": main.time.monotonic()}
+    assert connection_ops.resume_watchdog_after_failed_failover(app, main, failed_backup, cancelled=True) is False
+    assert app._wd_handoff is None
+
 
 
 

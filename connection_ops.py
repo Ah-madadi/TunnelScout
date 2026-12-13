@@ -271,10 +271,12 @@ def switch_faster_route(app, host):
     pool = app.visible_results() if hasattr(app, "visible_results") else app.results
     ranked = diag_mod.rank_best_routes(pool, per_country=False)
 
-    # Prefer routes with higher measured throughput when available, keeping healthy tier first.
+    # Prefer verified fast routes (>=0.5 Mbps) over unmeasured (None) over crawling (<0.5 Mbps).
+    speed_tier_fn = getattr(diag_mod, "_speed_tier", lambda s: 1 if s is None else (2 if s < 0.5 else 0))
     ranked.sort(
         key=lambda r: (
             diag_mod.route_health(r.get("loss")),
+            speed_tier_fn(r.get("speed_mbps")),
             -(r.get("speed_mbps") or 0.0),
             diag_mod.route_score(r["ping"], r.get("loss")),
         )
@@ -308,6 +310,32 @@ def switch_faster_route(app, host):
         return
 
     app.start_job(routes=routes, force_stop_on_success=True, overrides={"chaos_mode": False})
+
+
+def resume_watchdog_after_failed_failover(app, host, failed_route, cancelled=False):
+    """If a watchdog-initiated reconnect fails, blacklist that route and keep watchdog scanning."""
+    if cancelled:
+        app._wd_handoff = None
+        return False
+    handoff = app.__dict__.get("_wd_handoff")
+    if not isinstance(handoff, dict):
+        return False
+    sw = app.__dict__.get("sw_watchdog")
+    if sw is None or not sw.get():
+        app._wd_handoff = None
+        return False
+    wd_mod = getattr(host, "_watchdog", _watchdog)
+    rid = wd_mod.route_id(failed_route) if hasattr(wd_mod, "route_id") else None
+    if rid is not None:
+        handoff.setdefault("retried", set()).add(rid)
+        handoff.setdefault("failed", set()).add(rid)
+    orig = handoff.get("original") or failed_route
+    app._arm_watchdog(orig)
+    wd = app.__dict__.get("_watchdog")
+    if wd is not None and hasattr(wd, "_failures") and hasattr(wd, "max_failures"):
+        # Trigger the next fallback on the very next poll instead of waiting multiple intervals.
+        wd._failures = max(0, int(wd.max_failures) - 1)
+    return True
 
 
 def disarm_watchdog(app):

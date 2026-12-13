@@ -4047,7 +4047,7 @@ class App(ctk.CTk):
             self.on_tunnel_connected()
             arm = getattr(type(self), "_arm_watchdog", None)
             if arm is not None:
-                arm(self, r)
+                arm(self, active_data)
             self.toast(t("connected_via", w=where, r=route), "success")
             self.refresh_locations_quietly()
             refresh_ws = getattr(type(self), "refresh_windscribe_state", None) or self.__dict__.get("refresh_windscribe_state")
@@ -4058,6 +4058,10 @@ class App(ctk.CTk):
                 min_ws(self)
         else:
             self.toast(t("could_not_connect", w=where, r=route), "error")
+            resume_wd = getattr(type(self), "_resume_watchdog_after_failed_failover", None)
+            if callable(resume_wd):
+                cancelled = bool(status_str == "CANCELLED" or getattr(self.__dict__.get("worker"), "stop_requested", False))
+                resume_wd(self, r, cancelled=cancelled)
         self.render_hero()
 
     def on_watchdog_toggle(self):
@@ -4103,6 +4107,11 @@ class App(ctk.CTk):
 
     def _arm_watchdog(self, route):
         _connection_ops.arm_watchdog(self, sys.modules[__name__], route)
+
+    def _resume_watchdog_after_failed_failover(self, failed_route, cancelled=False):
+        return _connection_ops.resume_watchdog_after_failed_failover(
+            self, sys.modules[__name__], failed_route, cancelled=cancelled
+        )
 
     def _disarm_watchdog(self):
         _connection_ops.disarm_watchdog(self)

@@ -512,7 +512,7 @@ def measure_tunnel_quality(
         err_msg = str(primary_err)
 
     # Fallback lightweight 204 check so a blocked speedtest CDN alone does not condemn a working route.
-    fallback = probe_https(probe_url=probe_url, timeout=min(4.0, timeout))
+    fallback = probe_https(probe_url=probe_url, timeout=min(3.0, timeout))
     if fallback["ok"]:
         return fallback
     return {"ok": False, "mbps": None, "ttfb_ms": None, "error": fallback["error"] or err_msg}

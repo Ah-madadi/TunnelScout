@@ -544,10 +544,10 @@ def rank_history_for_quick_find(results, starred, locations, history_limit=6, cu
 
 
 def _speed_tier(speed_mbps):
-    """Demote barely-crawling tunnels (< 0.5 Mbps) below usable routes in Best Routes ranking."""
+    """Tier 0 = proven fast (>= 0.5 Mbps), 1 = unmeasured (None), 2 = crawling (< 0.5 Mbps)."""
     if speed_mbps is None:
-        return 0
-    return 1 if speed_mbps < 0.5 else 0
+        return 1
+    return 2 if speed_mbps < 0.5 else 0
 
 
 def rank_best_routes(results, per_country=False):

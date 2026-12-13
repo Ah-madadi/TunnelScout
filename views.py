@@ -158,9 +158,15 @@ def _smart_sort_tuple(r):
     """Comparable Smart Rank tuple matching diagnostics.rank_best_routes."""
     loss = r.get("loss")
     ping = r.get("ping")
+    spd = r.get("speed_mbps")
+    speed_tier = host.diag._speed_tier(spd) if hasattr(host.diag, "_speed_tier") else (
+        1 if spd is None else (2 if spd < 0.5 else 0)
+    )
     return (
         host.diag.route_health(loss),
+        speed_tier,
         host.diag.route_score(ping, loss),
+        -(spd or 0.0),
         loss or 0,
         ping,
         r.get("duration") or 0,
@@ -358,8 +364,8 @@ def render_best(app):
     app.best_tree.delete(*app.best_tree.get_children())
     for n, r in enumerate(rows, 1):
         health = host.diag.route_health(r.get("loss"))
-        dot_key = "slow" if health > 1 else host.ping_quality(r["ping"])
         spd = r.get("speed_mbps")
+        dot_key = "slow" if (health > 1 or (spd is not None and spd < 0.5)) else host.ping_quality(r["ping"])
         app.tree_insert(app.best_tree, str(r["id"]), f"{n}.  {host.loc_name(r['city'], r['node'])}",
                         app.dots[dot_key],
                         (r["country"], f"{r['proto']}:{r['port']}",

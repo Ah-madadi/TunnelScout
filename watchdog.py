@@ -63,12 +63,14 @@ def pick_fallback_route(candidates, current_route=None, failed_keys=None, net_fp
         same_country = 0 if (cur_group and _country_group(r.get("country", "")) == cur_group) else 1
         net_match = 0 if (net_fp and _same_network(r.get("net_fp"), net_fp)) else 1
         bad_loss = r.get("loss") is not None and r.get("loss") > 35
-        bad_speed = r.get("speed_mbps") is not None and r.get("speed_mbps") < 0.5
+        spd = r.get("speed_mbps")
+        bad_speed = spd is not None and spd < 0.5
         unhealthy = 1 if (bad_loss or bad_speed) else 0
+        speed_tier = 2 if bad_speed else (1 if spd is None else 0)
         loss = r.get("loss") if r.get("loss") is not None else 0.0
         ping = r.get("ping") if r.get("ping") is not None else float("inf")
-        speed = -(r.get("speed_mbps") or 0.0)
-        return (same_srv, same_region, same_country, net_match, unhealthy, loss, ping, speed)
+        speed = -(spd or 0.0)
+        return (same_country, unhealthy, same_srv, same_region, net_match, speed_tier, loss, ping, speed)
 
     eligible.sort(key=rank)
     return eligible[0]

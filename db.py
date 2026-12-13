@@ -236,7 +236,11 @@ class DatabaseManager:
                     ORDER BY
                         CASE WHEN ? <> '' AND net_fp = ? THEN 0 ELSE 1 END,
                         CASE WHEN packet_loss IS NOT NULL AND packet_loss > 35 THEN 1 ELSE 0 END,
-                        CASE WHEN speed_mbps IS NOT NULL AND speed_mbps < 0.5 THEN 1 ELSE 0 END,
+                        CASE
+                            WHEN speed_mbps >= 0.5 THEN 0
+                            WHEN speed_mbps IS NULL THEN 1
+                            ELSE 2
+                        END,
                         COALESCE(packet_loss, 0) ASC,
                         ping ASC,
                         COALESCE(speed_mbps, 0) DESC
