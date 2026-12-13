@@ -92,13 +92,16 @@ class ConfigManager:
     def load_config():
         default_data = {"saved_profiles": {}, "last_settings": paths.ConfigManager.default_settings(),
                         "cli_path": paths.DEFAULT_CLI, "window": "", "sidebar_open": True,
-                        "language": "", "high_contrast": False, "welcome_seen": False,
-                        "diagnostics_opt_in": True}
+                        "language": "", "theme": "velvet", "high_contrast": False,
+                        "welcome_seen": False, "diagnostics_opt_in": True,
+                        "diagnostics_prompted": False}
         if not os.path.exists(paths.CONFIG_FILE):
             return default_data
         try:
             with open(paths.CONFIG_FILE, "r", encoding="utf-8") as f:
                 loaded = json.load(f)
+            if "diagnostics_prompted" not in loaded:
+                loaded["diagnostics_opt_in"] = True
             for key, val in default_data.items():
                 loaded.setdefault(key, val)
             for key, val in default_data["last_settings"].items():

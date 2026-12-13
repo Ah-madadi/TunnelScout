@@ -3137,6 +3137,9 @@ class App(ctk.CTk):
             dlg = self.__dict__.get(dlg_attr)
             if dlg is not None:
                 try:
+                    ub = getattr(dlg, "_unbind_parent", None)
+                    if callable(ub):
+                        ub()
                     dlg.destroy()
                 except Exception:
                     pass
@@ -3232,6 +3235,12 @@ class App(ctk.CTk):
             self.apply_sidebar_state()
             self.reset_live_idle()
             self.update_idletasks()
+            reopen_welcome = self.__dict__.pop("_reopen_welcome", None)
+            if isinstance(reopen_welcome, dict):
+                nd = self.open_welcome_dialog(startup=bool(reopen_welcome.get("startup", False)))
+                if nd is not None:
+                    nd._dont_show_var.set(bool(reopen_welcome.get("dont_show", False)))
+                    nd._show_slide(int(reopen_welcome.get("slide", 0)))
         finally:
             self._set_redraw(True)
 

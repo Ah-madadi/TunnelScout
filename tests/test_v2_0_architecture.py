@@ -1916,16 +1916,26 @@ def test_send_telemetry_async_is_gated_by_opt_in_and_endpoint(real_app, monkeypa
 
 
 def test_welcome_modal_is_frameless_and_interactive_tour_steps_cleanly(real_app, monkeypatch, tmp_path):
-    monkeypatch.setattr(main, "CONFIG_FILE", str(tmp_path / "missing_cfg.json"))
+    cfg_path = tmp_path / "missing_cfg.json"
+    monkeypatch.setattr(main, "CONFIG_FILE", str(cfg_path))
+    fresh = main.ConfigManager.load_config()
+    assert fresh["diagnostics_opt_in"] is True
+    assert fresh["theme"] == "velvet"
+
+    cfg_path.write_text('{"diagnostics_opt_in": false}', encoding="utf-8")
     assert main.ConfigManager.load_config()["diagnostics_opt_in"] is True
+    cfg_path.write_text('{"diagnostics_opt_in": false, "diagnostics_prompted": true}', encoding="utf-8")
+    assert main.ConfigManager.load_config()["diagnostics_opt_in"] is False
 
     saved_seen = real_app.config_data.get("welcome_seen")
     saved_diag = real_app.config_data.get("diagnostics_opt_in")
+    saved_prompted = real_app.config_data.get("diagnostics_prompted")
     monkeypatch.setattr(main.ConfigManager, "save_config", lambda _d: None)
     try:
         dlg = real_app.open_welcome_dialog(startup=True)
         assert bool(dlg.overrideredirect()) is True
         dlg._close_welcome()
+        assert real_app.config_data.get("diagnostics_prompted") is True
 
         tour = real_app.start_interactive_tour()
         assert bool(tour.overrideredirect()) is True
@@ -1937,6 +1947,7 @@ def test_welcome_modal_is_frameless_and_interactive_tour_steps_cleanly(real_app,
     finally:
         real_app.config_data["welcome_seen"] = saved_seen
         real_app.config_data["diagnostics_opt_in"] = saved_diag
+        real_app.config_data["diagnostics_prompted"] = saved_prompted
 
 
 

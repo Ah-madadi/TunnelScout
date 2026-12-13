@@ -347,6 +347,7 @@ def open_welcome_dialog(app, startup=False):
                     overlay.geometry(
                         f"{app.winfo_width()}x{app.winfo_height()}+{app.winfo_rootx()}+{app.winfo_rooty()}"
                     )
+                    overlay.lift()
             except tk.TclError:
                 pass
         try:
@@ -356,9 +357,24 @@ def open_welcome_dialog(app, startup=False):
         except tk.TclError:
             pass
 
+    def keep_above(_event=None):
+        if overlay is not None:
+            try:
+                if overlay.winfo_exists():
+                    overlay.lift()
+            except tk.TclError:
+                pass
+        try:
+            if d.winfo_exists():
+                d.lift()
+        except tk.TclError:
+            pass
+
     cfg_bind_id = app.bind("<Configure>", sync_overlay, add="+")
+    focus_bind_id = app.bind("<FocusIn>", keep_above, add="+")
+    map_bind_id = app.bind("<Map>", keep_above, add="+")
     if overlay is not None:
-        overlay.bind("<Button-1>", lambda _e: (d.lift(), d.focus_set()))
+        overlay.bind("<Button-1>", lambda _e: (keep_above(), d.focus_set()))
 
     shell = ctk.CTkFrame(d, fg_color=host.CARD, corner_radius=14, border_width=1, border_color=host.BORDER_2)
     shell.pack(fill="both", expand=True)
@@ -398,17 +414,11 @@ def open_welcome_dialog(app, startup=False):
         cur_slide = idx_box[0]
         cur_diag = bool(diag_var.get())
         cur_seen = bool(dont_show.get())
-        close_welcome()
         app.config_data["diagnostics_opt_in"] = cur_diag
         app.config_data["welcome_seen"] = cur_seen
+        app._reopen_welcome = {"slide": cur_slide, "dont_show": cur_seen, "startup": startup}
+        unbind_parent()
         app.change_language(host.i18n.LANGUAGES[code])
-        app.after(30, lambda s=cur_slide, ds=cur_seen: _reopen_welcome(s, ds))
-
-    def _reopen_welcome(slide_idx, ds_flag):
-        nd = open_welcome_dialog(app, startup=startup)
-        if nd is not None:
-            nd._dont_show_var.set(ds_flag)
-            nd._show_slide(slide_idx)
 
     for lcode, lshort in (("en", "EN"), ("fa", "فا"), ("ru", "RU")):
         active = host.i18n.LANG == lcode
@@ -585,22 +595,27 @@ def open_welcome_dialog(app, startup=False):
         checkmark_color=host.ON_ACCENT, border_width=2, corner_radius=4,
     ).pack(side=host.start(), padx=host.pads(14, 0))
 
+    def unbind_parent():
+        for ev, bid in (("<Configure>", cfg_bind_id), ("<FocusIn>", focus_bind_id), ("<Map>", map_bind_id)):
+            if bid:
+                try:
+                    app.unbind(ev, bid)
+                except Exception:
+                    pass
+
     def close_welcome():
         opted_in = bool(diag_var.get())
         try:
             app.config_data["welcome_seen"] = bool(dont_show.get())
             app.config_data["diagnostics_opt_in"] = opted_in
+            app.config_data["diagnostics_prompted"] = True
             if hasattr(app, "save_all_config") and callable(app.save_all_config):
                 host.ConfigManager.save_config(app.config_data)
             if opted_in and callable(getattr(type(app), "refresh_coarse_isp_async", None)):
                 app.refresh_coarse_isp_async()
         except Exception:
             pass
-        try:
-            if cfg_bind_id:
-                app.unbind("<Configure>", cfg_bind_id)
-        except Exception:
-            pass
+        unbind_parent()
         try:
             d.grab_release()
         except Exception:
@@ -657,11 +672,13 @@ def open_welcome_dialog(app, startup=False):
             overlay.lift()
             d.lift()
             d.grab_set()
+            d.after(15, keep_above)
         except tk.TclError:
             pass
     d.focus_set()
     d.protocol("WM_DELETE_WINDOW", close_welcome)
     d.bind("<Escape>", lambda _e: close_welcome())
+    d._unbind_parent = unbind_parent
     d._show_slide = show_slide
     d._close_welcome = close_welcome
     return d

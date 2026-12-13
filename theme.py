@@ -179,8 +179,28 @@ _EMERALD_THEME = _palette(
     UPDATE_BG="#5EE0A6", UPDATE_HOVER="#8CECC4", UPDATE_TEXT="#04150D",
 )
 
+# Filmic charcoal-plum shadows with warm cashmere ivory accent. Desaturated status colours
+# stay gentle on dark studio evenings while preserving high readability.
+_VELVET_THEME = _palette(
+    BG="#181519", SIDEBAR="#1D191F", CARD="#231E25", INPUT="#29232C", DEEP="#131014",
+    ROW="#231E25", ROW_ALT="#28222B", BORDER="#363039", BORDER_2="#48404D", HOVER="#312A34",
+    TEXT="#F2EFE9", TEXT_2="#CFC7C4", MUTED="#A69C9D", DIM="#756C72",
+    ACCENT="#E2D5C1", ACCENT_HOVER="#EFE5D4", ON_ACCENT="#181519",
+    ACCENT_SOFT="#2E282B", ACCENT_LINE="#5E524E", CHIP="#2E292E", CHIP_TEXT="#EDE2D0",
+    SELECTED="#3A3139",
+    GOOD="#7BD4A0", GOOD_SOFT="#192920", GOOD_LINE="#2E543D", GOOD_TEXT="#BDECC8",
+    WARN="#E6BD6A", WARN_SOFT="#2B2418", WARN_TEXT="#F7DBA0",
+    BAD="#EB8383", BAD_SOFT="#2E1B1D", BAD_LINE="#613337", BAD_TEXT="#F9BDBD",
+    BAD_HOVER="#3E2326",
+    REC_BG="#231E26", REC_LINE="#4F4554", CONN_BG="#192622", CONN_LINE="#7BD4A0",
+    SCOPE_BOX="#211C23", SCOPE_LINE="#3B343E", SEG_SELECTED="#38313B", SEG_HOVER="#433B47",
+    ICON_BOX="#27212A", ICON_LINE="#4B424E", GOOD_HOVER="#21382B",
+    UPDATE_BG="#E2D5C1", UPDATE_HOVER="#EFE5D4", UPDATE_TEXT="#181519",
+)
+
 THEMES = {
     "dark": _DARK_THEME,
+    "velvet": _VELVET_THEME,
     "light": _LIGHT_THEME,
     "rose": _ROSE_THEME,
     "ocean": _OCEAN_THEME,
@@ -189,7 +209,7 @@ THEMES = {
 }
 
 # The order the sidebar menu lists them in: the ordinary dark first, the accessibility theme last.
-THEME_ORDER = ("dark", "light", "rose", "ocean", "emerald", "high_contrast")
+THEME_ORDER = ("dark", "velvet", "light", "rose", "ocean", "emerald", "high_contrast")
 
 # What apply_theme() last installed, so the UI can show the current choice and code that only has
 # the module handle can ask.

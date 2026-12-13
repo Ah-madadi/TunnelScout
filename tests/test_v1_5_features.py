@@ -1256,9 +1256,12 @@ def _remember_hosts():
     module = sys.modules.get("main")
     if module is None:
         return
-    _HOST_STACK.append({n: getattr(getattr(module, n), "host", None)
-                        for n in ("_theme", "_worker", "_widgets", "_views",
-                                  "_dialogs", "_probe") if hasattr(module, n)})
+    snap = {(n, "host"): getattr(getattr(module, n), "host", None)
+            for n in ("_theme", "_worker", "_widgets", "_views",
+                      "_dialogs", "_probe") if hasattr(module, n)}
+    if hasattr(module, "_net"):
+        snap[("_net", "paths")] = getattr(module._net, "paths", None)
+    _HOST_STACK.append(snap)
 
 
 @pytest.fixture(autouse=True)
@@ -1268,9 +1271,9 @@ def _restore_hosts_after_each_test():
         return
     module = sys.modules.get("main")
     if module is not None:
-        for name, host in _HOST_STACK.pop().items():
+        for (name, attr), host in _HOST_STACK.pop().items():
             if host is not None:
-                setattr(getattr(module, name), "host", host)
+                setattr(getattr(module, name), attr, host)
 
 def _run_as_main(tmp_path):
     """Executes main.py in a namespace named __main__, without opening a window.
