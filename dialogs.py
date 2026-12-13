@@ -414,7 +414,6 @@ def open_welcome_dialog(app, startup=False, _reuse_overlay=None):
             pass
 
     cfg_bind_id = app.bind("<Configure>", sync_overlay, add="+")
-    focus_bind_id = app.bind("<FocusIn>", keep_above, add="+")
     map_bind_id = app.bind("<Map>", sync_overlay, add="+")
     unmap_bind_id = app.bind("<Unmap>", hide_with_parent, add="+")
     if overlay is not None:
@@ -646,7 +645,6 @@ def open_welcome_dialog(app, startup=False, _reuse_overlay=None):
     def unbind_parent():
         for ev, bid in (
             ("<Configure>", cfg_bind_id),
-            ("<FocusIn>", focus_bind_id),
             ("<Map>", map_bind_id),
             ("<Unmap>", unmap_bind_id),
         ):

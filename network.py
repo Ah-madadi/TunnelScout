@@ -25,6 +25,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+import uuid
 
 paths = None   # set by main.py right after it defines its path constants
 
@@ -92,10 +93,11 @@ class ConfigManager:
     def load_config():
         default_data = {"saved_profiles": {}, "last_settings": paths.ConfigManager.default_settings(),
                         "cli_path": paths.DEFAULT_CLI, "window": "", "sidebar_open": True,
-                        "language": "", "theme": "dark", "high_contrast": False,
+                        "language": "", "theme": "velvet", "high_contrast": False,
                         "welcome_seen": False, "diagnostics_opt_in": True,
-                        "diagnostics_prompted": False}
+                        "diagnostics_prompted": False, "install_id": ""}
         if not os.path.exists(paths.CONFIG_FILE):
+            default_data["install_id"] = "ts-" + uuid.uuid4().hex[:8]
             return default_data
         try:
             with open(paths.CONFIG_FILE, "r", encoding="utf-8") as f:
@@ -104,6 +106,8 @@ class ConfigManager:
                 loaded["diagnostics_opt_in"] = True
             for key, val in default_data.items():
                 loaded.setdefault(key, val)
+            if not (loaded.get("install_id") or "").strip():
+                loaded["install_id"] = "ts-" + uuid.uuid4().hex[:8]
             for key, val in default_data["last_settings"].items():
                 loaded["last_settings"].setdefault(key, val)
             return loaded

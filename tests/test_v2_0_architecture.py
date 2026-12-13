@@ -1888,8 +1888,10 @@ def test_diagnostics_sanitize_scrubs_local_user_paths_from_reports_and_payloads(
         str(user_log),
         event="run_finished",
         isp_info={"country": "ExampleCountry", "city": "ExampleCity", "isp": "ExampleISP"},
+        client_id="ts-abc123",
     )
     assert payload["event"] == "run_finished"
+    assert payload["client_id"] == "ts-abc123"
     assert payload["country"] == "ExampleCountry"
     assert payload["city"] == "ExampleCity"
     assert payload["isp"] == "ExampleISP"
@@ -1912,6 +1914,9 @@ def test_send_telemetry_async_is_gated_by_opt_in_and_endpoint(real_app, monkeypa
         monkeypatch.setattr(main, "TELEMETRY_URL", "https://example.workers.dev/telemetry")
         real_app.config_data["diagnostics_opt_in"] = False
         assert real_app.send_telemetry_async("run_finished") is False
+
+        real_app.config_data["diagnostics_opt_in"] = True
+        assert real_app.send_telemetry_async("run_finished", extra={"ok": 0, "fail": 0, "kept": False}) is False
     finally:
         real_app.config_data["diagnostics_opt_in"] = saved_diag
 
@@ -1921,7 +1926,8 @@ def test_welcome_modal_is_frameless_and_interactive_tour_steps_cleanly(real_app,
     monkeypatch.setattr(main, "CONFIG_FILE", str(cfg_path))
     fresh = main.ConfigManager.load_config()
     assert fresh["diagnostics_opt_in"] is True
-    assert fresh["theme"] == "dark"
+    assert fresh["theme"] == "velvet"
+    assert fresh["install_id"].startswith("ts-") and len(fresh["install_id"]) >= 11
 
     cfg_path.write_text('{"diagnostics_opt_in": false}', encoding="utf-8")
     assert main.ConfigManager.load_config()["diagnostics_opt_in"] is True

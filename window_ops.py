@@ -230,9 +230,28 @@ def update_tray_tooltip(app, host, conn_text):
 
 
 def show_from_tray(app):
-    """Restores and focuses the main window from the system tray."""
+    """Restores and focuses the main window from the system tray without an unpainted flash."""
+    faded = False
+    try:
+        app.attributes("-alpha", 0.0)
+        faded = True
+    except Exception:
+        pass
     try:
         app.deiconify()
+        app.update_idletasks()
+        tinter = getattr(app, "_tint_self", None)
+        if callable(tinter):
+            tinter()
+        app.update()
+    except Exception:
+        pass
+    if faded:
+        try:
+            app.attributes("-alpha", 1.0)
+        except Exception:
+            pass
+    try:
         app.lift()
         app.focus_force()
     except Exception:

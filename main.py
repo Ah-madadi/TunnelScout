@@ -210,10 +210,16 @@ TELEMETRY_URL = "https://tunnelscout-telemetry.aleoh1381.workers.dev/telemetry"
 
 
 def tint_titlebar(window, bg_hex=None, text_hex=None):
-    """Best-effort Windows 11 DWM titlebar tinting matching the active palette."""
+    """Best-effort Windows 11 DWM titlebar tinting and icon syncing matching the active palette."""
     if not IS_WINDOWS or window is None or os.environ.get("PYTEST_CURRENT_TEST"):
         return
     try:
+        ico = _icon_path("tunnelscout.ico")
+        if os.path.isfile(ico) and hasattr(window, "iconbitmap"):
+            try:
+                window.iconbitmap(ico)
+            except Exception:
+                pass
         import ctypes
         from ctypes import wintypes
         hwnd = wintypes.HWND(window.winfo_id())
@@ -929,13 +935,8 @@ class App(ctk.CTk):
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.after(60, self._drain_ui_queue)
         self.after(1000, self._tick)
-        if (
-            self.config_data.get("diagnostics_opt_in")
-            and not os.environ.get("PYTEST_CURRENT_TEST")
-            and "--smoke-test" not in sys.argv
-        ):
-            self.after(1600, self.refresh_coarse_isp_async)
         self._welcome_after = None
+        self._tint_self = lambda: tint_titlebar(self)
         tint_titlebar(self)
         self.after(120, lambda: tint_titlebar(self))
         if self._startup_welcome:
@@ -1058,6 +1059,8 @@ class App(ctk.CTk):
                 self.lbl_conn.grid_remove()
                 if hasattr(self, "_update_tray_tooltip"):
                     self._update_tray_tooltip(None)
+                if not unreadable and "connecting" not in conn_low and callable(getattr(self, "refresh_coarse_isp_async", None)):
+                    self.refresh_coarse_isp_async()
             effective_conn = bool(connected or (transient_checking and self.__dict__.get("connected_to")))
             if "rec_card" in self.__dict__ and (
                 prev_conn != self.__dict__.get("connected_to") or was_hero_conn != effective_conn
@@ -1228,8 +1231,9 @@ class App(ctk.CTk):
         style.theme_use("clam")
         row_h = int(32 * self.scale)
         for name, bg in (("AS", CARD), ("Pick", CARD)):
+            h_px = int(36 * self.scale) if name == "Pick" else row_h
             style.configure(f"{name}.Treeview", background=bg, fieldbackground=bg, foreground=TEXT, borderwidth=0,
-                            rowheight=row_h, font=sans(10), indent=int(18 * self.scale))
+                            rowheight=h_px, font=sans(10), indent=int(18 * self.scale))
             style.map(f"{name}.Treeview", background=[("selected", SELECTED)], foreground=[("selected", TEXT)])
             style.layout(f"{name}.Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
         style.configure("AS.Treeview.Heading", background=CARD, foreground=MUTED, relief="flat", borderwidth=0,
@@ -3155,10 +3159,12 @@ class App(ctk.CTk):
             if not hwnd:
                 return
             user32 = ctypes.windll.user32
-            user32.SendMessageW(hwnd, 0x000B, 1 if enabled else 0, 0)
-            if enabled:
-                # RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW
-                user32.RedrawWindow(hwnd, None, None, 0x0001 | 0x0004 | 0x0400 | 0x0080 | 0x0100)
+            top_hwnd = user32.GetParent(hwnd) or hwnd
+            for h in dict.fromkeys((hwnd, top_hwnd)):
+                user32.SendMessageW(h, 0x000B, 1 if enabled else 0, 0)
+                if enabled:
+                    # RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW
+                    user32.RedrawWindow(h, None, None, 0x0001 | 0x0004 | 0x0400 | 0x0080 | 0x0100)
         except Exception:
             pass
 
@@ -3214,19 +3220,9 @@ class App(ctk.CTk):
         apply_theme(self.theme)
         self._set_redraw(False)
         try:
-            ctk.set_appearance_mode("Light" if self.theme == "light" else "Dark")
             _FONT_CACHE.clear()
             init_fonts(self)
             self.configure(fg_color=BG)
-
-            size, radius = max(10, int(14 * self.scale)), 4.0 * self.scale
-            self.dots = {
-                "SUCCESS": make_dot(GOOD, size, radius), "FAILURE": make_dot(BAD, size, radius),
-                "DROPPED": make_dot(WARN, size, radius), "INVALID_LOC": make_dot(WARN, size, radius),
-                "CLI_STUCK": make_dot(BAD, size, radius), "UNTESTED": make_dot(DIM, size, radius),
-                "fast": make_dot(GOOD, size, radius), "medium": make_dot(WARN, size, radius),
-                "slow": make_dot(BAD, size, radius),
-            }
 
             self._toast = None
             self._insight_rows = {}
@@ -3246,6 +3242,18 @@ class App(ctk.CTk):
                     child.destroy()
                 except Exception:
                     pass
+            # Flip Light/Dark appearance only after old widgets are gone so CustomTkinter's
+            # tracker never repaints 150 dying widgets mid-transition.
+            ctk.set_appearance_mode("Light" if self.theme == "light" else "Dark")
+
+            size, radius = max(10, int(14 * self.scale)), 4.0 * self.scale
+            self.dots = {
+                "SUCCESS": make_dot(GOOD, size, radius), "FAILURE": make_dot(BAD, size, radius),
+                "DROPPED": make_dot(WARN, size, radius), "INVALID_LOC": make_dot(WARN, size, radius),
+                "CLI_STUCK": make_dot(BAD, size, radius), "UNTESTED": make_dot(DIM, size, radius),
+                "fast": make_dot(GOOD, size, radius), "medium": make_dot(WARN, size, radius),
+                "slow": make_dot(BAD, size, radius),
+            }
             for col in (0, 1):
                 self.grid_columnconfigure(col, minsize=0, weight=0)
             for attr in ("btn_start", "btn_stop", "lbl_scope_tests", "lbl_scope_title", "lbl_scope_sub",
@@ -3511,9 +3519,11 @@ class App(ctk.CTk):
         return _dialogs.start_interactive_tour(self)
 
     def refresh_coarse_isp_async(self):
-        """Cache coarse pre-VPN country & ISP once per session when opted in and disconnected."""
+        """Cache coarse pre-VPN country & ISP once per session when confirmed disconnected."""
+        ws = self.__dict__.get("_last_ws_state")
         if (
-            self.__dict__.get("connected")
+            not isinstance(ws, dict)
+            or ws.get("connected")
             or self.__dict__.get("_coarse_isp") is not None
             or not self.config_data.get("diagnostics_opt_in")
             or os.environ.get("PYTEST_CURRENT_TEST")
@@ -3523,7 +3533,8 @@ class App(ctk.CTk):
         def work():
             try:
                 info = _net.fetch_coarse_isp_info(timeout=3.0)
-                self.post(lambda i=info: setattr(self, "_coarse_isp", i))
+                if not isinstance(self.__dict__.get("_last_ws_state"), dict) or not self._last_ws_state.get("connected"):
+                    self.post(lambda i=info: setattr(self, "_coarse_isp", i))
             except Exception:
                 pass
 
@@ -3538,6 +3549,13 @@ class App(ctk.CTk):
             or os.environ.get("PYTEST_CURRENT_TEST")
         ):
             return False
+        if (
+            event == "run_finished"
+            and isinstance(extra, dict)
+            and extra.get("ok", 0) == 0
+            and extra.get("fail", 0) == 0
+        ):
+            return False
         isp = self.__dict__.get("_coarse_isp") or {}
         payload = diag.build_telemetry_payload(
             APP_NAME,
@@ -3546,6 +3564,7 @@ class App(ctk.CTk):
             event=event,
             isp_info=isp,
             extra=extra,
+            client_id=self.config_data.get("install_id", ""),
         )
 
         def work():

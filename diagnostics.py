@@ -674,6 +674,7 @@ def build_telemetry_payload(
     extra=None,
     tail_lines=80,
     max_log_chars=8000,
+    client_id="",
 ):
     """Build a stripped JSON payload (no local paths, usernames, or IP addresses) for opt-in telemetry."""
     log_text = ""
@@ -692,6 +693,7 @@ def build_telemetry_payload(
     return {
         "app": str(app_name),
         "version": str(app_version),
+        "client_id": str(client_id or "").strip(),
         "event": str(event or "session"),
         "os": platform.platform(),
         "country": sanitize_report_text(isp.get("country", "")),

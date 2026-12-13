@@ -371,6 +371,7 @@ class LocationPicker(ctk.CTkToplevel):
         self.tree.column("sel", width=108, anchor="w" if host.i18n.RTL else "e", stretch=False)
         self.tree.tag_configure("country", font=host.sans(11, True))
         self.tree.tag_configure("server", font=host.sans(10), foreground=host.TEXT_2)
+        self.tree.tag_configure("server_alt", font=host.sans(10), foreground=host.TEXT_2, background=host.ROW_ALT)
         self.tree.tag_configure("on", foreground=host.ACCENT)
         self.tree.tag_configure("empty", foreground=host.MUTED)
         sb = host.ctk.CTkScrollbar(box, command=self.tree.yview, button_color=host.BORDER_2, button_hover_color=host.HOVER)
@@ -434,12 +435,12 @@ class LocationPicker(ctk.CTkToplevel):
         for i, region in enumerate(regions):
             if i % 5 == 0:
                 line = host.frame(self.chips)
-                line.pack(fill="x", pady=(0, 6))
+                line.pack(fill="x", pady=(0, 5))
             name = host.i18n.region_name(region)
-            b = host.ctk.CTkButton(line, text=name, height=28, width=self.app.text_width(name, host.sans(11)) + 26,
-                              corner_radius=14, border_width=1, font=host.sans(11), hover_color=host.HOVER,
+            b = host.ctk.CTkButton(line, text=name, height=25, width=self.app.text_width(name, host.sans(11)) + 22,
+                              corner_radius=12, border_width=1, font=host.sans(11), hover_color=host.HOVER,
                               command=lambda r=region: self.set_region(r))
-            b.pack(side=host.start(), padx=host.pads(0, 6))
+            b.pack(side=host.start(), padx=host.pads(0, 5))
             self.region_buttons[region] = b
         self.set_region(self.region if self.region in self.region_buttons else "All")
 
@@ -518,6 +519,7 @@ class LocationPicker(ctk.CTkToplevel):
         self.item_keys.clear()
         self.country_items.clear()
         self._flag_imgs = []
+        self._server_row_tags = {}
         matches, searching = self._matches()
         pad = "" if host.i18n.RTL else "  "
         get_flag = getattr(self.app, "get_flag_image", None)
@@ -537,28 +539,32 @@ class LocationPicker(ctk.CTkToplevel):
             )
             self.country_items.add(cid)
             self.item_keys[cid] = [host.loc_key(l) for l in locs]
-            for l in locs:
+            for idx_srv, l in enumerate(locs):
+                row_tag = "server_alt" if idx_srv % 2 else "server"
                 iid = self.tree.insert(
-                    cid, "end", text=f"{pad}{host.loc_name(l['city'], l['location'])}", tags=("server",)
+                    cid, "end", text=f"{pad}{host.loc_name(l['city'], l['location'])}", tags=(row_tag,)
                 )
                 self.item_keys[iid] = [host.loc_key(l)]
+                self._server_row_tags[iid] = row_tag
         if not matches:
             self.tree.insert("", "end", text=f"{pad}{host.vis(host.t('no_match_locations'))}", tags=("empty",))
         self.refresh_marks()
 
     def refresh_marks(self):
+        row_tags = self.__dict__.setdefault("_server_row_tags", {})
         for iid, keys in self.item_keys.items():
             n = sum(k in self.selected for k in keys)
             if iid in self.country_items:
-                mark = "☑" if n == len(keys) else "▣" if n else "☐"
+                mark = "✓" if n == len(keys) else "◐" if n else "○"
                 count = f"{n}/{len(keys)}" if n else str(len(keys))
                 text = f"{mark}  {count}  " if host.i18n.RTL else f"{count:>5}   {mark}  "
                 self.tree.item(iid, values=(text,), tags=("country", "on") if n else ("country",))
             else:
-                mark = "☑" if n else "☐"
+                base_tag = row_tags.get(iid, "server")
+                mark = "✓" if n else "○"
                 self.tree.item(
                     iid, values=(f"{mark}  " if host.i18n.RTL else f"{mark}  ",),
-                    tags=("server", "on") if n else ("server",),
+                    tags=(base_tag, "on") if n else (base_tag,),
                 )
         n = len(self.selected)
         shown = sum(len(locs) for _, locs in self._matches()[0])
