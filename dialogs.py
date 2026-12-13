@@ -213,8 +213,7 @@ def start_interactive_tour(app):
 
     def place_near(widget):
         d.update_idletasks()
-        cw = max(340, d.winfo_reqwidth())
-        ch = max(185, d.winfo_reqheight())
+        cw, ch = 340, 198
         ax = app.winfo_rootx()
         ay = app.winfo_rooty()
         aw = max(600, app.winfo_width())
@@ -249,6 +248,11 @@ def start_interactive_tour(app):
         idx_box[0] = max(0, min(len(steps) - 1, i))
         attr, kt, kb = steps[idx_box[0]]
         if attr == "sw_watchdog":
+            if not app.__dict__.get("sidebar_open", True) and callable(getattr(type(app), "toggle_sidebar", None)):
+                try:
+                    app.toggle_sidebar()
+                except Exception:
+                    pass
             sb = app.__dict__.get("sidebar_scroll")
             canvas = getattr(sb, "_parent_canvas", None)
             if canvas is not None:
@@ -268,8 +272,13 @@ def start_interactive_tour(app):
             btn_next.configure(text=host.t("welcome_next"), command=lambda: show_step(idx_box[0] + 1))
         else:
             btn_next.configure(text=host.t("tour_done"), command=lambda: _close_tour(app))
-        place_near(app.__dict__.get(attr))
+        target_w = app.__dict__.get(attr)
+        place_near(target_w)
         d.lift()
+        try:
+            d.after(20, lambda w=target_w: d.winfo_exists() and (place_near(w), d.lift()))
+        except Exception:
+            pass
 
     btn_back.configure(command=lambda: show_step(idx_box[0] - 1))
     d.bind("<Escape>", lambda _e: _close_tour(app))
@@ -362,12 +371,12 @@ def open_welcome_dialog(app, startup=False):
     body.grid_columnconfigure(0, weight=1)
 
     repo_url = getattr(host, "REPO_URL", "https://github.com/Ah-madadi/TunnelScout")
-    diag_var = ctk.BooleanVar(value=bool(app.config_data.get("diagnostics_opt_in", False)))
+    diag_var = ctk.BooleanVar(value=bool(app.config_data.get("diagnostics_opt_in", True)))
     dont_show = ctk.BooleanVar(value=False)
     d._dont_show_var = dont_show
     d._diag_var = diag_var
 
-    # --- Slide 1: Tailored welcome + live CLI check + interactive tour trigger ---
+    # --- Slide 1: Tailored welcome + inline language switch + live CLI check + interactive tour trigger ---
     s1 = host.frame(body, fg_color=host.CARD)
     head1 = host.frame(s1, fg_color=host.CARD)
     head1.pack(fill="x")
@@ -379,6 +388,38 @@ def open_welcome_dialog(app, startup=False):
         fg_color="transparent", hover_color=host.HOVER, text_color=host.MUTED,
         font=host.sans(12, True), command=lambda: close_welcome(),
     ).pack(side=host.end())
+
+    lang_pill = ctk.CTkFrame(title_bar, fg_color=host.INPUT, corner_radius=7, border_width=1, border_color=host.BORDER)
+    lang_pill.pack(side=host.end(), padx=host.pads(0, 8))
+
+    def switch_welcome_lang(code):
+        if code == host.i18n.LANG:
+            return
+        cur_slide = idx_box[0]
+        cur_diag = bool(diag_var.get())
+        cur_seen = bool(dont_show.get())
+        close_welcome()
+        app.config_data["diagnostics_opt_in"] = cur_diag
+        app.config_data["welcome_seen"] = cur_seen
+        app.change_language(host.i18n.LANGUAGES[code])
+        app.after(30, lambda s=cur_slide, ds=cur_seen: _reopen_welcome(s, ds))
+
+    def _reopen_welcome(slide_idx, ds_flag):
+        nd = open_welcome_dialog(app, startup=startup)
+        if nd is not None:
+            nd._dont_show_var.set(ds_flag)
+            nd._show_slide(slide_idx)
+
+    for lcode, lshort in (("en", "EN"), ("fa", "فا"), ("ru", "RU")):
+        active = host.i18n.LANG == lcode
+        ctk.CTkButton(
+            lang_pill, text=lshort, width=28, height=22, corner_radius=5,
+            fg_color=host.SEG_SELECTED if active else "transparent",
+            hover_color=host.HOVER,
+            text_color=host.TEXT if active else host.MUTED,
+            font=host.sans(10, active),
+            command=lambda c=lcode: switch_welcome_lang(c),
+        ).pack(side="left", padx=2, pady=2)
     host.label(head1, host.t("welcome_subtitle"), 12, host.MUTED, wraplength=540).pack(
         anchor=host.a_start(), pady=(2, 8))
 
@@ -434,8 +475,9 @@ def open_welcome_dialog(app, startup=False):
 
     host.ghost_button(
         tour_row, f"🎯  {host.t('welcome_tour_btn')}", launch_tour_from_welcome,
-        width=max(165, app.text_width(host.t("welcome_tour_btn"), host.sans(11, True)) + 44), height=30,
-        font=host.sans(11, True), fg_color=host.INPUT,
+        width=max(170, app.text_width(host.t("welcome_tour_btn"), host.sans(11, True)) + 48), height=32,
+        font=host.sans(11, True), fg_color=host.ACCENT_SOFT, border_color=host.ACCENT_LINE,
+        text_color=host.ACCENT,
     ).pack(side=host.end())
 
     # --- Slide 2: Opt-in session log telemetry (clean, honest, zero clutter) ---

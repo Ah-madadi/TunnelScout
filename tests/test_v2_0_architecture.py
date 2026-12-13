@@ -1909,7 +1909,10 @@ def test_send_telemetry_async_is_gated_by_opt_in_and_endpoint(real_app, monkeypa
         real_app.config_data["diagnostics_opt_in"] = saved_diag
 
 
-def test_welcome_modal_is_frameless_and_interactive_tour_steps_cleanly(real_app, monkeypatch):
+def test_welcome_modal_is_frameless_and_interactive_tour_steps_cleanly(real_app, monkeypatch, tmp_path):
+    monkeypatch.setattr(main, "CONFIG_FILE", str(tmp_path / "missing_cfg.json"))
+    assert main.ConfigManager.load_config()["diagnostics_opt_in"] is True
+
     saved_seen = real_app.config_data.get("welcome_seen")
     saved_diag = real_app.config_data.get("diagnostics_opt_in")
     monkeypatch.setattr(main.ConfigManager, "save_config", lambda _d: None)

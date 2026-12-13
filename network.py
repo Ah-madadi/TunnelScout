@@ -93,7 +93,7 @@ class ConfigManager:
         default_data = {"saved_profiles": {}, "last_settings": paths.ConfigManager.default_settings(),
                         "cli_path": paths.DEFAULT_CLI, "window": "", "sidebar_open": True,
                         "language": "", "high_contrast": False, "welcome_seen": False,
-                        "diagnostics_opt_in": False}
+                        "diagnostics_opt_in": True}
         if not os.path.exists(paths.CONFIG_FILE):
             return default_data
         try:
