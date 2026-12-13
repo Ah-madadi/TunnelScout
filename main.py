@@ -207,6 +207,39 @@ REPO_URL = "https://github.com/Ah-madadi/TunnelScout"
 SUPPORT_URL = ""
 # Cloudflare Worker endpoint for optional opt-in diagnostics (set once deployed).
 TELEMETRY_URL = "https://tunnelscout-telemetry.aleoh1381.workers.dev/telemetry"
+
+
+def tint_titlebar(window, bg_hex=None, text_hex=None):
+    """Best-effort Windows 11 DWM titlebar tinting matching the active palette."""
+    if not IS_WINDOWS or window is None or os.environ.get("PYTEST_CURRENT_TEST"):
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+        hwnd = wintypes.HWND(window.winfo_id())
+        parent = ctypes.windll.user32.GetParent(hwnd)
+        if parent:
+            hwnd = wintypes.HWND(parent)
+        bg = (bg_hex or BG or "").strip()
+        tx = (text_hex or TEXT or "").strip()
+        if len(bg) != 7 or len(tx) != 7 or not bg.startswith("#") or not tx.startswith("#"):
+            return
+        r, g, b = int(bg[1:3], 16), int(bg[3:5], 16), int(bg[5:7], 16)
+        dark_mode = 1 if (0.299 * r + 0.587 * g + 0.114 * b) < 128 else 0
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(
+            hwnd, 20, ctypes.byref(ctypes.c_int(dark_mode)), ctypes.sizeof(ctypes.c_int)
+        )
+        cap_ref = (b << 16) | (g << 8) | r
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(
+            hwnd, 35, ctypes.byref(ctypes.c_int(cap_ref)), ctypes.sizeof(ctypes.c_int)
+        )
+        tr, tg, tb_ = int(tx[1:3], 16), int(tx[3:5], 16), int(tx[5:7], 16)
+        txt_ref = (tb_ << 16) | (tg << 8) | tr
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(
+            hwnd, 36, ctypes.byref(ctypes.c_int(txt_ref)), ctypes.sizeof(ctypes.c_int)
+        )
+    except Exception:
+        pass
 _COUNTRY_ISO = {
     "albania": "al", "argentina": "ar", "australia": "au", "austria": "at", "belgium": "be",
     "bosnia": "ba", "brazil": "br", "bulgaria": "bg", "canada east": "ca", "canada west": "ca",
@@ -764,6 +797,13 @@ class App(ctk.CTk):
         _FONT_CACHE.clear()
 
         super().__init__()
+        self._startup_welcome = (
+            not self.config_data.get("welcome_seen")
+            and not os.environ.get("PYTEST_CURRENT_TEST")
+            and "--smoke-test" not in sys.argv
+        )
+        if self._startup_welcome:
+            self.withdraw()
         init_fonts(self)
         try:
             self.scale = ctk.ScalingTracker.get_window_scaling(self)
@@ -896,13 +936,12 @@ class App(ctk.CTk):
         ):
             self.after(1600, self.refresh_coarse_isp_async)
         self._welcome_after = None
-        if (
-            not self.config_data.get("welcome_seen")
-            and not os.environ.get("PYTEST_CURRENT_TEST")
-            and "--smoke-test" not in sys.argv
-        ):
-            self.update_idletasks()
-            self._welcome_after = self.after(20, lambda: self.open_welcome_dialog(startup=True))
+        tint_titlebar(self)
+        self.after(120, lambda: tint_titlebar(self))
+        if self._startup_welcome:
+            self.deiconify()
+            self.update()
+            self.open_welcome_dialog(startup=True)
 
     # ---------------- Windscribe state (never on the Tk thread) ----------------
     def _on_app_focus_in(self):
@@ -1663,7 +1702,7 @@ class App(ctk.CTk):
         h.grid(row=0, column=0, sticky="ew")
         self.header_frame = h
         n = 6
-        h.grid_columnconfigure(gcol(0, n), weight=1)
+        h.grid_columnconfigure(gcol(0, n), weight=1, minsize=185)
         left = frame(h)
         left.grid(row=0, column=gcol(0, n), sticky=a_start())
         self.header_left = left
@@ -1727,9 +1766,9 @@ class App(ctk.CTk):
                 for k in ("btn_export", "btn_disconnect", "btn_start", "btn_quick")
                 if (w := self.__dict__.get(k)) is not None
             )
-            left_w = max(self.header_left.winfo_reqwidth(), 180)
-            conn_w = conn.winfo_reqwidth() + 14
-            wrap = hw < (left_w + conn_w + btns_w)
+            left_w = max(self.header_left.winfo_reqwidth(), 195)
+            conn_w = conn.winfo_reqwidth() + 18
+            wrap = hw < (left_w + conn_w + btns_w + 48)
             target_row = 1 if wrap else 0
             cur_row = int(conn.grid_info().get("row", 0))
             if cur_row == target_row and conn.winfo_manager() == "grid":
@@ -2345,7 +2384,7 @@ class App(ctk.CTk):
     def build_results_card(self, parent):
         c = card(parent)
         c.grid_columnconfigure(0, weight=1)
-        c.grid_rowconfigure(2, weight=1)
+        c.grid_rowconfigure(3, weight=1)
 
         tb = frame(c, fg_color=CARD)
         tb.grid(row=0, column=0, sticky="ew", padx=12, pady=10)
@@ -2395,8 +2434,8 @@ class App(ctk.CTk):
         self.btn_next_faster.pack(side=start(), padx=pads(6, 0))
         Tooltip(self.btn_next_faster, t("next_faster_tip"))
 
-        # Starred tab toolbar: re-test the saved routes, or move them between machines.
-        self.starred_tools = frame(tb, fg_color=CARD)
+        # Starred tab toolbar: full-width second row so Import/Export never clip at 1260px.
+        self.starred_tools = frame(c, fg_color=CARD)
         ghost_button(self.starred_tools, t("test_starred"), self.test_starred_routes,
                      width=self.text_width(t("test_starred"), sans(12)) + 30, height=30).pack(side=start())
         # Connect to the best proven starred route rather than testing the whole list: the same
@@ -2414,10 +2453,12 @@ class App(ctk.CTk):
         ghost_button(self.starred_tools, t("import_starred"), self.import_starred,
                      width=self.text_width(t("import_starred"), sans(12)) + 28,
                      height=30).pack(side=end())
+        self.starred_tools.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 8))
+        self.starred_tools.grid_remove()
 
-        divider(c).grid(row=1, column=0, sticky="ew")
+        divider(c).grid(row=2, column=0, sticky="ew")
         body = frame(c, fg_color=CARD)
-        body.grid(row=2, column=0, sticky="nsew", padx=pads(6, 4), pady=(2, 8))
+        body.grid(row=3, column=0, sticky="nsew", padx=pads(6, 4), pady=(2, 8))
         body.grid_columnconfigure(0, weight=1)
         body.grid_rowconfigure(0, weight=1)
 
@@ -2584,7 +2625,7 @@ class App(ctk.CTk):
         self.results_tools.pack_forget()
         self.best_tools.pack_forget()
         self.log_tools.pack_forget()
-        self.starred_tools.pack_forget()
+        self.starred_tools.grid_remove()
         if name == "Results":
             self.results_tools.pack(side=start(), fill="x", expand=True, padx=pads(10, 0))
         elif name == "Best routes":
@@ -2592,7 +2633,7 @@ class App(ctk.CTk):
         elif name == "Log":
             self.log_tools.pack(side=start(), fill="x", expand=True, padx=pads(10, 0))
         elif name == "Starred":
-            self.starred_tools.pack(side=start(), fill="x", expand=True, padx=pads(10, 0))
+            self.starred_tools.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 8))
 
         # Draw the table being opened if something changed while it was hidden. Starred also
         # redraws on every switch: its rows carry live pings, and the tab is small.
@@ -3243,6 +3284,8 @@ class App(ctk.CTk):
             self.apply_sidebar_state()
             self.reset_live_idle()
             self.update_idletasks()
+            tint_titlebar(self)
+            self.after(120, lambda: tint_titlebar(self))
         finally:
             self._set_redraw(True)
         if isinstance(reopen_welcome, dict):
@@ -3523,6 +3566,8 @@ class App(ctk.CTk):
         return True
 
     def report_callback_exception(self, exc, val, tb):
+        if issubclass(exc, tk.TclError) and "bad window path name" in str(val):
+            return
         super().report_callback_exception(exc, val, tb)
         try:
             if callable(self.__dict__.get("send_telemetry_async")) or hasattr(type(self), "send_telemetry_async"):

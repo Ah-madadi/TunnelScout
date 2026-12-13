@@ -304,13 +304,18 @@ class LocationPicker(ctk.CTkToplevel):
         self.region = "All"
         self.item_keys = {}
         self.country_items = set()
+        self._flag_imgs = []
+        self._all_expanded = False
         # Starred servers live on the app (they outlive this dialog). Only the server part is used here:
         # the picker filters locations, it has no protocol or port to show.
         self.favourites = app.starred_keys() | set(getattr(app, "client_favs", set()))
 
         self.title(host.vis(host.t("choose_locations")))
-        host.place_dialog(self, app, 560, 700, top=40)
-        self.minsize(460, 520)
+        host.place_dialog(self, app, 600, 720, top=34)
+        self.minsize(480, 540)
+        tinter = getattr(host, "tint_titlebar", None)
+        if callable(tinter):
+            self.after(120, lambda: self.winfo_exists() and tinter(self))
 
         head = host.frame(self)
         head.pack(fill="x", padx=22, pady=(18, 0))
@@ -345,20 +350,27 @@ class LocationPicker(ctk.CTkToplevel):
         self.btn_fav = host.ghost_button(filters, host.t("refresh_favourites"), self.refresh_favourites,
                                     width=app.text_width(host.t("refresh_favourites"), host.sans(12)) + 28, height=28)
         self.btn_fav.pack(side=host.end())
+        self.btn_expand = host.ghost_button(
+            filters, host.t("expand_all"), self.toggle_expand_all,
+            width=max(96, app.text_width(host.t("collapse_all"), host.sans(11)) + 26), height=28,
+            font=host.sans(11),
+        )
+        self.btn_expand.pack(side=host.end(), padx=host.pads(0, 6))
 
         self.chips = host.frame(self)
         self.chips.pack(fill="x", padx=22, pady=(10, 0))
         self.region_buttons = {}
 
         box = host.card(self, corner_radius=12)
-        box.pack(fill="both", expand=True, padx=22, pady=(6, 0))
+        box.pack(fill="both", expand=True, padx=22, pady=(8, 0))
         box.grid_columnconfigure(host.gcol(0, 2), weight=1)
         box.grid_rowconfigure(0, weight=1)
         self.tree = host.ttk.Treeview(box, columns=("sel",), show="tree", style="Pick.Treeview",
                                  selectmode="extended")
-        self.tree.column("#0", width=360, stretch=True, anchor=host.a_start())
-        self.tree.column("sel", width=96, anchor="center", stretch=False)
-        self.tree.tag_configure("country", font=host.sans(10, True))
+        self.tree.column("#0", width=380, stretch=True, anchor=host.a_start())
+        self.tree.column("sel", width=108, anchor="w" if host.i18n.RTL else "e", stretch=False)
+        self.tree.tag_configure("country", font=host.sans(11, True))
+        self.tree.tag_configure("server", font=host.sans(10), foreground=host.TEXT_2)
         self.tree.tag_configure("on", foreground=host.ACCENT)
         self.tree.tag_configure("empty", foreground=host.MUTED)
         sb = host.ctk.CTkScrollbar(box, command=self.tree.yview, button_color=host.BORDER_2, button_hover_color=host.HOVER)
@@ -384,10 +396,15 @@ class LocationPicker(ctk.CTkToplevel):
         if host.platform.system() == "Darwin":
             self.tree.bind("<Button-2>", self._on_right_click)
 
-        self.lbl_count = host.label(self, "", 12, host.TEXT_2)
-        self.lbl_count.pack(fill="x", padx=24, pady=(10, 0))
+        count_pill = host.ctk.CTkFrame(
+            self, fg_color=host.INPUT, corner_radius=8, border_width=1, border_color=host.BORDER, height=34
+        )
+        count_pill.pack(fill="x", padx=22, pady=(10, 0))
+        count_pill.pack_propagate(False)
+        self.lbl_count = host.label(count_pill, "", 11, host.TEXT_2)
+        self.lbl_count.pack(anchor=host.a_start(), padx=12, pady=6)
         foot = host.frame(self)
-        foot.pack(fill="x", padx=22, pady=(8, 18))
+        foot.pack(fill="x", padx=22, pady=(10, 18))
         host.ghost_button(foot, host.t("select_shown"), self.select_shown,
                      width=app.text_width(host.t("select_shown"), host.sans(12)) + 28, height=36).pack(side=host.start())
         host.ghost_button(foot, host.t("clear"), self.clear, width=70, height=36).pack(side=host.start(), padx=host.pads(6, 0))
@@ -396,7 +413,7 @@ class LocationPicker(ctk.CTkToplevel):
 
         self.bind("<Escape>", lambda _e: self.close())
         self.protocol("WM_DELETE_WINDOW", self.close)
-        self.after(200, self.entry.focus_set)
+        self.after(200, lambda: self.winfo_exists() and self.entry.winfo_exists() and self.entry.focus_set())
         self.set_locations(locations)
 
     def set_locations(self, locations):
@@ -485,20 +502,45 @@ class LocationPicker(ctk.CTkToplevel):
         self.app.render_starred()
         self.app.toast(host.t("favourites_loaded", n=host.num(len(self.favourites))), "success", ms=2200)
 
+    def toggle_expand_all(self):
+        self._all_expanded = not self._all_expanded
+        for cid in self.country_items:
+            try:
+                self.tree.item(cid, open=self._all_expanded)
+            except Exception:
+                pass
+        if hasattr(self, "btn_expand"):
+            self.btn_expand.configure(text=host.t("collapse_all" if self._all_expanded else "expand_all"))
+
     # -- rendering --
     def render(self):
         self.tree.delete(*self.tree.get_children())
         self.item_keys.clear()
         self.country_items.clear()
+        self._flag_imgs = []
         matches, searching = self._matches()
         pad = "" if host.i18n.RTL else "  "
+        get_flag = getattr(self.app, "get_flag_image", None)
         for country, locs in matches:
-            cid = self.tree.insert("", "end", text=f"{pad}{country}", open=searching or len(matches) == 1,
-                                   tags=("country",))
+            flag_img = ""
+            if callable(get_flag) and not host.i18n.RTL:
+                try:
+                    img = get_flag(country, small=True)
+                    if img:
+                        self._flag_imgs.append(img)
+                        flag_img = img
+                except Exception:
+                    flag_img = ""
+            is_open = bool(searching or self._all_expanded or len(matches) == 1)
+            cid = self.tree.insert(
+                "", "end", text=f"{pad}{country}", image=flag_img, open=is_open, tags=("country",)
+            )
             self.country_items.add(cid)
             self.item_keys[cid] = [host.loc_key(l) for l in locs]
             for l in locs:
-                iid = self.tree.insert(cid, "end", text=f"{pad}{host.loc_name(l['city'], l['location'])}")
+                iid = self.tree.insert(
+                    cid, "end", text=f"{pad}{host.loc_name(l['city'], l['location'])}", tags=("server",)
+                )
                 self.item_keys[iid] = [host.loc_key(l)]
         if not matches:
             self.tree.insert("", "end", text=f"{pad}{host.vis(host.t('no_match_locations'))}", tags=("empty",))
@@ -510,10 +552,14 @@ class LocationPicker(ctk.CTkToplevel):
             if iid in self.country_items:
                 mark = "☑" if n == len(keys) else "▣" if n else "☐"
                 count = f"{n}/{len(keys)}" if n else str(len(keys))
-                text = f"{count}   {mark}" if host.i18n.RTL else f"{mark}   {count}"
+                text = f"{mark}  {count}  " if host.i18n.RTL else f"{count:>5}   {mark}  "
                 self.tree.item(iid, values=(text,), tags=("country", "on") if n else ("country",))
             else:
-                self.tree.item(iid, values=("☑" if n else "☐",), tags=("on",) if n else ())
+                mark = "☑" if n else "☐"
+                self.tree.item(
+                    iid, values=(f"{mark}  " if host.i18n.RTL else f"{mark}  ",),
+                    tags=("server", "on") if n else ("server",),
+                )
         n = len(self.selected)
         shown = sum(len(locs) for _, locs in self._matches()[0])
         if self.var_fav.get() or self.entry.get().strip():

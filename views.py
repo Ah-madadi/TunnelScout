@@ -477,10 +477,21 @@ def render_insights(app):
 
 
 def _render_tip(app, stats):
-    """The "these protocols are struggling" hint, shown only when it has something to say."""
-    weak = [p for p, (ok, total) in stats.items() if total >= 4 and ok / total < 0.4]
-    if weak and len(weak) < len(stats) and not app.worker_running():
-        names = host.t("and").join(host.PROTO_NAMES.get(p, p) for p in weak)
+    """The "these protocols are struggling" hint, shown only for genuinely dead protocols."""
+    has_working = any(ok > 0 for ok, _ in stats.values())
+    weak = [
+        p for p, (ok, total) in stats.items()
+        if (total >= 3 and ok == 0) or (total >= 6 and ok / total < 0.08)
+    ]
+    if has_working and weak and len(weak) < len(stats) and not app.worker_running():
+        labels = [host.PROTO_NAMES.get(p, p) for p in weak]
+        and_join = host.t("and")
+        if len(labels) == 1:
+            names = labels[0]
+        elif len(labels) == 2:
+            names = f"{labels[0]}{and_join}{labels[1]}"
+        else:
+            names = ", ".join(labels[:-1]) + and_join + labels[-1]
         app.lbl_tip.configure(text=host.t("tip_one" if len(weak) == 1 else "tip_many", names=names))
         app.lbl_tip.pack(fill="x", padx=16, pady=(2, 0), before=app.works_pad)
     else:

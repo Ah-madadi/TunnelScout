@@ -59,6 +59,9 @@ def open_port_dialog(app, proto):
     dialog.title(host.vis(host.t("ports_title", p=host.PROTO_NAMES[proto])))
     host.place_dialog(dialog, app, 320, 480, top=120)
     dialog.resizable(False, True)
+    tinter = getattr(host, "tint_titlebar", None)
+    if callable(tinter):
+        dialog.after(120, lambda: dialog.winfo_exists() and tinter(dialog))
 
     def set_all(value):
         for v in app.port_vars[proto].values():
@@ -132,7 +135,10 @@ def ask_profile_name(app):
                       height=34).pack(side=host.end(), padx=host.pads(0, 8))
     e.bind("<Return>", lambda _e: ok())
     d.bind("<Escape>", lambda _e: d.destroy())
-    d.after(200, e.focus_set)
+    tinter = getattr(host, "tint_titlebar", None)
+    if callable(tinter):
+        d.after(120, lambda: d.winfo_exists() and tinter(d))
+    d.after(200, lambda: d.winfo_exists() and e.winfo_exists() and e.focus_set())
 
 
 def _close_tour(app):
@@ -348,9 +354,23 @@ def open_welcome_dialog(app, startup=False, _reuse_overlay=None):
     d.resizable(False, False)
 
     def sync_overlay(_event=None):
+        if not app.winfo_viewable():
+            if overlay is not None:
+                try:
+                    if overlay.winfo_exists():
+                        overlay.withdraw()
+                except tk.TclError:
+                    pass
+            try:
+                if d.winfo_exists():
+                    d.withdraw()
+            except tk.TclError:
+                pass
+            return
         if overlay is not None:
             try:
-                if overlay.winfo_exists() and app.winfo_viewable():
+                if overlay.winfo_exists():
+                    overlay.deiconify()
                     overlay.geometry(
                         f"{app.winfo_width()}x{app.winfo_height()}+{app.winfo_rootx()}+{app.winfo_rooty()}"
                     )
@@ -359,12 +379,15 @@ def open_welcome_dialog(app, startup=False, _reuse_overlay=None):
                 pass
         try:
             if d.winfo_exists():
+                d.deiconify()
                 host.place_dialog(d, app, modal_w, modal_h, top=None)
                 d.lift()
         except tk.TclError:
             pass
 
     def keep_above(_event=None):
+        if not app.winfo_viewable():
+            return
         if overlay is not None:
             try:
                 if overlay.winfo_exists():
@@ -377,11 +400,25 @@ def open_welcome_dialog(app, startup=False, _reuse_overlay=None):
         except tk.TclError:
             pass
 
+    def hide_with_parent(_event=None):
+        if overlay is not None:
+            try:
+                if overlay.winfo_exists():
+                    overlay.withdraw()
+            except tk.TclError:
+                pass
+        try:
+            if d.winfo_exists():
+                d.withdraw()
+        except tk.TclError:
+            pass
+
     cfg_bind_id = app.bind("<Configure>", sync_overlay, add="+")
     focus_bind_id = app.bind("<FocusIn>", keep_above, add="+")
-    map_bind_id = app.bind("<Map>", keep_above, add="+")
+    map_bind_id = app.bind("<Map>", sync_overlay, add="+")
+    unmap_bind_id = app.bind("<Unmap>", hide_with_parent, add="+")
     if overlay is not None:
-        overlay.bind("<Button-1>", lambda _e: (keep_above(), d.focus_set()))
+        overlay.bind("<Button-1>", lambda _e: (keep_above(), d.winfo_exists() and d.focus_set()))
 
     shell = ctk.CTkFrame(d, fg_color=host.CARD, corner_radius=14, border_width=1, border_color=host.BORDER_2)
     shell.pack(fill="both", expand=True)
@@ -607,7 +644,12 @@ def open_welcome_dialog(app, startup=False, _reuse_overlay=None):
     ).pack(side=host.start(), padx=host.pads(14, 0))
 
     def unbind_parent():
-        for ev, bid in (("<Configure>", cfg_bind_id), ("<FocusIn>", focus_bind_id), ("<Map>", map_bind_id)):
+        for ev, bid in (
+            ("<Configure>", cfg_bind_id),
+            ("<FocusIn>", focus_bind_id),
+            ("<Map>", map_bind_id),
+            ("<Unmap>", unmap_bind_id),
+        ):
             if bid:
                 try:
                     app.unbind(ev, bid)
@@ -682,11 +724,14 @@ def open_welcome_dialog(app, startup=False, _reuse_overlay=None):
         try:
             overlay.lift()
             d.lift()
-            d.grab_set()
             d.after(15, keep_above)
         except tk.TclError:
             pass
-    d.focus_set()
+    try:
+        if d.winfo_exists():
+            d.focus_set()
+    except tk.TclError:
+        pass
     d.protocol("WM_DELETE_WINDOW", close_welcome)
     d.bind("<Escape>", lambda _e: close_welcome())
     d._unbind_parent = unbind_parent

@@ -1951,5 +1951,38 @@ def test_welcome_modal_is_frameless_and_interactive_tour_steps_cleanly(real_app,
         real_app.config_data["diagnostics_prompted"] = saved_prompted
 
 
+def test_render_tip_never_discards_working_protocols_below_40_pct(monkeypatch):
+    from test_v1_6_views import InsightsApp
+
+    app = InsightsApp(monkeypatch)
+    monkeypatch.setattr(main, "PROTO_NAMES", {"stealth": "Stealth", "wireguard": "WireGuard", "udp": "UDP", "tcp": "TCP"})
+    app.results = (
+        [{"proto": "stealth", "status": "SUCCESS" if i < 8 else "FAILURE"} for i in range(22)]
+        + [{"proto": "wireguard", "status": "SUCCESS" if i < 4 else "FAILURE"} for i in range(14)]
+        + [{"proto": "udp", "status": "FAILURE"} for _ in range(7)]
+        + [{"proto": "tcp", "status": "FAILURE"} for _ in range(11)]
+    )
+    app.render_insights()
+    tip_text = app.lbl_tip.conf.get("text", "")
+    assert "Stealth" not in tip_text
+    assert "WireGuard" not in tip_text
+    assert "UDP" in tip_text and "TCP" in tip_text
+
+
+def test_location_picker_expand_all_and_country_flags(real_app):
+    picker = main.LocationPicker(real_app, real_app.locations, set(), lambda *a: None)
+    try:
+        assert len(picker.country_items) >= 1
+        picker.toggle_expand_all()
+        assert picker._all_expanded is True
+        assert all(bool(picker.tree.item(cid, "open")) for cid in picker.country_items)
+        picker.toggle_expand_all()
+        assert picker._all_expanded is False
+        assert all(not bool(picker.tree.item(cid, "open")) for cid in picker.country_items)
+    finally:
+        picker.close()
+
+
+
 
 
