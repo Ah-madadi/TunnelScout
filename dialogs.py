@@ -355,37 +355,36 @@ def open_welcome_dialog(app, startup=False, _reuse_overlay=None):
     host.place_dialog(d, app, modal_w, modal_h, top=None, grab=False)
     d.resizable(False, False)
 
-    def sync_overlay(_event=None):
+    cfg_after = [None]
+
+    def _reposition_now():
+        cfg_after[0] = None
         if not app.winfo_viewable():
-            if overlay is not None:
-                try:
-                    if overlay.winfo_exists():
-                        overlay.withdraw()
-                except tk.TclError:
-                    pass
-            try:
-                if d.winfo_exists():
-                    d.withdraw()
-            except tk.TclError:
-                pass
             return
-        if overlay is not None:
-            try:
-                if overlay.winfo_exists():
-                    overlay.deiconify()
-                    overlay.geometry(
-                        f"{app.winfo_width()}x{app.winfo_height()}+{app.winfo_rootx()}+{app.winfo_rooty()}"
-                    )
-                    overlay.lift()
-            except tk.TclError:
-                pass
         try:
+            w = max(1, app.winfo_width())
+            h = max(1, app.winfo_height())
+            rx = app.winfo_rootx()
+            ry = app.winfo_rooty()
+            if overlay is not None and overlay.winfo_exists():
+                overlay.geometry(f"{w}x{h}+{rx}+{ry}")
             if d.winfo_exists():
-                d.deiconify()
-                host.place_dialog(d, app, modal_w, modal_h, top=None, grab=False)
-                d.lift()
+                x = rx + max(0, (w - modal_w) // 2)
+                y = ry + max(24, (h - modal_h) // 2)
+                d.geometry(f"{modal_w}x{modal_h}+{x}+{y}")
         except tk.TclError:
             pass
+
+    def sync_overlay(_event=None):
+        if cfg_after[0] is not None:
+            try:
+                app.after_cancel(cfg_after[0])
+            except Exception:
+                pass
+        try:
+            cfg_after[0] = app.after(20, _reposition_now)
+        except Exception:
+            cfg_after[0] = None
 
     def keep_above(_event=None):
         if not app.winfo_viewable():
@@ -402,22 +401,7 @@ def open_welcome_dialog(app, startup=False, _reuse_overlay=None):
         except tk.TclError:
             pass
 
-    def hide_with_parent(_event=None):
-        if overlay is not None:
-            try:
-                if overlay.winfo_exists():
-                    overlay.withdraw()
-            except tk.TclError:
-                pass
-        try:
-            if d.winfo_exists():
-                d.withdraw()
-        except tk.TclError:
-            pass
-
     cfg_bind_id = app.bind("<Configure>", sync_overlay, add="+")
-    map_bind_id = app.bind("<Map>", sync_overlay, add="+")
-    unmap_bind_id = app.bind("<Unmap>", hide_with_parent, add="+")
     if overlay is not None:
         overlay.bind("<Button-1>", lambda _e: (keep_above(), d.winfo_exists() and d.focus_set()))
 
@@ -645,16 +629,17 @@ def open_welcome_dialog(app, startup=False, _reuse_overlay=None):
     ).pack(side=host.start(), padx=host.pads(14, 0))
 
     def unbind_parent():
-        for ev, bid in (
-            ("<Configure>", cfg_bind_id),
-            ("<Map>", map_bind_id),
-            ("<Unmap>", unmap_bind_id),
-        ):
-            if bid:
-                try:
-                    app.unbind(ev, bid)
-                except Exception:
-                    pass
+        if cfg_after[0] is not None:
+            try:
+                app.after_cancel(cfg_after[0])
+            except Exception:
+                pass
+            cfg_after[0] = None
+        if cfg_bind_id:
+            try:
+                app.unbind("<Configure>", cfg_bind_id)
+            except Exception:
+                pass
 
     def close_welcome():
         opted_in = bool(diag_var.get())

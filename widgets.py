@@ -559,13 +559,13 @@ class LocationPicker(ctk.CTkToplevel):
         for iid, keys in self.item_keys.items():
             n = sum(k in self.selected for k in keys)
             if iid in self.country_items:
-                mark = "✓" if n == len(keys) else "◐" if n else "○"
+                mark = "●" if n == len(keys) else "◐" if n else "○"
                 count = f"{n}/{len(keys)}" if n else str(len(keys))
                 text = f"{mark}  {count}  " if host.i18n.RTL else f"{count:>5}   {mark}  "
                 self.tree.item(iid, values=(text,), tags=("country", "on") if n else ("country",))
             else:
                 base_tag = row_tags.get(iid, "server")
-                mark = "✓" if n else "○"
+                mark = "●" if n else "○"
                 self.tree.item(
                     iid, values=(f"{mark}  " if host.i18n.RTL else f"{mark}  ",),
                     tags=(base_tag, "on") if n else (base_tag,),

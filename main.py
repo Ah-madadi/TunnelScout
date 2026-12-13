@@ -824,13 +824,8 @@ class App(ctk.CTk):
             and not os.environ.get("PYTEST_CURRENT_TEST")
             and "--smoke-test" not in sys.argv
         )
-        self._alpha_veiled = False
         if not os.environ.get("PYTEST_CURRENT_TEST") and "--smoke-test" not in sys.argv:
-            try:
-                self.attributes("-alpha", 0.0)
-                self._alpha_veiled = True
-            except Exception:
-                pass
+            self.withdraw()
         init_fonts(self)
         try:
             self.scale = ctk.ScalingTracker.get_window_scaling(self)
@@ -958,14 +953,11 @@ class App(ctk.CTk):
         self.after(1000, self._tick)
         self._welcome_after = None
         self._tint_self = lambda: tint_titlebar(self)
+        if not os.environ.get("PYTEST_CURRENT_TEST") and "--smoke-test" not in sys.argv:
+            self.update_idletasks()
+            self.deiconify()
         tint_titlebar(self)
         self.after(240, lambda: tint_titlebar(self))
-        if self._alpha_veiled:
-            try:
-                self.update()
-                self.attributes("-alpha", 1.0)
-            except Exception:
-                pass
         if self._startup_welcome:
             self.open_welcome_dialog(startup=True)
 
@@ -1409,17 +1401,19 @@ class App(ctk.CTk):
         self._version_text = t("tagline", v=APP_VERSION)
         bind_click([self.lbl_version], self.check_updates_manual)
         Tooltip(self.lbl_version, t("check_updates_tip"))
-        btn = icon_button(head, "menu" if i18n.RTL else "collapse", self.toggle_sidebar, size=28,
-                          fg_color="transparent", border_color=SIDEBAR)
-        btn.grid(row=0, column=gcol(2, 3))
-        Tooltip(btn, t("hide_panel_tip"))
+        head_actions = frame(head)
+        head_actions.grid(row=0, column=gcol(2, 3), sticky=a_end())
         self.btn_welcome = ctk.CTkButton(
-            head, text="★", width=28, height=22, corner_radius=7, font=sans(11, True),
-            fg_color=INPUT, hover_color=ACCENT_SOFT, border_width=1, border_color=BORDER_2,
+            head_actions, text="★", width=28, height=28, corner_radius=7, font=sans(12, True),
+            fg_color="transparent", hover_color=HOVER, border_width=0,
             text_color=ACCENT, command=lambda: self.open_welcome_dialog(startup=False),
         )
-        self.btn_welcome.grid(row=1, column=gcol(2, 3), pady=(2, 0))
+        self.btn_welcome.pack(side=start(), padx=pads(0, 4))
         Tooltip(self.btn_welcome, t("welcome_open_tip"))
+        btn = icon_button(head_actions, "menu" if i18n.RTL else "collapse", self.toggle_sidebar, size=28,
+                          fg_color="transparent", border_color=SIDEBAR)
+        btn.pack(side=start())
+        Tooltip(btn, t("hide_panel_tip"))
         self.build_update_bar(head)
 
         scroll = ctk.CTkScrollableFrame(side, fg_color="transparent", corner_radius=0,
@@ -3224,12 +3218,10 @@ class App(ctk.CTk):
             if not hwnd:
                 return
             user32 = ctypes.windll.user32
-            top_hwnd = user32.GetParent(hwnd) or hwnd
-            for h in dict.fromkeys((hwnd, top_hwnd)):
-                user32.SendMessageW(h, 0x000B, 1 if enabled else 0, 0)
-                if enabled:
-                    # RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW
-                    user32.RedrawWindow(h, None, None, 0x0001 | 0x0004 | 0x0400 | 0x0080 | 0x0100)
+            user32.SendMessageW(hwnd, 0x000B, 1 if enabled else 0, 0)
+            if enabled:
+                # RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW (never erase outer frame!)
+                user32.RedrawWindow(hwnd, None, None, 0x0001 | 0x0080 | 0x0100)
         except Exception:
             pass
 
