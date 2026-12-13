@@ -83,6 +83,16 @@ def arm_watchdog(app, host, route):
     wd_mod = getattr(host, "_watchdog", _watchdog)
     log_offset = diag_mod.client_log_offset() if hasattr(diag_mod, "client_log_offset") else (0, 0)
 
+    def _route_label(route_obj):
+        if not isinstance(route_obj, dict):
+            return ""
+        return (
+            f"{host.loc_name(route_obj.get('city', ''), route_obj.get('node', ''))}"
+            f" · {route_obj.get('proto', '')}:{route_obj.get('port', '')}"
+        ).strip(" ·:")
+
+    last_event = {"kind": None}
+
     def check_fn():
         if app.worker_running():
             return True
@@ -92,6 +102,11 @@ def arm_watchdog(app, host, route):
             return False
         host_name = app.entry_ping_host.get().strip() or "1.1.1.1"
         res, _err = app.worker.pinger.run(host_name, 3, reply_timeout_ms=2500)
+        if isinstance(res, dict) and (res.get("loss") or 0.0) < 67.0:
+            return True
+        # ICMP blocked or >=67% loss: verify actual HTTPS reachability so zombie tunnels fail cleanly.
+        if hasattr(net_mod, "probe_https"):
+            return bool(net_mod.probe_https(timeout=3.0).get("ok"))
         return bool(res)
 
     def status_fn():
@@ -112,6 +127,7 @@ def arm_watchdog(app, host, route):
         return "ok"
 
     def net_check_fn():
+        info = {}
         try:
             info = app.worker.read_full_status(retries=0)
             if "no internet" in (info.get("connection") or "").lower():
@@ -119,12 +135,25 @@ def arm_watchdog(app, host, route):
             if (info.get("internet") or "").strip().lower() in ("no", "offline", "disconnected"):
                 return False
         except Exception:
-            pass
+            info = {}
         try:
             fp, _ = net_mod.network_fingerprint()
-            return bool(fp)
+            if not fp:
+                return False
         except Exception:
-            return True
+            pass
+        # If the tunnel is down and Windscribe's firewall isn't blocking external traffic,
+        # confirm real upstream reachability rather than trusting a local Wi-Fi router MAC alone.
+        fw_on = (info.get("firewall") or "").strip().lower() == "on"
+        if info and not info.get("connected") and not fw_on and hasattr(app.worker, "pinger"):
+            host_name = app.entry_ping_host.get().strip() or "1.1.1.1"
+            res, _ = app.worker.pinger.run(host_name, 1, reply_timeout_ms=1500)
+            if res:
+                return True
+            if hasattr(net_mod, "probe_https"):
+                return bool(net_mod.probe_https(timeout=2.5).get("ok"))
+            return False
+        return True
 
     def candidates_fn():
         fp = ""
@@ -132,31 +161,49 @@ def arm_watchdog(app, host, route):
             fp, _ = net_mod.network_fingerprint()
         except Exception:
             fp = ""
-        rows = app.worker.db.fetch_best_for_network(fp) if hasattr(app.worker.db, "fetch_best_for_network") else []
-        return rows or diag_mod.rank_best_routes(app.results)
+        rows = app.worker.db.fetch_best_for_network(fp, limit=100) if hasattr(app.worker.db, "fetch_best_for_network") else []
+        ranked = diag_mod.rank_best_routes(app.results, per_country=False)
+        merged = []
+        seen = set()
+        for row in list(rows or []) + list(ranked or []):
+            rid = wd_mod.route_id(row)
+            if rid is None or rid in seen:
+                continue
+            seen.add(rid)
+            merged.append(row)
+        return merged
 
     def on_failover(next_route):
+        fail_kind = last_event["kind"]
+
         def _switch():
-            label = (
-                f"{host.loc_name(next_route.get('city', ''), next_route.get('node', ''))}"
-                f" · {next_route.get('proto')}:{next_route.get('port')}"
-            )
-            # Carry retried/failed route memory across the watchdog's own reconnect so stage 3
-            # escalates to a healthy backup server instead of looping on the same route forever.
+            label = _route_label(next_route)
+            # Carry retried/failed route and original server memory across watchdog reconnects.
             app._wd_handoff = {
                 "retried": set(getattr(wd, "_retried_same", ())),
                 "failed": set(getattr(wd, "_failed_keys", ())),
+                "original": dict(getattr(wd, "_original", None) or route),
                 "at": time.monotonic(),
             }
             app._wd_connecting = True
-            if hasattr(app, "log_message"):
-                app.log_message(f"Auto-failover watchdog: tunnel stalled; switching to {label}.", "WARN")
-            app.toast(host.t("watchdog_switched", route=label), "warn", ms=4500)
+            if fail_kind == "reconnect_same":
+                if hasattr(app, "log_message"):
+                    app.log_message(f"Auto-failover watchdog: retrying {label} once before switching.", "WARN")
+                app.toast(host.t("watchdog_retrying_same", route=label), "warn", ms=3800)
+            elif fail_kind == "net_restored":
+                if hasattr(app, "log_message"):
+                    app.log_message(f"Auto-failover watchdog: internet restored; reconnecting to {label}.", "INFO")
+                app.toast(host.t("watchdog_net_restored", route=label), "info", ms=4000)
+            else:
+                if hasattr(app, "log_message"):
+                    app.log_message(f"Auto-failover watchdog: tunnel stalled; switching to {label}.", "WARN")
+                app.toast(host.t("watchdog_switched", route=label), "warn", ms=4500)
             app.connect_result(next_route)
 
         app.post(_switch)
 
-    def on_event(kind, _payload):
+    def on_event(kind, payload):
+        last_event["kind"] = kind
         if kind == "manual_disconnect":
             def _disarm_ui():
                 app._disarm_watchdog()
@@ -167,6 +214,20 @@ def arm_watchdog(app, host, route):
                 app.toast(host.t("watchdog_manual_disarmed"), "info", ms=3500)
 
             app.post(_disarm_ui)
+        elif kind == "waiting_for_net":
+            def _wait_ui():
+                if hasattr(app, "log_message"):
+                    app.log_message("Auto-failover watchdog: base internet offline; waiting for recovery.", "WARN")
+                app.toast(host.t("watchdog_waiting_net"), "warn", ms=4000)
+
+            app.post(_wait_ui)
+        elif kind == "no_fallback":
+            def _exhaust_ui():
+                if hasattr(app, "log_message"):
+                    app.log_message("Auto-failover watchdog: no healthy backup route left in this country.", "WARN")
+                app.toast(host.t("watchdog_exhausted"), "warn", ms=4500)
+
+            app.post(_exhaust_ui)
 
     wd = wd_mod.TunnelWatchdog(
         check_fn=check_fn,
@@ -178,13 +239,18 @@ def arm_watchdog(app, host, route):
         allow_country_switch=False,
     )
     handoff = app.__dict__.pop("_wd_handoff", None)
+    handoff_orig = None
     if isinstance(handoff, dict) and (time.monotonic() - float(handoff.get("at", 0))) < 600:
         if hasattr(wd, "_retried_same"):
             wd._retried_same.update(handoff.get("retried") or ())
         if hasattr(wd, "_failed_keys"):
             wd._failed_keys.update(handoff.get("failed") or ())
+        handoff_orig = handoff.get("original")
     app._watchdog = wd
-    wd.start(current_route=dict(route))
+    try:
+        wd.start(current_route=dict(route), original_route=handoff_orig)
+    except TypeError:
+        wd.start(current_route=dict(route))
 
 
 def switch_faster_route(app, host):

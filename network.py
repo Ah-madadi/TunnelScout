@@ -74,6 +74,7 @@ class ConfigManager:
             "minimize_to_tray": False,
             "parallel_workers": 1,
             "watchdog_enabled": False,
+            "minimize_windscribe": True,
             "high_contrast": False,
             "show_free": False,
             "show_favourites": False,
@@ -452,48 +453,62 @@ def network_fingerprint():
     return "|".join(parts), local_ip or gateway
 
 
+def probe_https(probe_url="https://www.gstatic.com/generate_204", timeout=3.5):
+    """Lightweight HTTPS reachability check through the active route (204/2xx/3xx)."""
+    headers = {"User-Agent": "TunnelScout/1.8"}
+    t1 = time.monotonic()
+    try:
+        req = urllib.request.Request(probe_url, headers=headers)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            code = getattr(resp, "status", 204)
+            ttfb_ms = (time.monotonic() - t1) * 1000.0
+            if 200 <= code < 400:
+                return {"ok": True, "mbps": None, "ttfb_ms": round(ttfb_ms, 1), "error": ""}
+    except Exception as e:
+        return {"ok": False, "mbps": None, "ttfb_ms": None, "error": str(e)}
+    return {"ok": False, "mbps": None, "ttfb_ms": None, "error": "unexpected HTTP status"}
+
+
 def measure_tunnel_quality(
-    speed_url="https://speed.cloudflare.com/__down?bytes=350000",
+    speed_url="https://speed.cloudflare.com/__down?bytes=1000000",
     probe_url="https://www.gstatic.com/generate_204",
     timeout=7.0,
 ):
     """Measure real HTTPS connectivity and download throughput (Mbps) through the active tunnel."""
-    headers = {"User-Agent": "TunnelScout/1.7"}
+    headers = {"User-Agent": "TunnelScout/1.8"}
     t0 = time.monotonic()
+    total = 0
+    t_body = None
     try:
         req = urllib.request.Request(speed_url, headers=headers)
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             t_body = time.monotonic()
             ttfb_ms = (t_body - t0) * 1000.0
-            total = 0
-            while total < 400000:
+            while total < 1_200_000:
                 chunk = resp.read(32768)
                 if not chunk:
                     break
                 total += len(chunk)
         # Measure body transfer separately from DNS/TCP/TLS handshake latency (TTFB)
-        # so high-RTT tunnels don't artificially fail small throughput probes.
+        # so high-RTT tunnels don't artificially fail throughput probes.
         elapsed = max(0.05, time.monotonic() - t_body)
         mbps = (total * 8.0) / (elapsed * 1_000_000.0)
         if total > 0:
             return {"ok": True, "mbps": round(mbps, 2), "ttfb_ms": round(ttfb_ms, 1), "error": ""}
-    except Exception as primary_err:
-        err_msg = str(primary_err)
-    else:
         err_msg = "empty response"
+    except Exception as primary_err:
+        if total > 0 and t_body is not None:
+            elapsed = max(0.05, time.monotonic() - t_body)
+            ttfb_ms = (t_body - t0) * 1000.0
+            mbps = (total * 8.0) / (elapsed * 1_000_000.0)
+            return {"ok": True, "mbps": round(mbps, 2), "ttfb_ms": round(ttfb_ms, 1), "error": ""}
+        err_msg = str(primary_err)
 
     # Fallback lightweight 204 check so a blocked speedtest CDN alone does not condemn a working route.
-    t1 = time.monotonic()
-    try:
-        req2 = urllib.request.Request(probe_url, headers=headers)
-        with urllib.request.urlopen(req2, timeout=min(4.0, timeout)) as resp2:
-            code = getattr(resp2, "status", 204)
-            ttfb_ms = (time.monotonic() - t1) * 1000.0
-            if 200 <= code < 400:
-                return {"ok": True, "mbps": None, "ttfb_ms": round(ttfb_ms, 1), "error": ""}
-    except Exception as fallback_err:
-        return {"ok": False, "mbps": None, "ttfb_ms": None, "error": str(fallback_err)}
-    return {"ok": False, "mbps": None, "ttfb_ms": None, "error": err_msg}
+    fallback = probe_https(probe_url=probe_url, timeout=min(4.0, timeout))
+    if fallback["ok"]:
+        return fallback
+    return {"ok": False, "mbps": None, "ttfb_ms": None, "error": fallback["error"] or err_msg}
 
 
 def fetch_coarse_isp_info(timeout=3.0):

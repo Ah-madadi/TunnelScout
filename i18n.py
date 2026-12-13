@@ -244,6 +244,13 @@ STRINGS = {
     "opt_watchdog_tip": {"en": "Watch the tunnel and move to the next working route by itself if it drops.",
                          "fa": "تونل را زیر نظر می‌گیرد و در صورت قطع شدن، خودکار به مسیر سالم بعدی می‌رود.",
                          "ru": "Следит за туннелем и сам переключается на следующий рабочий маршрут при обрыве."},
+    "opt_min_windscribe": {"en": "Minimize Windscribe window", "fa": "مینیمایز خودکار Windscribe",
+                           "ru": "Сворачивать окно Windscribe"},
+    "opt_min_windscribe_tip": {
+        "en": "Automatically minimize the Windscribe window so TunnelScout stays your main control panel.",
+        "fa": "پنجره Windscribe به‌صورت خودکار مینیمایز می‌شود تا کنترل اصلی روی TunnelScout بماند.",
+        "ru": "Автоматически сворачивает окно Windscribe, оставляя главным окном TunnelScout.",
+    },
     "opt_parallel_workers": {"en": "Parallel Docker workers", "fa": "تست موازی با Docker",
                              "ru": "Параллельные воркеры Docker"},
     "opt_parallel_tip": {"en": "Run tests in several Docker containers at once. Needs a working Docker install.",
@@ -830,6 +837,26 @@ STRINGS = {
         "en": "Windscribe disconnected manually — auto-failover paused for this session.",
         "fa": "اتصال دستی در Windscribe قطع شد — جابه‌جایی خودکار متوقف گردید.",
         "ru": "Отключено вручную в Windscribe — автопереключение остановлено.",
+    },
+    "watchdog_waiting_net": {
+        "en": "Base internet is offline — watchdog paused until connection returns.",
+        "fa": "اینترنت پایه قطع شده است — پایش مسیر تا بازگشت اینترنت متوقف شد.",
+        "ru": "Базовый интернет отключён — наблюдатель на паузе до восстановления связи.",
+    },
+    "watchdog_net_restored": {
+        "en": "Internet restored — reconnecting to {route}",
+        "fa": "اینترنت وصل شد — اتصال مجدد به {route}",
+        "ru": "Интернет восстановлен — переподключение к {route}",
+    },
+    "watchdog_retrying_same": {
+        "en": "Tunnel stalled — retrying {route} once before switching",
+        "fa": "تونل قطع شد — تلاش مجدد روی {route} پیش از تغییر سرور",
+        "ru": "Туннель завис — повтор {route} перед переключением",
+    },
+    "watchdog_exhausted": {
+        "en": "No healthy backup route left in this country",
+        "fa": "مسیر جایگزین سالمی در این کشور باقی نمانده است",
+        "ru": "В этой стране больше нет здоровых резервных маршрутов",
     },
     "next_faster": {"en": "Switch faster", "fa": "مسیر سریع‌تر", "ru": "Быстрее"},
     "next_faster_tip": {

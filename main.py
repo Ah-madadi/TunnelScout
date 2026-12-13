@@ -411,6 +411,7 @@ SWITCH_SETTINGS = (
     ("sw_quality_check", "quality_check"),
     ("sw_tray", "minimize_to_tray"),
     ("sw_watchdog", "watchdog_enabled"),
+    ("sw_min_windscribe", "minimize_windscribe"),
 )
 
 
@@ -958,6 +959,8 @@ class App(ctk.CTk):
             self.deiconify()
         tint_titlebar(self)
         self.after(240, lambda: tint_titlebar(self))
+        if not os.environ.get("PYTEST_CURRENT_TEST") and "--smoke-test" not in sys.argv:
+            self.after(900, self._maybe_minimize_windscribe)
         if self._startup_welcome:
             self.open_welcome_dialog(startup=True)
 
@@ -1510,6 +1513,8 @@ class App(ctk.CTk):
         self.sw_tray = self.make_switch(scroll, t("opt_tray"), t("opt_tray_tip"))
         self.sw_watchdog = self.make_switch(scroll, t("opt_watchdog"), t("opt_watchdog_tip"),
                                             command=self.on_watchdog_toggle)
+        self.sw_min_windscribe = self.make_switch(scroll, t("opt_min_windscribe"), t("opt_min_windscribe_tip"),
+                                                 command=self.on_min_windscribe_toggle)
 
         self.btn_timing = ctk.CTkButton(scroll, text="", anchor=a_start(), height=30, fg_color="transparent",
                                         hover_color=HOVER, text_color=TEXT_2, font=sans(12),
@@ -3828,6 +3833,9 @@ class App(ctk.CTk):
             return
 
         self.save_all_config()
+        min_ws = getattr(type(self), "_maybe_minimize_windscribe", None)
+        if callable(min_ws):
+            min_ws(self)
         if not skip_prompt and not starred_run and not resume and not unreadable:
             self.worker.db.clear_db()
         # A starred run never clears the database: it is a health check, and the rows it writes replace
@@ -3957,6 +3965,9 @@ class App(ctk.CTk):
             refresh_ws = getattr(type(self), "refresh_windscribe_state", None) or self.__dict__.get("refresh_windscribe_state")
             if callable(refresh_ws):
                 self.refresh_windscribe_state(delay_ms=400)
+            min_ws = getattr(type(self), "_maybe_minimize_windscribe", None)
+            if callable(min_ws):
+                min_ws(self)
         else:
             self.log_message("Job finished.", "HEADER")
             if not stopped and self.results:
@@ -4036,12 +4047,29 @@ class App(ctk.CTk):
             refresh_ws = getattr(type(self), "refresh_windscribe_state", None) or self.__dict__.get("refresh_windscribe_state")
             if callable(refresh_ws):
                 self.refresh_windscribe_state(delay_ms=400)
+            min_ws = getattr(type(self), "_maybe_minimize_windscribe", None)
+            if callable(min_ws):
+                min_ws(self)
         else:
             self.toast(t("could_not_connect", w=where, r=route), "error")
         self.render_hero()
 
     def on_watchdog_toggle(self):
         _connection_ops.on_watchdog_toggle(self)
+
+    def on_min_windscribe_toggle(self):
+        self._maybe_minimize_windscribe()
+
+    def _maybe_minimize_windscribe(self):
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            return
+        sw = self.__dict__.get("sw_min_windscribe")
+        if sw is None or not sw.get():
+            return
+        w = self.__dict__.get("worker")
+        fn = getattr(w, "minimize_windscribe_gui", None)
+        if callable(fn):
+            threading.Thread(target=fn, daemon=True).start()
 
     def _sync_quality_ui(self):
         """Shows or hides Speed telemetry in both Hero and live phase bars to match Quality check."""

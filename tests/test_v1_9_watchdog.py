@@ -414,3 +414,148 @@ def test_watchdog_preserves_retried_history_across_reconnect_and_clears_on_manua
     connection_ops.connect_result(app, main, miami)
     assert app._wd_handoff is None
 
+
+def test_watchdog_no_fallback_emits_once_and_preserves_original_across_handoff():
+    events = []
+    wd = watchdog.TunnelWatchdog(
+        check_fn=lambda: False,
+        candidates_fn=lambda: [],
+        on_failover=lambda _r: None,
+        on_event=lambda k, p: events.append((k, p)),
+        retry_same_once=False,
+        max_failures=1,
+        cooldown_sec=0.0,
+    )
+    orig = {"city": "Zurich", "node": "Alphorn", "country": "Switzerland", "proto": "udp", "port": 443}
+    backup = {"city": "Zurich", "node": "Alphorn", "country": "Switzerland", "proto": "stealth", "port": 443}
+    wd.start(current_route=backup, original_route=orig)
+    try:
+        assert wd._original == orig
+        assert wd.run_once() == "exhausted"
+        assert wd.run_once() == "exhausted"
+        assert sum(1 for k, _ in events if k == "no_fallback") == 1
+    finally:
+        wd.stop()
+
+
+def test_arm_watchdog_zombie_loss_net_outage_and_events(monkeypatch):
+    import connection_ops
+    import network as _net
+
+    captured = {}
+    logs = []
+    toasts = []
+
+    class FakeWD:
+        def __init__(self, **kw):
+            captured.update(kw)
+            self._retried_same = set()
+            self._failed_keys = set()
+            self._original = None
+
+        def start(self, current_route=None, original_route=None):
+            captured["started"] = (current_route, original_route)
+
+        def stop(self):
+            pass
+
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr(connection_ops._watchdog, "TunnelWatchdog", FakeWD)
+    monkeypatch.setattr(_net, "network_fingerprint", lambda: ("aa:bb:cc:dd:ee:ff", "192.168.1.1"))
+    monkeypatch.setattr(_net, "probe_https", lambda timeout=3.0: {"ok": False, "mbps": None, "ttfb_ms": None, "error": "down"})
+
+    status_box = [{"connected": True, "connection": "Connected", "firewall": "off"}]
+    ping_box = [({"avg": 200.0, "min": 180.0, "max": 220.0, "loss": 67.0}, None)]
+
+    class StubApp:
+        def __init__(self):
+            self.sw_watchdog = type("SW", (), {"get": lambda _s: 1})()
+            self.entry_ping_host = type("E", (), {"get": lambda _s: "1.1.1.1"})()
+            self.results = []
+            self.worker = type("W", (), {
+                "read_full_status": lambda _s, retries=0: dict(status_box[0]),
+                "pinger": type("P", (), {"run": lambda _s, *a, **k: ping_box[0]})(),
+                "db": object(),
+            })()
+
+        def worker_running(self):
+            return False
+
+        def _disarm_watchdog(self):
+            pass
+
+        def post(self, fn, *a, **k):
+            fn(*a, **k)
+
+        def log_message(self, msg, kind="INFO"):
+            logs.append((kind, msg))
+
+        def toast(self, msg, kind="info", ms=3000):
+            toasts.append((kind, msg))
+
+        def connect_result(self, route):
+            pass
+
+    app = StubApp()
+    route = {"city": "Detroit", "node": "Coney Dog", "country": "US East", "proto": "udp", "port": 54783}
+    connection_ops.arm_watchdog(app, main, route)
+
+    # 67% ping loss with failed HTTPS fails health check (zombie tunnel); 0% loss passes.
+    assert captured["check_fn"]() is False
+    ping_box[0] = ({"avg": 120.0, "min": 100.0, "max": 140.0, "loss": 0.0}, None)
+    assert captured["check_fn"]() is True
+
+    # Disconnected + firewall off + ping/HTTPS down must report base internet DOWN even when router MAC exists.
+    status_box[0] = {"connected": False, "connection": "Disconnected", "firewall": "off"}
+    ping_box[0] = (None, "timed out")
+    assert captured["net_check_fn"]() is False
+
+    # Waiting/exhausted events reach log and toast.
+    captured["on_event"]("waiting_for_net", route)
+    captured["on_event"]("no_fallback", route)
+    assert any("base internet offline" in m.lower() for _, m in logs)
+    assert any("no healthy backup" in m.lower() for _, m in logs)
+    assert len(toasts) >= 2
+
+
+def test_measure_tunnel_quality_keeps_partial_bytes_on_slow_timeout(monkeypatch):
+    import network as _net
+
+    clock = iter([10.0, 10.2, 13.2])  # 3.0s transfer before read timeout
+    monkeypatch.setattr(_net.time, "monotonic", lambda: next(clock))
+
+    class SlowPartialResp:
+        def __init__(self):
+            self.calls = 0
+
+        def read(self, _n=-1):
+            self.calls += 1
+            if self.calls == 1:
+                return b"x" * 75_000  # 0.20 Mbps over 3.0s
+            raise TimeoutError("timed out mid-stream")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(_net.urllib.request, "urlopen", lambda req, timeout=7.0: SlowPartialResp())
+    res = _net.measure_tunnel_quality()
+    assert res["ok"] is True
+    assert res["mbps"] == 0.2
+
+
+def test_min_windscribe_switch_persists_and_stays_live():
+    import job_ops
+    from test_v1_7_6_ui_and_network_key import LockedApp
+
+    assert main.ConfigManager.default_settings()["minimize_windscribe"] is True
+    assert ("sw_min_windscribe", "minimize_windscribe") in main.SWITCH_SETTINGS
+    assert "sw_min_windscribe" not in job_ops.LOCKED_SWITCHES
+    app = LockedApp()
+    app.sw_min_windscribe = type(app.sw_tray)()
+    app.set_settings_locked(True)
+    assert app.sw_min_windscribe.state == "normal"
+
+

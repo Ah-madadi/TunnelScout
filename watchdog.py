@@ -101,6 +101,7 @@ class TunnelWatchdog:
         self._failed_keys = set()
         self._retried_same = set()
         self._waiting_for_net = False
+        self._exhausted_emitted = False
         self._last_failover_at = -1e9
 
     @property
@@ -115,6 +116,7 @@ class TunnelWatchdog:
             if net_fp is not None:
                 self._net_fp = net_fp
             self._failures = 0
+            self._exhausted_emitted = False
 
     def reset_failures(self):
         with self._lock:
@@ -122,21 +124,25 @@ class TunnelWatchdog:
             self._failed_keys.clear()
             self._retried_same.clear()
             self._waiting_for_net = False
+            self._exhausted_emitted = False
 
-    def start(self, current_route=None, net_fp=""):
+    def start(self, current_route=None, net_fp="", original_route=None):
         with self._lock:
             if self.running:
                 if current_route is not None:
-                    self._original = current_route
+                    self._original = original_route or current_route
                     self.set_current_route(current_route, net_fp=net_fp)
                 return False
             self._stop.clear()
             if current_route is not None:
                 self._current = current_route
-                self._original = current_route
+                self._original = original_route or current_route
+            elif original_route is not None:
+                self._original = original_route
             self._net_fp = net_fp or ""
             self._failures = 0
             self._waiting_for_net = False
+            self._exhausted_emitted = False
             self._thread = threading.Thread(target=self._loop, name="TunnelWatchdog", daemon=True)
             self._thread.start()
             return True
@@ -209,6 +215,7 @@ class TunnelWatchdog:
 
         with self._lock:
             if healthy:
+                self._exhausted_emitted = False
                 if self._failures:
                     self._failures = 0
                     self._emit("recovered", self._current)
@@ -247,8 +254,11 @@ class TunnelWatchdog:
                     allow_country_switch=self.allow_country_switch,
                 )
                 if nxt is None:
-                    self._emit("no_fallback", self._current)
+                    if not self._exhausted_emitted:
+                        self._exhausted_emitted = True
+                        self._emit("no_fallback", self._current)
                     return "exhausted"
+                self._exhausted_emitted = False
                 self._last_failover_at = now
                 self._failures = 0
                 self._current = nxt

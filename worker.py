@@ -400,6 +400,46 @@ class WindscribeWorker:
         out = host.subprocess.run(["pgrep", "-f", "Windscribe"], capture_output=True, text=True).stdout
         return bool(out.strip())
 
+    @staticmethod
+    def minimize_windscribe_gui():
+        """Minimizes visible Windscribe Desktop GUI windows on Windows so TunnelScout stays primary."""
+        if not getattr(host, "IS_WINDOWS", False) or host.os.environ.get("PYTEST_CURRENT_TEST"):
+            return False
+        try:
+            import ctypes
+            import ctypes.wintypes as wt
+            res = host.subprocess.run(
+                ["tasklist", "/FI", "IMAGENAME eq Windscribe.exe", "/FO", "CSV", "/NH"],
+                capture_output=True, text=True, errors="replace", timeout=3,
+                **host.hidden_process_kwargs(),
+            )
+            pids = set()
+            for line in (res.stdout or "").splitlines():
+                parts = [p.strip('" ') for p in line.split(",")]
+                if len(parts) >= 2 and parts[0].lower() == "windscribe.exe" and parts[1].isdigit():
+                    pids.add(int(parts[1]))
+            if not pids:
+                return False
+            user32 = ctypes.windll.user32
+            minimized = False
+
+            def _enum_cb(hwnd, _lp):
+                nonlocal minimized
+                if not user32.IsWindowVisible(hwnd):
+                    return True
+                pid = wt.DWORD()
+                user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                if pid.value in pids and not user32.IsIconic(hwnd):
+                    user32.ShowWindow(hwnd, 6)  # SW_MINIMIZE
+                    minimized = True
+                return True
+
+            cb_type = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+            user32.EnumWindows(cb_type(_enum_cb), 0)
+            return minimized
+        except Exception:
+            return False
+
     def wait_until_accepts_connect(self, target, route, attempts=5, probe_seconds=6):
         """True once a connect request actually takes effect after a restart.
 
@@ -469,7 +509,10 @@ class WindscribeWorker:
 
         try:
             if host.IS_WINDOWS:
-                host.subprocess.Popen([gui], **host.hidden_process_kwargs())
+                si = host.subprocess.STARTUPINFO()
+                si.dwFlags |= host.subprocess.STARTF_USESHOWWINDOW
+                si.wShowWindow = 7  # SW_SHOWMINNOACTIVE
+                host.subprocess.Popen([gui], startupinfo=si, **host.hidden_process_kwargs())
             else:
                 host.subprocess.Popen([gui])
         except OSError as e:
@@ -486,6 +529,7 @@ class WindscribeWorker:
             code, out = self.run_cli(["status"], timeout=10)
             if code != -1 and self.is_disconnected_output(out):
                 self.log("Windscribe is answering again.", "SUCCESS")
+                self.minimize_windscribe_gui()
                 return True
         self.log("Windscribe did not come back in time.", "FAILURE")
         return False
@@ -1121,6 +1165,10 @@ class WindscribeWorker:
                                         self.phase(self.SPEED, "done", None, f"{speed_mbps:.1f} {host.t('mbps')}")
                                         self.log(f"Quality check: {speed_mbps:.2f} Mbps "
                                                  f"(TTFB {ttfb_ms:.0f} ms)", "INFO")
+                                    else:
+                                        self.phase(self.SPEED, "done", None, "HTTPS OK")
+                                        self.log(f"Quality check: HTTPS reachable (TTFB {(ttfb_ms or 0.0):.0f} ms)",
+                                                 "INFO")
                                 else:
                                     self.phase(self.SPEED, "fail", None, host.t("no_https"))
                             else:
