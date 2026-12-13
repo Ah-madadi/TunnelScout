@@ -1989,6 +1989,61 @@ def test_location_picker_expand_all_and_country_flags(real_app):
         picker.close()
 
 
+def test_rail_icons_perform_distinct_actions_and_redraw_is_balanced(real_app):
+    was_open = real_app.sidebar_open
+    was_timing = real_app.timing_open
+    leaked_toggle = real_app.__dict__.pop("toggle_sidebar", None)
+    leaked_picker = real_app.__dict__.pop("open_location_picker", None)
+    try:
+        if real_app.sidebar_open:
+            real_app.toggle_sidebar()
+        assert real_app.sidebar_open is False
+
+        # Locations rail button opens the picker directly without expanding the sidebar drawer.
+        real_app.rail_buttons["globe"].invoke()
+        picker = real_app.__dict__.get("_picker")
+        assert picker is not None and picker.winfo_exists()
+        assert real_app.sidebar_open is False
+        picker.destroy()
+        real_app._picker = None
+
+        # Protocols rail button expands the drawer and scrolls to the Protocols header.
+        real_app.rail_buttons["list"].invoke()
+        assert real_app.sidebar_open is True
+        y_top, _ = real_app.sidebar_scroll._parent_canvas.yview()
+        assert y_top > 0.05
+
+        # Sliders rail button expands the drawer, opens Ping & timing, and scrolls to bottom.
+        real_app.toggle_sidebar()
+        real_app.rail_buttons["sliders"].invoke()
+        assert real_app.sidebar_open is True
+        assert real_app.timing_open is True
+        _, y_bot = real_app.sidebar_scroll._parent_canvas.yview()
+        assert y_bot == 1.0
+
+        # Nested Win32 redraw guards never leak a non-zero pause count.
+        assert real_app.__dict__.get("_redraw_depth", 0) == 0
+    finally:
+        picker = real_app.__dict__.get("_picker")
+        if picker is not None:
+            try:
+                picker.destroy()
+            except Exception:
+                pass
+            real_app._picker = None
+        if real_app.timing_open != was_timing:
+            real_app.toggle_timing(was_timing)
+        if real_app.sidebar_open != was_open:
+            real_app.toggle_sidebar()
+        if real_app.sidebar_open:
+            real_app.sidebar_scroll._parent_canvas.yview_moveto(0.0)
+        if leaked_toggle is not None:
+            real_app.__dict__["toggle_sidebar"] = leaked_toggle
+        if leaked_picker is not None:
+            real_app.__dict__["open_location_picker"] = leaked_picker
+
+
+
 
 
 

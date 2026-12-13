@@ -86,13 +86,24 @@ def apply_sidebar_state(app):
 
     grid()/grid_remove() rather than pack: the drawer and the rail share one grid cell, and the
     first-run bug was the rail being drawn over a sidebar that had never been hidden.
+    Suspending Win32 redraw around the swap prevents intermediate layout frames while the panel resizes.
     """
-    if app.sidebar_open:
-        app.rail.grid_remove()
-        app.sidebar.grid()
-    else:
-        app.sidebar.grid_remove()
-        app.rail.grid()
+    redraw = getattr(app, "_set_redraw", None)
+    mapped = bool(getattr(app, "winfo_ismapped", lambda: False)())
+    if redraw is not None and mapped:
+        redraw(False)
+    try:
+        if app.sidebar_open:
+            app.rail.grid_remove()
+            app.sidebar.grid()
+        else:
+            app.sidebar.grid_remove()
+            app.rail.grid()
+        if mapped and hasattr(app, "update_idletasks"):
+            app.update_idletasks()
+    finally:
+        if redraw is not None and mapped:
+            redraw(True)
 
 
 def toggle_timing(app, force_open=None):

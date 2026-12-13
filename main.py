@@ -1486,6 +1486,7 @@ class App(ctk.CTk):
         # --- Protocols ---
         ph = frame(scroll)
         ph.pack(fill="x", padx=px, pady=(20, 6))
+        self.proto_header = ph
         caps(ph, t("protocols")).pack(side=start())
         self.btn_smart_probe = ctk.CTkButton(
             ph, text=t("smart_probe"), width=10, height=22, fg_color="transparent", hover_color=HOVER,
@@ -1635,20 +1636,48 @@ class App(ctk.CTk):
         inner = frame(rail)
         inner.pack(fill="y", expand=True, pady=18)
         self.draw_logo(inner).pack(pady=(0, 18))
-        for name, tip, cmd in (("menu", t("show_panel_tip"), self.toggle_sidebar),
-                               ("globe", t("locations_tip"), lambda: (self.toggle_sidebar(),
-                                                                     self.open_location_picker())),
-                               ("list", t("protocols"), self.toggle_sidebar),
-                               ("sliders", t("ping_timing"), lambda: (self.toggle_sidebar(),
-                                                                     self.toggle_timing(True)))):
+        self.rail_buttons = {}
+        for name, tip, cmd in (("menu", t("show_panel_tip"), lambda: self.toggle_sidebar()),
+                               ("globe", t("locations_tip"), lambda: self.open_location_picker()),
+                               ("list", t("protocols"), lambda: self.open_sidebar_section("protocols")),
+                               ("sliders", t("ping_timing"), lambda: self.open_sidebar_section("timing"))):
             b = icon_button(inner, name, cmd, size=44, icon_size=16, fg_color="transparent", border_color=SIDEBAR,
                             text_color=TEXT_2)
             b.pack(pady=3)
             Tooltip(b, tip)
+            self.rail_buttons[name] = b
         self.rail_dot = ctk.CTkLabel(rail, text="●", font=sans(12), cursor="hand2")
         self.rail_dot.pack(side="bottom", pady=18)
-        bind_click([self.rail_dot], lambda: (self.toggle_sidebar(), self.focus_cli_entry()))
+        bind_click([self.rail_dot], lambda: (self.open_sidebar_section(), self.focus_cli_entry()))
         rail.grid_remove()
+
+    def open_sidebar_section(self, target=None):
+        """Expands the sidebar drawer (if collapsed) and scrolls cleanly to a named section."""
+        mapped = bool(getattr(self, "winfo_ismapped", lambda: False)())
+        if mapped:
+            self._set_redraw(False)
+        try:
+            if not self.sidebar_open:
+                self.toggle_sidebar()
+            if target == "timing":
+                self.toggle_timing(True)
+                self.update_idletasks()
+                canvas = getattr(getattr(self, "sidebar_scroll", None), "_parent_canvas", None)
+                if canvas is not None:
+                    canvas.yview_moveto(1.0)
+            elif target == "protocols":
+                self.update_idletasks()
+                canvas = getattr(getattr(self, "sidebar_scroll", None), "_parent_canvas", None)
+                widget = getattr(self, "proto_header", None)
+                if canvas is not None and widget is not None:
+                    bbox = canvas.bbox("all")
+                    total = max(1, bbox[3] - bbox[1]) if bbox else 1
+                    canvas.yview_moveto(min(1.0, max(0, widget.winfo_y() - 10) / total))
+            if mapped:
+                self.update_idletasks()
+        finally:
+            if mapped:
+                self._set_redraw(True)
 
     def make_switch(self, parent, text, tip=None, command=None):
         row = frame(parent)
@@ -3210,7 +3239,7 @@ class App(ctk.CTk):
         _dialogs.export_support_report(self)
 
     def _set_redraw(self, enabled):
-        """Suspends/resumes Win32 HWND painting so live UI rebuilds flip atomically without flicker."""
+        """Suspends/resumes Win32 HWND painting so live UI rebuilds and drawer toggles flip atomically."""
         if not IS_WINDOWS or not hasattr(ctypes, "windll"):
             return
         try:
@@ -3218,8 +3247,16 @@ class App(ctk.CTk):
             if not hwnd:
                 return
             user32 = ctypes.windll.user32
-            user32.SendMessageW(hwnd, 0x000B, 1 if enabled else 0, 0)
-            if enabled:
+            if not enabled:
+                depth = self.__dict__.get("_redraw_depth", 0)
+                self.__dict__["_redraw_depth"] = depth + 1
+                if depth == 0:
+                    user32.SendMessageW(hwnd, 0x000B, 0, 0)
+                return
+            depth = max(0, self.__dict__.get("_redraw_depth", 1) - 1)
+            self.__dict__["_redraw_depth"] = depth
+            if depth == 0:
+                user32.SendMessageW(hwnd, 0x000B, 1, 0)
                 # RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW (never erase outer frame!)
                 user32.RedrawWindow(hwnd, None, None, 0x0001 | 0x0080 | 0x0100)
         except Exception:
