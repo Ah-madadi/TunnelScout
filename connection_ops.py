@@ -144,12 +144,16 @@ def arm_watchdog(app, host, route):
             pass
         # If the tunnel is down and Windscribe's firewall isn't blocking external traffic,
         # confirm real upstream reachability rather than trusting a local Wi-Fi router MAC alone.
+        if (info.get("internet") or "").strip().lower() == "yes":
+            return True
         fw_on = (info.get("firewall") or "").strip().lower() == "on"
         if info and not info.get("connected") and not fw_on and hasattr(app.worker, "pinger"):
             host_name = app.entry_ping_host.get().strip() or "1.1.1.1"
-            res, _ = app.worker.pinger.run(host_name, 1, reply_timeout_ms=1500)
-            if res:
-                return True
+            targets = [host_name] if host_name == "8.8.8.8" else [host_name, "8.8.8.8"]
+            for target in targets:
+                res, _ = app.worker.pinger.run(target, 1, reply_timeout_ms=1500)
+                if res:
+                    return True
             if hasattr(net_mod, "probe_https"):
                 return bool(net_mod.probe_https(timeout=2.5).get("ok"))
             return False

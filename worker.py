@@ -425,7 +425,7 @@ class WindscribeWorker:
 
             def _enum_cb(hwnd, _lp):
                 nonlocal minimized
-                if not user32.IsWindowVisible(hwnd):
+                if not user32.IsWindowVisible(hwnd) or user32.GetWindowTextLengthW(hwnd) <= 0:
                     return True
                 pid = wt.DWORD()
                 user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))

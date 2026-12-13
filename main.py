@@ -3553,7 +3553,7 @@ class App(ctk.CTk):
         # settings were just applied (startup, or a loaded profile).
         self.last_settings = s
         self.set_entry(self.entry_timeout, s.get("timeout", "25"))
-        self.set_entry(self.entry_settle, s.get("settle", "2"))
+        self.set_entry(self.entry_settle, s.get("settle", "1"))
         self.set_entry(self.entry_ping_host, s.get("ping_host", "1.1.1.1"))
         self.set_entry(self.entry_ping_count, s.get("ping_count", "5"))
         self.update_timing_summary()

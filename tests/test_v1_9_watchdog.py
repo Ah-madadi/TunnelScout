@@ -510,6 +510,10 @@ def test_arm_watchdog_zombie_loss_net_outage_and_events(monkeypatch):
     ping_box[0] = (None, "timed out")
     assert captured["net_check_fn"]() is False
 
+    # Base internet up via Windscribe status 'yes' must pass immediately (no false offline on filtered ICMP).
+    status_box[0] = {"connected": False, "connection": "Disconnected", "firewall": "off", "internet": "yes"}
+    assert captured["net_check_fn"]() is True
+
     # Waiting/exhausted events reach log and toast.
     captured["on_event"]("waiting_for_net", route)
     captured["on_event"]("no_fallback", route)
