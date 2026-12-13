@@ -1813,6 +1813,7 @@ def test_connected_hero_paints_top_aura_and_clean_caption():
     for lang in ("en", "fa", "ru"):
         assert "network" not in i18n.STRINGS["best_route_caption"][lang].lower()
         assert "network" not in i18n.STRINGS["connected_route_caption"][lang].lower()
+        assert "network" not in i18n.STRINGS["welcome_f2_title"][lang].lower()
 
     rects = []
 
@@ -1824,4 +1825,21 @@ def test_connected_hero_paints_top_aura_and_clean_caption():
     assert rects
     assert all(r[2] < 900 for r in rects)
     assert any(r[4] != "#0E2238" for r in rects)
+
+
+def test_fetch_extras_prefers_newest_row_when_route_has_legacy_and_current_rows(tmp_path):
+    import db
+
+    mgr = db.DatabaseManager(str(tmp_path / "r.db"))
+    mgr.record_result("Castle", "Frankfurt", "Germany", "stealth", 443, "FAILURE", 9.0, None, None, "p",
+                      reason="old_fail", net_fp="OLD_FP", speed_mbps=None)
+    mgr.record_result("Castle", "Frankfurt", "Germany", "stealth", 443, "SUCCESS", 3.5, 95.0, 0.0, "p",
+                      reason="", net_fp="", speed_mbps=7.5)
+    # Also verify SQL ORDER BY id is present even regardless of scan order.
+    assert "ORDER BY id" in inspect.getsource(mgr.fetch_extras)
+    extras = mgr.fetch_extras()
+    entry = extras[("Frankfurt", "Castle", "Germany", "stealth", 443)]
+    assert entry["reason"] == ""
+    assert entry["speed_mbps"] == 7.5
+
 

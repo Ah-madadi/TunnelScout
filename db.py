@@ -209,7 +209,7 @@ class DatabaseManager:
             try:
                 self.cursor.execute(
                     "SELECT city, location, country, protocol, port, reason, net_fp, speed_mbps,"
-                    " timestamp FROM tests")
+                    " timestamp FROM tests ORDER BY id")
                 return {
                     (city, loc or "", country, proto, port): {
                         "reason": reason or "",

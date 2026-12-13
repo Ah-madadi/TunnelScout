@@ -104,7 +104,6 @@ def pending_test_count(app):
     if tested_keys is None:
         return app.test_count()        # a stub, or a database older than this method
     try:
-        # Same rule as the run itself: what was tested on another network is not tested here.
         tested = tested_keys()
     except Exception:
         return app.test_count()

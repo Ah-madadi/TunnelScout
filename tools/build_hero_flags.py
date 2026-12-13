@@ -19,15 +19,15 @@ import sys
 import zlib
 
 SIZE = (360, 114)          # every wide flag is drawn into this box
-PEAK_ALPHA = 76            # peak out of 255 for emblems/stripes; white highlights soften via LUM_KNEE
+PEAK_ALPHA = 86            # peak out of 255 for emblems/stripes; white highlights soften via LUM_KNEE
 FADE_UP = 0.48             # bell fade-in across left half of the aspect-fitted flag
 FADE_DOWN = 0.48           # bell fade-out across right half of the aspect-fitted flag
 FEATHER = 38               # top and bottom feather in px (soft on both 114 px hero and 96 px live)
 DESATURATE = 0.14          # preserve natural flag hues without glare
 TINT = (0x0B, 0x0D, 0x10)  # neutral dark base shared by hero cards
 TINT_AMOUNT = 0.12
-LUM_KNEE = 0.68            # dims white stripes to ~9% smoky aura while colored emblems hold ~27%
-RADIAL_SOFTEN = 0.50       # smooth elliptical vignette dissolving corners into card background
+LUM_KNEE = 0.62            # dims white stripes to ~12.8% smoky aura while stripes/emblems hold ~30%
+RADIAL_SOFTEN = 0.30       # gentle vignette softening corners while keeping striped flags clear
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)

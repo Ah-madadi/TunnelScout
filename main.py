@@ -2353,8 +2353,6 @@ class App(ctk.CTk):
         self.sw_best_country.pack(side=start())
         if self.best_per_country:
             self.sw_best_country.select()
-        # The filter is set in Results but it shortens this list too, so the control that
-        # explains it belongs here as well: same state, same command, one shared painter.
 
         self.btn_next_faster = ctk.CTkButton(
             self.best_tools, text=t("next_faster"), command=self.switch_faster_route,
@@ -3475,6 +3473,7 @@ class App(ctk.CTk):
 
     def view_after_start(self):
         return _job_ops.view_after_start(self)
+
     def set_settings_locked(self, locked):
         return _job_ops.set_settings_locked(self, sys.modules[__name__], locked)
 
