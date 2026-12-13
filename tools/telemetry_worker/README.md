@@ -15,7 +15,9 @@ message out, plus a `.txt` attachment when the app sent a log excerpt.
 | `event` | string | `run_finished`, `quick_find`, `tk_error`, `session`; anything else becomes `session` |
 | `os` | string | trimmed to 120 chars |
 | `country` | string | country before the VPN |
+| `city` | string | coarse city before the VPN; optional, 60 chars |
 | `isp` | string | ISP/carrier before the VPN |
+| `client_id` | string | anonymous install id from `config.json`; optional, 64 chars |
 | `route_yields` | object | up to 12 entries of `{tried, connected, ok}` |
 | `log_excerpt` | string | capped at 8000 chars server-side; sent as a document, never in the message |
 | `extra` | object | `{ok, fail, kept}` or `{error}`; other keys are flattened |

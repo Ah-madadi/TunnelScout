@@ -11,6 +11,8 @@ const sample = {
   event: "run_finished",
   os: "Windows-11-10.0.22631-SP0",
   country: "IR",
+  city: "Tehran",
+  client_id: "6f3a91c2",
   isp: "Irancell",
   route_yields: {
     "stealth:443": { tried: 12, connected: 12, ok: 9 },
@@ -28,10 +30,17 @@ assert.deepEqual(payload.extra, { ok: 9, fail: 1, kept: true });
 
 const summary = summarise(payload);
 assert.match(summary, /TunnelScout 1\.8\.0 · run_finished/);
-assert.match(summary, /IR \/ Irancell/);
+assert.match(summary, /Location \/ ISP: IR · Tehran \/ Irancell/);
+assert.match(summary, /Client: 6f3a91c2/);
 assert.match(summary, /stealth:443\s+12\/12\/9/);
 assert.match(summary, /kept=yes/);
 assert.match(summary, /log: 0\.0 KB attached/);
+
+assert.doesNotMatch(summary, /Country \/ ISP/);
+
+const noCity = summarise(cleanPayload({ ...sample, city: "", client_id: "" }));
+assert.match(noCity, /Location \/ ISP: IR \/ Irancell/);
+assert.doesNotMatch(noCity, /Client:/);
 
 // An unknown event is not a free-text field: it falls back rather than reaching the chat as-is.
 assert.equal(cleanPayload({ ...sample, event: "rm -rf" }).event, "session");
@@ -43,6 +52,8 @@ const nasty = cleanPayload({
   log_excerpt: "x".repeat(50000),
 });
 assert.equal(nasty.isp, "bad isp");
+assert.equal(cleanPayload({ ...sample, city: "c".repeat(200) }).city.length, 60);
+assert.equal(cleanPayload({ ...sample, client_id: "i".repeat(200) }).clientId.length, 64);
 assert.equal(nasty.log.length, 8000, "log excerpt is truncated to 8000 chars");
 
 // More than 12 routes are dropped, not forwarded.

@@ -70,6 +70,9 @@ export function cleanPayload(raw) {
     event: EVENTS.has(event) ? event : "session",
     os: asLine(raw?.os, 120),
     country: asLine(raw?.country, 60),
+    // added in 19c29eb: the coarse pre-VPN city and the anonymous install id
+    city: asLine(raw?.city, 60),
+    clientId: asLine(raw?.client_id, 64),
     isp: asLine(raw?.isp, 80),
     routes: routeRows(raw?.route_yields),
     log: asText(raw?.log_excerpt, MAX_LOG),
@@ -80,8 +83,10 @@ export function cleanPayload(raw) {
 export function summarise(payload) {
   const lines = [`${payload.app} ${payload.version} · ${payload.event}`];
   if (payload.os) lines.push(`OS: ${payload.os}`);
-  const where = [payload.country, payload.isp].filter(Boolean).join(" / ");
-  if (where) lines.push(`Country / ISP: ${where}`);
+  const place = [payload.country, payload.city].filter(Boolean).join(" · ");
+  const where = [place, payload.isp].filter(Boolean).join(" / ");
+  if (where) lines.push(`Location / ISP: ${where}`);
+  if (payload.clientId) lines.push(`Client: ${payload.clientId}`);
   if (payload.routes.length) {
     lines.push("", "route_yields  tried/connected/ok");
     for (const row of payload.routes) {
