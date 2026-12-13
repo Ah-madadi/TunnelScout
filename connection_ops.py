@@ -51,6 +51,9 @@ def connect_result(app, host, r):
         started = app.worker.connect_to(r, timeout, ping_host, settle, ping_count)
     if not started:
         return
+    min_ws = getattr(type(app), "_maybe_minimize_windscribe", None)
+    if callable(min_ws):
+        min_ws(app)
     app.set_connected(None)
     app.set_running_ui(True)
     app.show_hero("live")
@@ -101,12 +104,14 @@ def arm_watchdog(app, host, route):
         if not unreadable and not info.get("connected"):
             return False
         host_name = app.entry_ping_host.get().strip() or "1.1.1.1"
-        res, _err = app.worker.pinger.run(host_name, 3, reply_timeout_ms=2500)
+        res, _err = app.worker.pinger.run(host_name, 2, reply_timeout_ms=2000)
+        https_ok = bool(net_mod.probe_https(timeout=3.0).get("ok")) if hasattr(net_mod, "probe_https") else True
         if isinstance(res, dict) and (res.get("loss") or 0.0) < 67.0:
-            return True
-        # ICMP blocked or >=67% loss: verify actual HTTPS reachability so zombie tunnels fail cleanly.
+            # A tunnel that answers ICMP while HTTPS fails is a fake-connected zombie route.
+            return https_ok
+        # High ping loss or blocked ICMP: require live HTTPS reachability to stay healthy.
         if hasattr(net_mod, "probe_https"):
-            return bool(net_mod.probe_https(timeout=3.0).get("ok"))
+            return https_ok
         return bool(res)
 
     def status_fn():

@@ -462,7 +462,8 @@ def test_arm_watchdog_zombie_loss_net_outage_and_events(monkeypatch):
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
     monkeypatch.setattr(connection_ops._watchdog, "TunnelWatchdog", FakeWD)
     monkeypatch.setattr(_net, "network_fingerprint", lambda: ("aa:bb:cc:dd:ee:ff", "192.168.1.1"))
-    monkeypatch.setattr(_net, "probe_https", lambda timeout=3.0: {"ok": False, "mbps": None, "ttfb_ms": None, "error": "down"})
+    https_box = [False]
+    monkeypatch.setattr(_net, "probe_https", lambda timeout=3.0: {"ok": https_box[0], "mbps": None, "ttfb_ms": None, "error": "down"})
 
     status_box = [{"connected": True, "connection": "Connected", "firewall": "off"}]
     ping_box = [({"avg": 200.0, "min": 180.0, "max": 220.0, "loss": 67.0}, None)]
@@ -500,10 +501,13 @@ def test_arm_watchdog_zombie_loss_net_outage_and_events(monkeypatch):
     route = {"city": "Detroit", "node": "Coney Dog", "country": "US East", "proto": "udp", "port": 54783}
     connection_ops.arm_watchdog(app, main, route)
 
-    # 67% ping loss with failed HTTPS fails health check (zombie tunnel); 0% loss passes.
+    # 67% ping loss with failed HTTPS fails health check (zombie tunnel); 0% ping + failed HTTPS ALSO fails (fake connect!).
     assert captured["check_fn"]() is False
     ping_box[0] = ({"avg": 120.0, "min": 100.0, "max": 140.0, "loss": 0.0}, None)
+    assert captured["check_fn"]() is False
+    https_box[0] = True
     assert captured["check_fn"]() is True
+    https_box[0] = False
 
     # Disconnected + firewall off + ping/HTTPS down must report base internet DOWN even when router MAC exists.
     status_box[0] = {"connected": False, "connection": "Disconnected", "firewall": "off"}
@@ -561,5 +565,53 @@ def test_min_windscribe_switch_persists_and_stays_live():
     app.sw_min_windscribe = type(app.sw_tray)()
     app.set_settings_locked(True)
     assert app.sw_min_windscribe.state == "normal"
+
+
+def test_watchdog_groups_us_regions_and_skips_crawling_routes():
+    atlanta = {"city": "Atlanta", "node": "Magic City", "country": "US Central", "proto": "stealth", "port": 8080, "ping": 250, "loss": 0, "speed_mbps": 0.04}
+    la_crawl = {"city": "Los Angeles", "node": "Cube", "country": "US West", "proto": "tcp", "port": 443, "ping": 200, "loss": 0, "speed_mbps": 0.1}
+    phoenix = {"city": "Phoenix", "node": "Copper Cactus", "country": "US West", "proto": "wireguard", "port": 443, "ping": 290, "loss": 0, "speed_mbps": 4.57}
+    frankfurt = {"city": "Frankfurt", "node": "Castle", "country": "Germany", "proto": "wireguard", "port": 443, "ping": 90, "loss": 0, "speed_mbps": 12.0}
+
+    nxt = watchdog.pick_fallback_route([la_crawl, phoenix, frankfurt], atlanta, allow_country_switch=False)
+    assert nxt is phoenix, "US Central must fall back to fast US West rather than exhausting or picking Germany or 0.1 Mbps crawl"
+
+
+def test_rank_best_routes_demotes_crawling_routes_below_fast_usable_routes():
+    import diagnostics as diag
+    crawl = {"city": "Atlanta", "node": "Magic City", "country": "US Central", "proto": "stealth", "port": 8080, "status": "SUCCESS", "ping": 252.6, "loss": 0.0, "speed_mbps": 0.04, "duration": 20.0}
+    fast = {"city": "Phoenix", "node": "Copper Cactus", "country": "US West", "proto": "wireguard", "port": 443, "status": "SUCCESS", "ping": 290.0, "loss": 0.0, "speed_mbps": 4.57, "duration": 9.5}
+    ranked = diag.rank_best_routes([crawl, fast])
+    assert ranked[0]["city"] == "Phoenix"
+
+
+def test_measure_tunnel_quality_stops_at_wall_deadline_on_trickling_stream(monkeypatch):
+    import network as _net
+
+    pc = iter([100.0, 100.5, 105.0])  # hits wall deadline after first 16KB chunk instead of reading 600KB for 37s
+    monkeypatch.setattr(_net.time, "perf_counter", lambda: next(pc))
+    mono = iter([10.0, 10.5, 14.0])
+    monkeypatch.setattr(_net.time, "monotonic", lambda: next(mono))
+
+    class TrickleResp:
+        def __init__(self):
+            self.reads = 0
+
+        def read(self, _n=-1):
+            self.reads += 1
+            return b"x" * 16_384
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    resp = TrickleResp()
+    monkeypatch.setattr(_net.urllib.request, "urlopen", lambda req, timeout=5.5: resp)
+    res = _net.measure_tunnel_quality(timeout=5.5)
+    assert res["ok"] is True
+    assert resp.reads == 2  # initial chunk + deadline break chunk, never 20+ chunks
+
 
 

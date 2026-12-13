@@ -470,9 +470,9 @@ def probe_https(probe_url="https://www.gstatic.com/generate_204", timeout=3.5):
 
 
 def measure_tunnel_quality(
-    speed_url="https://speed.cloudflare.com/__down?bytes=1000000",
+    speed_url="https://speed.cloudflare.com/__down?bytes=600000",
     probe_url="https://www.gstatic.com/generate_204",
-    timeout=7.0,
+    timeout=5.5,
 ):
     """Measure real HTTPS connectivity and download throughput (Mbps) through the active tunnel."""
     headers = {"User-Agent": "TunnelScout/1.8"}
@@ -481,14 +481,21 @@ def measure_tunnel_quality(
     t_body = None
     try:
         req = urllib.request.Request(speed_url, headers=headers)
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=min(4.5, float(timeout))) as resp:
             t_body = time.monotonic()
             ttfb_ms = (t_body - t0) * 1000.0
-            while total < 1_200_000:
+            raw = getattr(getattr(resp, "fp", None), "raw", None)
+            sock = getattr(raw, "_sock", None)
+            if sock is not None and hasattr(sock, "settimeout"):
+                sock.settimeout(min(3.0, float(timeout)))
+            wall_deadline = time.perf_counter() + min(3.5, max(1.5, float(timeout) - 1.5))
+            while total < 700_000:
                 chunk = resp.read(32768)
                 if not chunk:
                     break
                 total += len(chunk)
+                if time.perf_counter() >= wall_deadline:
+                    break
         # Measure body transfer separately from DNS/TCP/TLS handshake latency (TTFB)
         # so high-RTT tunnels don't artificially fail throughput probes.
         elapsed = max(0.05, time.monotonic() - t_body)

@@ -543,15 +543,24 @@ def rank_history_for_quick_find(results, starred, locations, history_limit=6, cu
     return (diverse + rest)[:max(0, history_limit)]
 
 
-def rank_best_routes(results, per_country=False):
-    """Returns successful routes best-first: healthy tier, then score, then loss/ping as tie-breaks.
+def _speed_tier(speed_mbps):
+    """Demote barely-crawling tunnels (< 0.5 Mbps) below usable routes in Best Routes ranking."""
+    if speed_mbps is None:
+        return 0
+    return 1 if speed_mbps < 0.5 else 0
 
-    The tier is what keeps a barely-working route out of the top spot no matter how fast it
-    answers: 80 ms with 75% loss lands in tier 2, below every route under 35% loss.
+
+def rank_best_routes(results, per_country=False):
+    """Returns successful routes best-first: health tier, usable speed tier, score, then tie-breaks.
+
+    The health and speed tiers keep 0.04 Mbps zombie tunnels and 75%-loss routes out of the
+    top spot no matter how fast a single ICMP ping looks.
     """
     rows = [r for r in results if r.get("status") == "SUCCESS" and r.get("ping") is not None]
     rows.sort(key=lambda r: (route_health(r.get("loss")),
+                             _speed_tier(r.get("speed_mbps")),
                              route_score(r["ping"], r.get("loss")),
+                             -(r.get("speed_mbps") or 0.0),
                              r.get("loss") or 0, r["ping"], r.get("duration") or 0))
     if not per_country:
         return rows

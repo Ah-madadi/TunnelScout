@@ -25,11 +25,22 @@ def route_id(route):
     )
 
 
+def _country_group(name):
+    """Collapse regional splits like 'US Central'/'US West' or 'Canada East'/'West' to one nation."""
+    s = (name or "").strip().lower()
+    if s in ("us", "usa", "united states") or s.startswith("us "):
+        return "us"
+    if s == "canada" or s.startswith("canada "):
+        return "canada"
+    return s
+
+
 def pick_fallback_route(candidates, current_route=None, failed_keys=None, net_fp="",
                         allow_country_switch=False):
-    """Choose the safest next route, preferring same server -> same country -> optional cross-country."""
+    """Choose the safest next route, preferring same server -> same region/nation -> cross-country."""
     cur = route_id(current_route)
     cur_country = (current_route or {}).get("country", "")
+    cur_group = _country_group(cur_country)
     cur_city = (current_route or {}).get("city", "")
     cur_node = (current_route or {}).get("node", "") or (current_route or {}).get("location", "")
     failed = set(failed_keys or ())
@@ -39,7 +50,7 @@ def pick_fallback_route(candidates, current_route=None, failed_keys=None, net_fp
         rid = route_id(row)
         if rid is None or rid == cur or rid in failed:
             continue
-        if not allow_country_switch and cur_country and row.get("country", "") != cur_country:
+        if not allow_country_switch and cur_group and _country_group(row.get("country", "")) != cur_group:
             continue
         eligible.append(row)
     if not eligible:
@@ -48,13 +59,16 @@ def pick_fallback_route(candidates, current_route=None, failed_keys=None, net_fp
     def rank(r):
         same_srv = 0 if (cur_city and r.get("city") == cur_city
                          and (r.get("node", "") or r.get("location", "")) == cur_node) else 1
-        same_country = 0 if (cur_country and r.get("country") == cur_country) else 1
+        same_region = 0 if (cur_country and r.get("country") == cur_country) else 1
+        same_country = 0 if (cur_group and _country_group(r.get("country", "")) == cur_group) else 1
         net_match = 0 if (net_fp and _same_network(r.get("net_fp"), net_fp)) else 1
-        unhealthy = 1 if (r.get("loss") is not None and r.get("loss") > 35) else 0
+        bad_loss = r.get("loss") is not None and r.get("loss") > 35
+        bad_speed = r.get("speed_mbps") is not None and r.get("speed_mbps") < 0.5
+        unhealthy = 1 if (bad_loss or bad_speed) else 0
         loss = r.get("loss") if r.get("loss") is not None else 0.0
         ping = r.get("ping") if r.get("ping") is not None else float("inf")
         speed = -(r.get("speed_mbps") or 0.0)
-        return (same_srv, same_country, net_match, unhealthy, loss, ping, speed)
+        return (same_srv, same_region, same_country, net_match, unhealthy, loss, ping, speed)
 
     eligible.sort(key=rank)
     return eligible[0]
@@ -71,9 +85,9 @@ class TunnelWatchdog:
         on_event=None,
         status_fn=None,
         net_check_fn=None,
-        interval_sec=20.0,
+        interval_sec=12.0,
         max_failures=2,
-        cooldown_sec=30.0,
+        cooldown_sec=25.0,
         allow_country_switch=False,
         retry_same_once=True,
         clock=None,
