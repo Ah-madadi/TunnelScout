@@ -19,3 +19,4 @@ build/
 dist/
 *.spec
 tunnelscout.log
+tools/telemetry_worker/.wrangler/
