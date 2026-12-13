@@ -61,7 +61,8 @@ def open_port_dialog(app, proto):
     dialog.resizable(False, True)
     tinter = getattr(host, "tint_titlebar", None)
     if callable(tinter):
-        dialog.after(120, lambda: dialog.winfo_exists() and tinter(dialog))
+        tinter(dialog)
+        dialog.after(240, lambda: dialog.winfo_exists() and tinter(dialog))
 
     def set_all(value):
         for v in app.port_vars[proto].values():
@@ -137,7 +138,8 @@ def ask_profile_name(app):
     d.bind("<Escape>", lambda _e: d.destroy())
     tinter = getattr(host, "tint_titlebar", None)
     if callable(tinter):
-        d.after(120, lambda: d.winfo_exists() and tinter(d))
+        tinter(d)
+        d.after(240, lambda: d.winfo_exists() and tinter(d))
     d.after(200, lambda: d.winfo_exists() and e.winfo_exists() and e.focus_set())
 
 
@@ -350,7 +352,7 @@ def open_welcome_dialog(app, startup=False, _reuse_overlay=None):
     d.title(host.vis(host.t("welcome_title")))
     d.overrideredirect(True)
     d.transient(app)
-    host.place_dialog(d, app, modal_w, modal_h, top=None)
+    host.place_dialog(d, app, modal_w, modal_h, top=None, grab=False)
     d.resizable(False, False)
 
     def sync_overlay(_event=None):
@@ -380,7 +382,7 @@ def open_welcome_dialog(app, startup=False, _reuse_overlay=None):
         try:
             if d.winfo_exists():
                 d.deiconify()
-                host.place_dialog(d, app, modal_w, modal_h, top=None)
+                host.place_dialog(d, app, modal_w, modal_h, top=None, grab=False)
                 d.lift()
         except tk.TclError:
             pass

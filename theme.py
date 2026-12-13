@@ -207,8 +207,9 @@ THEMES = {
     "high_contrast": _HIGH_CONTRAST_THEME,
 }
 
-# The order the sidebar menu lists them in: the ordinary dark first, the accessibility theme last.
-THEME_ORDER = ("dark", "velvet", "light", "rose", "ocean", "emerald", "high_contrast")
+# The order the sidebar menu lists them in: Velvet default first, classic Dark/Light paired next,
+# accent palettes after, and the accessibility theme last.
+THEME_ORDER = ("velvet", "dark", "light", "ocean", "emerald", "rose", "high_contrast")
 
 # What apply_theme() last installed, so the UI can show the current choice and code that only has
 # the module handle can ask.

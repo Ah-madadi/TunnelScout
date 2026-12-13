@@ -214,10 +214,25 @@ def tint_titlebar(window, bg_hex=None, text_hex=None):
     if not IS_WINDOWS or window is None or os.environ.get("PYTEST_CURRENT_TEST"):
         return
     try:
+        try:
+            window._deactivate_windows_window_header_manipulation = True
+            window._windows_set_titlebar_icon = lambda *a: None
+        except Exception:
+            pass
         ico = _icon_path("tunnelscout.ico")
         if os.path.isfile(ico) and hasattr(window, "iconbitmap"):
             try:
                 window.iconbitmap(ico)
+            except Exception:
+                pass
+        png = _icon_path("tunnelscout.png")
+        if os.path.isfile(png) and hasattr(window, "wm_iconphoto"):
+            try:
+                photo = getattr(window, "_dialog_icon_photo", None)
+                if photo is None:
+                    photo = tk.PhotoImage(master=window, file=png)
+                    window._dialog_icon_photo = photo
+                window.wm_iconphoto(False, photo)
             except Exception:
                 pass
         import ctypes
@@ -803,13 +818,19 @@ class App(ctk.CTk):
         _FONT_CACHE.clear()
 
         super().__init__()
+        self._deactivate_windows_window_header_manipulation = True
         self._startup_welcome = (
             not self.config_data.get("welcome_seen")
             and not os.environ.get("PYTEST_CURRENT_TEST")
             and "--smoke-test" not in sys.argv
         )
-        if self._startup_welcome:
-            self.withdraw()
+        self._alpha_veiled = False
+        if not os.environ.get("PYTEST_CURRENT_TEST") and "--smoke-test" not in sys.argv:
+            try:
+                self.attributes("-alpha", 0.0)
+                self._alpha_veiled = True
+            except Exception:
+                pass
         init_fonts(self)
         try:
             self.scale = ctk.ScalingTracker.get_window_scaling(self)
@@ -938,10 +959,14 @@ class App(ctk.CTk):
         self._welcome_after = None
         self._tint_self = lambda: tint_titlebar(self)
         tint_titlebar(self)
-        self.after(120, lambda: tint_titlebar(self))
+        self.after(240, lambda: tint_titlebar(self))
+        if self._alpha_veiled:
+            try:
+                self.update()
+                self.attributes("-alpha", 1.0)
+            except Exception:
+                pass
         if self._startup_welcome:
-            self.deiconify()
-            self.update()
             self.open_welcome_dialog(startup=True)
 
     # ---------------- Windscribe state (never on the Tk thread) ----------------
@@ -1241,6 +1266,46 @@ class App(ctk.CTk):
         style.map("AS.Treeview.Heading", background=[("active", HOVER)], foreground=[("active", TEXT)])
         style.configure("Treeitem.indicator", foreground=MUTED)
 
+        # Crisp vector-style chevrons for LocationPicker instead of clam's jagged 1990s triangle.
+        try:
+            imgs = self.__dict__.get("_pick_ind_imgs")
+            if imgs is None:
+                im_empty = tk.PhotoImage(master=self, width=14, height=14)
+                im_closed = tk.PhotoImage(master=self, width=14, height=14)
+                im_open = tk.PhotoImage(master=self, width=14, height=14)
+                imgs = (im_empty, im_closed, im_open)
+                self._pick_ind_imgs = imgs
+            else:
+                im_empty, im_closed, im_open = imgs
+            im_closed.blank()
+            im_open.blank()
+            # 2px-thick 14x14 chevrons (`>` / `<` collapsed, `v` expanded).
+            for d in range(4):
+                x = (8 - d) if i18n.RTL else (5 + d)
+                for ox in (0, 1):
+                    px = max(0, min(13, x + (-ox if i18n.RTL else ox)))
+                    im_closed.put(MUTED, to=(px, 3 + d))
+                    im_closed.put(MUTED, to=(px, 10 - d))
+            for d in range(4):
+                for oy in (0, 1):
+                    im_open.put(ACCENT, to=(3 + d, 5 + d + oy))
+                    im_open.put(ACCENT, to=(10 - d, 5 + d + oy))
+            if "Pick.indicator" not in style.element_names():
+                style.element_create("Pick.indicator", "image", im_closed, ("user2", im_empty), ("user1", im_open), sticky="")
+            ind_side = "right" if i18n.RTL else "left"
+            txt_side = "right" if i18n.RTL else "left"
+            style.layout("Pick.Treeview.Item", [
+                ("Treeitem.padding", {"sticky": "nswe", "children": [
+                    ("Pick.indicator", {"side": ind_side, "sticky": ""}),
+                    ("Treeitem.image", {"side": txt_side, "sticky": ""}),
+                    ("Treeitem.focus", {"side": txt_side, "sticky": "", "children": [
+                        ("Treeitem.text", {"side": txt_side, "sticky": ""}),
+                    ]}),
+                ]}),
+            ])
+        except Exception:
+            pass
+
     def apply_window_icon(self):
         """Apply the bundled TunnelScout icon to the window titlebar and taskbar."""
         self._icon_applied = False
@@ -1344,17 +1409,17 @@ class App(ctk.CTk):
         self._version_text = t("tagline", v=APP_VERSION)
         bind_click([self.lbl_version], self.check_updates_manual)
         Tooltip(self.lbl_version, t("check_updates_tip"))
-        self.btn_welcome = ctk.CTkButton(
-            ver_row, text="★", width=20, height=18, corner_radius=5, font=sans(10, True),
-            fg_color="transparent", hover_color=HOVER, text_color=ACCENT,
-            command=lambda: self.open_welcome_dialog(startup=False),
-        )
-        self.btn_welcome.pack(side=start(), padx=pads(6, 0))
-        Tooltip(self.btn_welcome, t("welcome_open_tip"))
-        btn = icon_button(head, "menu" if i18n.RTL else "collapse", self.toggle_sidebar, size=30,
+        btn = icon_button(head, "menu" if i18n.RTL else "collapse", self.toggle_sidebar, size=28,
                           fg_color="transparent", border_color=SIDEBAR)
-        btn.grid(row=0, column=gcol(2, 3), rowspan=2)
+        btn.grid(row=0, column=gcol(2, 3))
         Tooltip(btn, t("hide_panel_tip"))
+        self.btn_welcome = ctk.CTkButton(
+            head, text="★", width=28, height=22, corner_radius=7, font=sans(11, True),
+            fg_color=INPUT, hover_color=ACCENT_SOFT, border_width=1, border_color=BORDER_2,
+            text_color=ACCENT, command=lambda: self.open_welcome_dialog(startup=False),
+        )
+        self.btn_welcome.grid(row=1, column=gcol(2, 3), pady=(2, 0))
+        Tooltip(self.btn_welcome, t("welcome_open_tip"))
         self.build_update_bar(head)
 
         scroll = ctk.CTkScrollableFrame(side, fg_color="transparent", corner_radius=0,
@@ -3293,7 +3358,7 @@ class App(ctk.CTk):
             self.reset_live_idle()
             self.update_idletasks()
             tint_titlebar(self)
-            self.after(120, lambda: tint_titlebar(self))
+            self.after(240, lambda: tint_titlebar(self))
         finally:
             self._set_redraw(True)
         if isinstance(reopen_welcome, dict):

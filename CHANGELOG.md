@@ -9,30 +9,33 @@ setups rely on.
 
 ### Added
 
-- **Six themes, picked from one menu in the sidebar.** `High contrast` was a single switch next to
-  the language; it is now a `Theme` dropdown holding Dark, Light, Rose, Ocean, Emerald and High
-  contrast. Each one is a complete palette, so no widget keeps a colour from the previous theme,
-  and the choice is saved by name in `config.json`. A config written before this version still
-  works: the old `high_contrast` boolean is read as a theme and kept in step on every save. Like
-  the language, switching themes relaunches the window rather than recolouring live widgets.
+- **Seven curated themes with Velvet as default, switched live without restarting.** The sidebar
+  replaces the old `High contrast` switch with a `Theme` menu featuring dual-tone colour swatches:
+  Velvet (default), Dark, Light, Ocean, Emerald, Rose, and High contrast. Switching theme or
+  language rebuilds the window atomically in-place via Win32 redraw locking and DWM titlebar tinting.
+- **Frameless onboarding wizard & 30-second interactive tour.** First-run setup opens a centered
+  modal with a dimmed backdrop, live Windscribe CLI readiness check, inline `EN / فا / RU` language
+  switcher, opt-in stripped session telemetry (with anonymous `client_id`, pre-VPN country/city/ISP,
+  and local path redaction), and an anchored 3-step live UI tour.
+- **Modernized `Choose locations` server picker.** Displays bundled country flag badges, crisp
+  `✓ / ◐ / ○` selection marks, alternating server row tinting, custom chevron indicators, and an
+  `Expand all / Collapse all` toggle.
 
 ### Changed
 
-- **The hero flags keep their real proportions.** They were stretched into the 360x114 box, which
-  turned a round emblem into an oval; they are fitted to the box now, with the leftover width left
-  transparent. The pale washes inside bright flags are eased as well, so a white field cannot
-  glare over the route name.
-- **The connected hero is lit by a soft blue glow** instead of a flat bar: a gradient that fades
-  down and toward the far edge, so the card reads as lit rather than outlined.
+- **The hero flags keep their real proportions.** They are fitted cleanly inside the Hero canvas with
+  leftover width transparent and bright washes softened so route names stay legible.
+- **The connected hero & `What works here` tips are smarter.** Connected routes glow softly in the
+  active theme, and protocol tips only warn about genuinely dead (`0%`) protocols instead of flagging
+  the best working routes on filtered networks.
 
 ### Fixed
 
-- **`fetch_extras` read the table in storage order.** Without `ORDER BY id` the per-route extras
-  could be assembled from whichever row the database returned last, so a refreshed test could show
-  the previous attempt's reason. Rows are ordered now, and the newest one wins.
-- **The welcome dialog still promised per-network memory**, which 1.7.8 removed. Its second
-  feature now describes what the app does: ranking healthy routes and naming the protocols that
-  work here.
+- **Header, Starred toolbar, and pre-VPN telemetry edge cases.** Moved the Starred tab actions to a
+  full-width row so `Import` never clips at `1260px`, fixed `Ready to test` badge overlap, prevented
+  pre-VPN ISP probing while already connected, and guarded delayed focus timers on closed dialogs.
+- **`fetch_extras` ordering.** Database queries order by `id`, so refreshed tests always show the
+  newest status and failure reason.
 
 ## 1.7.8
 

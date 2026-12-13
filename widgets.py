@@ -182,7 +182,7 @@ def ask_yes_no(parent, title, message):
     return host.messagebox.askyesno(host.vis(title), message, parent=parent)
 
 
-def place_dialog(dialog, app, w, h, top=80):
+def place_dialog(dialog, app, w, h, top=80, grab=True):
     x = app.winfo_rootx() + max(0, (app.winfo_width() - w) // 2)
     if top is None:
         y = app.winfo_rooty() + max(24, (app.winfo_height() - h) // 2)
@@ -192,14 +192,17 @@ def place_dialog(dialog, app, w, h, top=80):
     dialog.configure(fg_color=host.BG)
     dialog.transient(app)
 
-    def grab():
+    def grab_focus():
         try:
+            if not dialog.winfo_exists():
+                return
             dialog.focus()
-            dialog.grab_set()
+            if grab:
+                dialog.grab_set()
         except host.tk.TclError:
             pass
 
-    dialog.after(150, grab)
+    dialog.after(150, grab_focus)
 
 
 def tree_heading(tree, key, text, anchor):
@@ -315,7 +318,8 @@ class LocationPicker(ctk.CTkToplevel):
         self.minsize(480, 540)
         tinter = getattr(host, "tint_titlebar", None)
         if callable(tinter):
-            self.after(120, lambda: self.winfo_exists() and tinter(self))
+            tinter(self)
+            self.after(240, lambda: self.winfo_exists() and tinter(self))
 
         head = host.frame(self)
         head.pack(fill="x", padx=22, pady=(18, 0))
