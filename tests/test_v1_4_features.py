@@ -373,7 +373,7 @@ def test_the_theme_picker_is_grid_managed_like_its_siblings():
     body = inspect.getsource(main.App.build_sidebar)
     assert "theme_row = frame(side)" in body, "the picker needs its own grid row"
     assert "theme_row.grid(row=3" in body
-    assert "CTkOptionMenu(" in body and "theme_row" in body, "the picker must get the row"
+    assert "ModernSelect(" in body and "theme_row" in body, "the picker must get the row"
     assert "make_switch(side," not in body, "passing `side` put a switch over the header"
     # cli_pill has to stay below it, or the two share a row
     assert 'self.cli_pill.grid(row=4' in body

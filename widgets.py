@@ -705,3 +705,276 @@ class LocationPicker(ctk.CTkToplevel):
         except host.tk.TclError:
             pass
         self.destroy()
+
+
+class ModernSelect(ctk.CTkFrame):
+    """Compact pill trigger paired with a borderless rounded popover instead of Win95 tk.Menu."""
+
+    _MASK_BG = "#010203"
+
+    def __init__(self, parent, values=(), command=None, width=124, height=28,
+                 font=None, dropdown_font=None, corner_radius=6,
+                 fg_color=None, hover_color=None, border_width=0, border_color=None,
+                 text_color=None, swatches=None, popup_min_width=176,
+                 empty_text="", prefer_up=False, show_active_dot=False):
+        self._fg = fg_color or host.INPUT
+        self._hover = hover_color or host.HOVER
+        self._border_col = border_color or host.BORDER_2
+        self._text_col = text_color or host.TEXT
+        self._font = font or host.sans(11)
+        self._drop_font = dropdown_font or self._font
+        self._values = list(values)
+        self._command = command
+        self._swatches = dict(swatches) if swatches else None
+        self._popup_min_w = int(popup_min_width)
+        self._empty_text = empty_text
+        self._prefer_up = bool(prefer_up)
+        self._show_dot = bool(show_active_dot and self._swatches)
+        self._value = self._values[0] if self._values else ""
+        self._popup = None
+        self._outside_bind = None
+        self._move_bind = None
+
+        super().__init__(
+            parent, width=width, height=height, corner_radius=corner_radius,
+            fg_color=self._fg, border_width=border_width, border_color=self._border_col,
+            cursor="hand2",
+        )
+        self.pack_propagate(False)
+
+        self._dot = None
+        if self._show_dot:
+            self._dot = host.ctk.CTkLabel(
+                self, text="●", font=host.sans(9), text_color=host.ACCENT,
+                fg_color="transparent", cursor="hand2",
+            )
+            self._dot.pack(side=start(), padx=pads(8, 2))
+        self._lbl = host.ctk.CTkLabel(
+            self, text="", font=self._font, text_color=self._text_col,
+            anchor=a_start(), fg_color="transparent", cursor="hand2",
+        )
+        self._lbl.pack(side=start(), fill="x", expand=True, padx=pads(4 if self._show_dot else 10, 4))
+        self._arrow = host.ctk.CTkLabel(
+            self, text="▾", font=host.sans(10), text_color=host.MUTED,
+            fg_color="transparent", cursor="hand2",
+        )
+        self._arrow.pack(side=end(), padx=pads(0, 8))
+
+        for w in [self] + ([self._dot] if self._dot else []) + [self._lbl, self._arrow]:
+            w.bind("<Button-1>", self._toggle_popup, add="+")
+            w.bind("<Enter>", lambda _e: self._set_hovered(True), add="+")
+            w.bind("<Leave>", lambda _e: self._set_hovered(False), add="+")
+        self._sync_display()
+
+    def _set_hovered(self, hovered):
+        if self._popup is not None:
+            return
+        try:
+            super().configure(fg_color=self._hover if hovered else self._fg)
+        except Exception:
+            pass
+
+    def _sync_display(self):
+        self._lbl.configure(text=self._value)
+        if self._dot is not None and self._swatches:
+            self._dot.configure(text_color=self._swatches.get(self._value, host.ACCENT))
+
+    def get(self):
+        return self._value
+
+    def set(self, value):
+        self._value = str(value)
+        self._sync_display()
+
+    def configure(self, require_redraw=False, **kw):
+        if "values" in kw:
+            self._values = list(kw.pop("values") or ())
+        if "swatches" in kw:
+            sw = kw.pop("swatches")
+            self._swatches = dict(sw) if sw else None
+            self._sync_display()
+        if "command" in kw:
+            self._command = kw.pop("command")
+        if "fg_color" in kw:
+            self._fg = kw["fg_color"]
+        if kw:
+            return super().configure(require_redraw=require_redraw, **kw)
+        return None
+
+    def _toggle_popup(self, _event=None):
+        if self._popup is not None:
+            self.close_popup()
+        else:
+            self._open_popup()
+        return "break"
+
+    def _open_popup(self):
+        self.close_popup()
+        pop = host.tk.Toplevel(self)
+        pop.wm_overrideredirect(True)
+        pop.attributes("-topmost", True)
+        transparent = False
+        if getattr(host, "IS_WINDOWS", False):
+            try:
+                pop.configure(bg=self._MASK_BG)
+                pop.attributes("-transparentcolor", self._MASK_BG)
+                transparent = True
+            except host.tk.TclError:
+                pop.configure(bg=host.BORDER_2)
+        else:
+            pop.configure(bg=host.BORDER_2)
+
+        card_bg_wrap = self._MASK_BG if transparent else host.BORDER_2
+        box = host.ctk.CTkFrame(
+            pop, fg_color=host.CARD, bg_color=card_bg_wrap,
+            corner_radius=10, border_width=1, border_color=host.ACCENT_LINE,
+        )
+        box.pack(fill="both", expand=True)
+        inner = host.ctk.CTkFrame(box, fg_color="transparent", corner_radius=0)
+        inner.pack(fill="both", expand=True, padx=6, pady=6)
+
+        if not self._values:
+            host.ctk.CTkLabel(
+                inner, text=self._empty_text or "–", font=self._drop_font,
+                text_color=host.MUTED, anchor=a_start(), padx=8, pady=6,
+            ).pack(fill="x")
+        else:
+            for val in self._values:
+                selected = val == self._value
+                row = host.ctk.CTkFrame(
+                    inner, height=30, corner_radius=7, cursor="hand2",
+                    fg_color=host.ACCENT_SOFT if selected else "transparent",
+                    border_width=1 if selected else 0,
+                    border_color=host.ACCENT_LINE if selected else host.CARD,
+                )
+                row.pack(fill="x", pady=1)
+                row.pack_propagate(False)
+                parts = [row]
+                if self._swatches:
+                    dot = host.ctk.CTkLabel(
+                        row, text="●", font=host.sans(10), cursor="hand2",
+                        text_color=self._swatches.get(val, host.ACCENT),
+                        fg_color="transparent",
+                    )
+                    dot.pack(side=start(), padx=pads(8, 6))
+                    parts.append(dot)
+                txt = host.ctk.CTkLabel(
+                    row, text=val, font=self._drop_font, anchor=a_start(),
+                    text_color=host.TEXT if selected else host.TEXT_2,
+                    fg_color="transparent", cursor="hand2",
+                )
+                txt.pack(side=start(), fill="x", expand=True,
+                         padx=pads(0 if self._swatches else 8, 8))
+                parts.append(txt)
+                if selected:
+                    chk = host.ctk.CTkLabel(
+                        row, text="✓", font=host.sans(11, True),
+                        text_color=host.ACCENT, fg_color="transparent", cursor="hand2",
+                    )
+                    chk.pack(side=end(), padx=pads(4, 8))
+                    parts.append(chk)
+
+                def on_pick(_e=None, chosen=val):
+                    self.close_popup()
+                    self.set(chosen)
+                    if self._command is not None:
+                        self._command(chosen)
+
+                def on_enter(_e=None, r=row, is_sel=selected):
+                    if not is_sel:
+                        r.configure(fg_color=host.HOVER)
+
+                def on_leave(_e=None, r=row, is_sel=selected):
+                    if not is_sel:
+                        r.configure(fg_color="transparent")
+
+                for widget in parts:
+                    widget.bind("<Button-1>", on_pick, add="+")
+                    widget.bind("<Enter>", on_enter, add="+")
+                    widget.bind("<Leave>", on_leave, add="+")
+
+        pop.update_idletasks()
+        scale = getattr(host, "SCALE", 1.0)
+        pw = max(self.winfo_width(), int(round(self._popup_min_w * scale)), pop.winfo_reqwidth() + 8)
+        ph = pop.winfo_reqheight()
+        scr_w, scr_h = pop.winfo_screenwidth(), pop.winfo_screenheight()
+        rx, ry = self.winfo_rootx(), self.winfo_rooty()
+        rw, rh = self.winfo_width(), self.winfo_height()
+        if host.i18n.RTL:
+            px = rx + rw - pw
+        else:
+            px = rx if (rx + pw <= scr_w - 8) else (rx + rw - pw)
+        px = max(8, min(scr_w - pw - 8, px))
+
+        has_below = (ry + rh + 6 + ph) <= (scr_h - 12)
+        has_above = (ry - 6 - ph) >= 8
+        if (self._prefer_up and has_above) or (not has_below and has_above):
+            py = ry - ph - 6
+        else:
+            py = min(scr_h - ph - 8, ry + rh + 6)
+        pop.wm_geometry(f"{pw}x{ph}+{px}+{py}")
+        self._popup = pop
+        self._arrow.configure(text="▴")
+        pop.bind("<Escape>", lambda _e: self.close_popup(), add="+")
+        top = self.winfo_toplevel()
+        self._top_geom = (
+            top.winfo_rootx(), top.winfo_rooty(), top.winfo_width(), top.winfo_height(),
+        )
+        self._outside_bind = top.bind("<Button-1>", self._on_top_click, add="+")
+        self._move_bind = top.bind("<Configure>", self._on_top_configure, add="+")
+
+    def _on_top_configure(self, event):
+        try:
+            top = self.winfo_toplevel()
+            if event.widget is not top:
+                return
+            cur = (top.winfo_rootx(), top.winfo_rooty(), top.winfo_width(), top.winfo_height())
+            if cur == getattr(self, "_top_geom", None):
+                return
+            self.close_popup()
+        except Exception:
+            self.close_popup()
+
+    def _on_top_click(self, event):
+        pop = self._popup
+        if pop is None:
+            return
+        try:
+            rx, ry = event.x_root, event.y_root
+            px0, py0 = pop.winfo_rootx(), pop.winfo_rooty()
+            px1, py1 = px0 + pop.winfo_width(), py0 + pop.winfo_height()
+            tx0, ty0 = self.winfo_rootx(), self.winfo_rooty()
+            tx1, ty1 = tx0 + self.winfo_width(), ty0 + self.winfo_height()
+        except Exception:
+            self.close_popup()
+            return
+        if not ((px0 <= rx <= px1 and py0 <= ry <= py1) or (tx0 <= rx <= tx1 and ty0 <= ry <= ty1)):
+            self.close_popup()
+
+    def close_popup(self):
+        top = None
+        try:
+            top = self.winfo_toplevel()
+        except Exception:
+            pass
+        if top is not None:
+            for seq, bid_attr in (("<Button-1>", "_outside_bind"), ("<Configure>", "_move_bind")):
+                bid = getattr(self, bid_attr, None)
+                if bid:
+                    try:
+                        top.unbind(seq, bid)
+                    except Exception:
+                        pass
+                setattr(self, bid_attr, None)
+        pop = self._popup
+        self._popup = None
+        if pop is not None:
+            try:
+                pop.destroy()
+            except Exception:
+                pass
+        try:
+            self._arrow.configure(text="▾")
+            super().configure(fg_color=self._fg)
+        except Exception:
+            pass

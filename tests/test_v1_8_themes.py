@@ -41,6 +41,8 @@ def _theme_app(theme_name="dark", running=False):
     app.config_data = {}
     app.relaunch = False
     app.worker = type("W", (), {"running": running})()
+    app.rebuilt = 0
+    app._rebuild_ui = lambda: setattr(app, "rebuilt", app.rebuilt + 1)
     app.on_close = lambda: app.referenced.append("closed")
     app.change_theme = main.App.change_theme.__get__(app)
     return app
@@ -131,22 +133,31 @@ def test_going_light_and_back_restores_every_dark_token():
 # the choice
 # ---------------------------------------------------------------------------
 
-def test_choosing_a_theme_saves_its_name_and_relaunches():
+def test_choosing_a_theme_applies_live_without_relaunch():
     app = _theme_app()
-    app.change_theme(main.t("theme_ocean"))
+    try:
+        app.change_theme(main.t("theme_ocean"))
 
-    assert app.config_data["theme"] == "ocean"
-    assert app.config_data["high_contrast"] is False, "the old flag has to stay in step"
-    assert app.theme == "ocean"
-    assert app.relaunch is True and app.referenced == ["closed"]
+        assert app.config_data["theme"] == "ocean"
+        assert app.config_data["high_contrast"] is False, "the old flag has to stay in step"
+        assert app.theme == "ocean"
+        assert app.relaunch is False and app.referenced == []
+        assert app.rebuilt == 1
+        assert main.BG == theme.THEMES["ocean"]["BG"]
+    finally:
+        main.apply_theme("dark")
 
 
 def test_choosing_high_contrast_sets_the_old_flag_too():
     app = _theme_app()
-    app.change_theme(main.t("theme_high_contrast"))
+    try:
+        app.change_theme(main.t("theme_high_contrast"))
 
-    assert app.config_data["theme"] == "high_contrast"
-    assert app.config_data["high_contrast"] is True
+        assert app.config_data["theme"] == "high_contrast"
+        assert app.config_data["high_contrast"] is True
+        assert app.relaunch is False
+    finally:
+        main.apply_theme("dark")
 
 
 def test_choosing_the_theme_already_in_use_does_nothing():
@@ -162,3 +173,55 @@ def test_the_menu_lists_every_theme_in_translated_form():
         label = main.t("theme_" + name)
         assert label and label != "theme_" + name, name
     assert len({main.t("theme_" + n) for n in theme.THEME_ORDER}) == len(theme.THEME_ORDER)
+
+
+def test_modern_select_popover_opens_and_closes(real_app):
+    from test_starred_view_ui import needs_display
+    assert needs_display
+    real_app.update()
+    menu = real_app.theme_menu
+    menu._open_popup()
+    real_app.update()
+    assert menu._popup is not None and menu._popup.winfo_exists()
+    assert menu._arrow.cget("text") == "▴"
+    menu.close_popup()
+    real_app.update()
+    assert menu._popup is None
+    assert menu._arrow.cget("text") == "▾"
+
+
+def test_live_theme_and_language_switch_rebuild_in_place(real_app, monkeypatch):
+    saved_theme = real_app.theme
+    saved_lang = main.i18n.LANG
+    saved_results = list(real_app.results)
+    monkeypatch.setattr(real_app, "refresh_windscribe_state", lambda *a, **k: None)
+    monkeypatch.setattr(main.ConfigManager, "save_config", lambda _d: None)
+    try:
+        real_app.results = [
+            {"id": 0, "city": "Montreal", "node": "Expo 67", "country": "Canada East",
+             "proto": "wireguard", "port": 443, "status": "SUCCESS", "duration": 9.5,
+             "ping": 200.0, "loss": 0.0, "speed_mbps": 2.6, "tested_at": "2026-12-13 14:00:00"},
+        ]
+        real_app.log_message("kept across live rebuild", "INFO")
+
+        # Switch theme live (Dark -> Rose) with zero relaunch.
+        real_app.change_theme(main.t("theme_rose"))
+        assert real_app.relaunch is False
+        assert real_app.theme == "rose"
+        assert main.BG == theme.THEMES["rose"]["BG"]
+        assert len(real_app.results) == 1
+        assert "kept across live rebuild" in real_app.log_box.get("1.0", "end")
+
+        # Switch language live (en -> fa -> en), flipping RTL and preserving state.
+        real_app.change_language(main.i18n.LANGUAGES["fa"])
+        assert real_app.relaunch is False
+        assert main.i18n.LANG == "fa" and main.i18n.RTL is True
+        assert real_app.theme_menu.get() == main.t("theme_rose")
+        assert len(real_app.results) == 1
+    finally:
+        real_app.theme = saved_theme
+        main.apply_theme(saved_theme)
+        main.i18n.set_language(saved_lang)
+        real_app.results = saved_results
+        real_app._rebuild_ui()
+

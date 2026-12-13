@@ -695,6 +695,7 @@ bind_click = _widgets.bind_click
 ask_yes_no = _widgets.ask_yes_no
 place_dialog = _widgets.place_dialog
 tree_heading = _widgets.tree_heading
+ModernSelect = _widgets.ModernSelect
 
 # ---------------------------------------------------------------------------
 # App
@@ -803,6 +804,8 @@ class App(ctk.CTk):
         self._docker_probing = False
         self._watchdog = None
         self._active_route = None
+        self._last_ws_state = None
+        self._log_history = []
         self._log_line_count = 0
         self.step = None
         self.run = None
@@ -955,6 +958,7 @@ class App(ctk.CTk):
             self._ws_retry_left = 0
 
         connected = bool(state.get("connected"))
+        self._last_ws_state = dict(state)
         transient_checking = (
             not connected
             and ("checking the connection" in conn_low or "reconnecting" in conn_low)
@@ -1309,11 +1313,12 @@ class App(ctk.CTk):
         caps(scroll, t("profile")).pack(fill="x", padx=px, pady=(16, 6))
         row = frame(scroll)
         row.pack(fill="x", padx=px)
-        self.combo_profiles = ctk.CTkComboBox(
-            row, values=list(self.saved_profiles.keys()), command=self.load_profile, height=36, state="readonly",
-            fg_color=INPUT, border_color=BORDER_2, button_color=INPUT, button_hover_color=HOVER,
-            dropdown_fg_color=INPUT, dropdown_hover_color=HOVER, dropdown_text_color=TEXT, font=sans(12),
-            dropdown_font=sans(12), justify=justify())
+        self.combo_profiles = ModernSelect(
+            row, values=list(self.saved_profiles.keys()), command=self.load_profile,
+            height=36, corner_radius=8, fg_color=INPUT, hover_color=HOVER,
+            border_width=1, border_color=BORDER_2, text_color=TEXT,
+            font=sans(12), dropdown_font=sans(12), empty_text=t("no_profiles"),
+            popup_min_width=210, prefer_up=False)
         self.combo_profiles.pack(side=start(), fill="x", expand=True)
         self.set_profile_placeholder()
         b = icon_button(row, "save", self.ask_profile_name, size=36, fg_color=INPUT)
@@ -1459,12 +1464,13 @@ class App(ctk.CTk):
         ctk.CTkLabel(theme_row, text="●", font=sans(10), text_color=ACCENT).pack(
             side=start(), padx=pads(10, 4))
         label(theme_row, t("opt_theme"), 11, TEXT_2).pack(side=start(), padx=pads(0, 6))
-        self.theme_menu = ctk.CTkOptionMenu(
-            theme_row, values=[t("theme_" + name) for name in _theme.THEME_ORDER],
-            command=self.change_theme, height=26, width=122, font=sans(11), corner_radius=6,
-            fg_color=INPUT, button_color=SEG_SELECTED, button_hover_color=SEG_HOVER,
-            text_color=TEXT, dropdown_fg_color=CARD, dropdown_hover_color=HOVER,
-            dropdown_text_color=TEXT, dropdown_font=sans(11))
+        swatches = {t("theme_" + n): _theme.THEMES[n]["ACCENT"] for n in _theme.THEME_ORDER}
+        self.theme_menu = ModernSelect(
+            theme_row, values=[t("theme_" + n) for n in _theme.THEME_ORDER],
+            command=self.change_theme, width=124, height=26, corner_radius=6,
+            fg_color=INPUT, hover_color=SEG_HOVER, border_width=0, text_color=TEXT,
+            font=sans(11), dropdown_font=sans(12), swatches=swatches,
+            popup_min_width=176, prefer_up=True)
         self.theme_menu.set(t("theme_" + self.theme))
         self.theme_menu.pack(side=end(), padx=pads(0, 4), pady=3)
 
@@ -3048,6 +3054,10 @@ class App(ctk.CTk):
             self.log_box.delete("1.0", f"{trim + 1}.0")
             count -= trim
         self._log_line_count = count
+        hist = self.__dict__.setdefault("_log_history", [])
+        hist.append((ts, str(msg), tag))
+        if len(hist) > self.MAX_LOG_LINES:
+            del hist[:-self.MAX_LOG_LINES]
         self.log_box.see("end")
         self.log_box.configure(state="disabled")
         # Also keep full history on disk: the widget is bounded for weak-PC memory, while the log
@@ -3064,6 +3074,7 @@ class App(ctk.CTk):
         self.log_box.delete("1.0", "end")
         self.log_box.configure(state="disabled")
         self._log_line_count = 0
+        self._log_history = []
 
     def copy_log(self):
         self.clipboard_clear()
@@ -3072,6 +3083,116 @@ class App(ctk.CTk):
 
     def export_support_report(self):
         _dialogs.export_support_report(self)
+
+    def _rebuild_ui(self):
+        """Rebuilds window widgets in-place on theme or language changes without relaunching."""
+        if "sidebar" not in self.__dict__ or not hasattr(self, "winfo_children"):
+            return
+        self._end_quick_find()
+        for attr in ("_render_after", "_search_after"):
+            aid = self.__dict__.get(attr)
+            if aid is not None:
+                try:
+                    self.after_cancel(aid)
+                except (tk.TclError, AttributeError):
+                    pass
+                self.__dict__[attr] = None
+        for dlg_attr in ("_picker", "_welcome_dialog"):
+            dlg = self.__dict__.get(dlg_attr)
+            if dlg is not None:
+                try:
+                    dlg.destroy()
+                except Exception:
+                    pass
+                self.__dict__[dlg_attr] = None
+
+        saved_settings = self.gather_config_data() if "entry_timeout" in self.__dict__ else dict(self.last_settings)
+        if "entry_cli" in self.__dict__:
+            self.config_data["cli_path"] = self.entry_cli.get().strip()
+        self.config_data["last_settings"] = saved_settings
+        self.config_data["sidebar_open"] = self.sidebar_open
+        self.config_data["theme"] = self.theme
+        self.config_data["high_contrast"] = self.theme == "high_contrast"
+        self.config_data["language"] = i18n.LANG
+        ConfigManager.save_config(self.config_data)
+
+        prev_view = self.__dict__.get("view", "Results")
+        prev_search = self.entry_search.get() if "entry_search" in self.__dict__ else ""
+        prev_profile = self.__dict__.get("current_profile_name", "Manual")
+        prev_conn = self.__dict__.get("connected_to")
+        prev_ws = self.__dict__.get("_last_ws_state")
+        prev_timing = bool(self.__dict__.get("timing_open", False))
+        prev_docker_ok = self.__dict__.get("docker_ready")
+        log_hist = list(self.__dict__.get("_log_history", ()))
+
+        apply_theme(self.theme)
+        ctk.set_appearance_mode("Light" if self.theme == "light" else "Dark")
+        _FONT_CACHE.clear()
+        init_fonts(self)
+        self.configure(fg_color=BG)
+
+        size, radius = max(10, int(14 * self.scale)), 4.0 * self.scale
+        self.dots = {
+            "SUCCESS": make_dot(GOOD, size, radius), "FAILURE": make_dot(BAD, size, radius),
+            "DROPPED": make_dot(WARN, size, radius), "INVALID_LOC": make_dot(WARN, size, radius),
+            "CLI_STUCK": make_dot(BAD, size, radius), "UNTESTED": make_dot(DIM, size, radius),
+            "fast": make_dot(GOOD, size, radius), "medium": make_dot(WARN, size, radius),
+            "slow": make_dot(BAD, size, radius),
+        }
+
+        self._toast = None
+        self._insight_rows = {}
+        self._dirty_views = set()
+        self._last_filter_sig = None
+        self._logo_photos = []
+        self._flag_cache = {}
+        self.protocol_vars = {}
+        self.port_vars = {}
+        self.port_buttons = {}
+        self.proto_checks = {}
+
+        for child in list(self.winfo_children()):
+            try:
+                child.destroy()
+            except Exception:
+                pass
+        for col in (0, 1):
+            self.grid_columnconfigure(col, minsize=0, weight=0)
+        for attr in ("btn_start", "btn_stop", "lbl_scope_tests", "lbl_scope_title", "lbl_scope_sub",
+                     "lbl_scope_math", "live_card", "live_canvas", "rec_card", "rec_canvas",
+                     "lbl_conn", "tree", "best_tree", "starred_tree", "log_box", "sidebar", "rail"):
+            self.__dict__.pop(attr, None)
+
+        self.init_vars()
+        self.setup_ui()
+        self.apply_config_to_ui(saved_settings)
+        self.current_profile_name = prev_profile
+        if prev_profile and prev_profile != "Manual" and prev_profile in self.saved_profiles:
+            self.combo_profiles.set(prev_profile)
+        if prev_timing:
+            self.toggle_timing(True)
+        if prev_search:
+            self.entry_search.insert(0, prev_search)
+        if log_hist:
+            self.log_box.configure(state="normal")
+            for ts, msg, tag in log_hist:
+                self.log_box.insert("end", ts, "TS")
+                self.log_box.insert("end", msg + "\n", tag)
+            self._log_line_count = len(log_hist)
+            self.log_box.see("end")
+            self.log_box.configure(state="disabled")
+        self.set_view(prev_view)
+        self.render_data()
+        self.refresh_cli_status()
+        if prev_ws:
+            self._apply_windscribe_state(prev_ws)
+        if prev_conn is not None:
+            self.set_connected(prev_conn)
+        if prev_docker_ok is not None:
+            self._apply_docker_state(bool(prev_docker_ok), "")
+        self.refresh_locations_info()
+        self.apply_sidebar_state()
+        self.reset_live_idle()
 
     def change_language(self, shown):
         code = next((c for c, name in i18n.LANGUAGES.items() if name == shown), "en")
@@ -3082,14 +3203,11 @@ class App(ctk.CTk):
             self.toast(t("lang_busy"), "warn")
             return
         self.config_data["language"] = code
-        self.relaunch = True
-        self.on_close()
+        i18n.set_language(code)
+        self._rebuild_ui()
 
     def change_theme(self, shown):
-        """Save the palette choice and relaunch, exactly like changing the language.
-
-        Refusing while a run is in progress is the important half: a relaunch would kill it.
-        """
+        """Apply the chosen palette immediately in-place, refusing only mid-run."""
         name = next((n for n in _theme.THEME_ORDER if t("theme_" + n) == shown), "dark")
         if name == self.theme:
             return
@@ -3102,8 +3220,8 @@ class App(ctk.CTk):
         # tests read.
         self.config_data["high_contrast"] = name == "high_contrast"
         self.theme = name
-        self.relaunch = True
-        self.on_close()
+        apply_theme(name)
+        self._rebuild_ui()
 
     # ---------------- scope ----------------
     def open_location_picker(self):
@@ -3207,7 +3325,7 @@ class App(ctk.CTk):
         widget.insert(0, str(value))
 
     def set_profile_placeholder(self):
-        self.combo_profiles.set(vis(t("choose_profile") if self.saved_profiles else t("no_profiles")))
+        self.combo_profiles.set(t("choose_profile") if self.saved_profiles else t("no_profiles"))
 
     def apply_config_to_ui(self, s):
         # The picker reads the saved filters out of last_settings, so keep it in step with whatever
