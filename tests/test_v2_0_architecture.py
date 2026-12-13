@@ -1843,3 +1843,29 @@ def test_fetch_extras_prefers_newest_row_when_route_has_legacy_and_current_rows(
     assert entry["speed_mbps"] == 7.5
 
 
+def test_welcome_wizard_has_three_slides_and_persists_diagnostics_opt_in(real_app, monkeypatch):
+    saved_seen = real_app.config_data.get("welcome_seen")
+    saved_diag = real_app.config_data.get("diagnostics_opt_in")
+    monkeypatch.setattr(main.ConfigManager, "save_config", lambda _d: None)
+    try:
+        dlg = real_app.open_welcome_dialog(startup=True)
+        real_app.update()
+        assert hasattr(dlg, "_show_slide") and hasattr(dlg, "_diag_var")
+        dlg._show_slide(1)
+        dlg._diag_var.set(False)
+        dlg._show_slide(2)
+        dlg._close_welcome()
+        assert real_app.config_data.get("diagnostics_opt_in") is False
+    finally:
+        real_app.config_data["welcome_seen"] = saved_seen
+        real_app.config_data["diagnostics_opt_in"] = saved_diag
+
+
+def test_theme_swatch_pairs_distinguish_light_dark_and_high_contrast(real_app):
+    swatches = real_app.theme_menu._swatches
+    assert swatches[main.t("theme_light")] != swatches[main.t("theme_dark")]
+    assert swatches[main.t("theme_high_contrast")] != swatches[main.t("theme_dark")]
+    assert swatches[main.t("theme_light")][0] == "#FFFFFF"
+
+
+

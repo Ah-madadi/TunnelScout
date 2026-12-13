@@ -1461,10 +1461,19 @@ class App(ctk.CTk):
                             corner_radius=8, height=34)
         theme_row.grid(row=3, column=0, sticky="ew", padx=16, pady=(6, 0))
         theme_row.pack_propagate(False)
-        ctk.CTkLabel(theme_row, text="●", font=sans(10), text_color=ACCENT).pack(
-            side=start(), padx=pads(10, 4))
+        swatches = {
+            t("theme_" + n): (
+                _theme.THEMES[n]["BG"] if n != "light" else "#FFFFFF",
+                _theme.THEMES[n]["WARN"] if n == "high_contrast" else (
+                    _theme.THEMES[n]["MUTED"] if n == "light" else _theme.THEMES[n]["ACCENT"]
+                ),
+            )
+            for n in _theme.THEME_ORDER
+        }
+        cur_fill, cur_ring = swatches[t("theme_" + self.theme)]
+        ctk.CTkFrame(theme_row, width=12, height=12, corner_radius=6, border_width=2,
+                     fg_color=cur_fill, border_color=cur_ring).pack(side=start(), padx=pads(10, 6))
         label(theme_row, t("opt_theme"), 11, TEXT_2).pack(side=start(), padx=pads(0, 6))
-        swatches = {t("theme_" + n): _theme.THEMES[n]["ACCENT"] for n in _theme.THEME_ORDER}
         self.theme_menu = ModernSelect(
             theme_row, values=[t("theme_" + n) for n in _theme.THEME_ORDER],
             command=self.change_theme, width=124, height=26, corner_radius=6,
@@ -3084,6 +3093,22 @@ class App(ctk.CTk):
     def export_support_report(self):
         _dialogs.export_support_report(self)
 
+    def _set_redraw(self, enabled):
+        """Suspends/resumes Win32 HWND painting so live UI rebuilds flip atomically without flicker."""
+        if not IS_WINDOWS or not hasattr(ctypes, "windll"):
+            return
+        try:
+            hwnd = int(self.winfo_id())
+            if not hwnd:
+                return
+            user32 = ctypes.windll.user32
+            user32.SendMessageW(hwnd, 0x000B, 1 if enabled else 0, 0)
+            if enabled:
+                # RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW
+                user32.RedrawWindow(hwnd, None, None, 0x0001 | 0x0004 | 0x0400 | 0x0080 | 0x0100)
+        except Exception:
+            pass
+
     def _rebuild_ui(self):
         """Rebuilds window widgets in-place on theme or language changes without relaunching."""
         if "sidebar" not in self.__dict__ or not hasattr(self, "winfo_children"):
@@ -3126,73 +3151,78 @@ class App(ctk.CTk):
         log_hist = list(self.__dict__.get("_log_history", ()))
 
         apply_theme(self.theme)
-        ctk.set_appearance_mode("Light" if self.theme == "light" else "Dark")
-        _FONT_CACHE.clear()
-        init_fonts(self)
-        self.configure(fg_color=BG)
+        self._set_redraw(False)
+        try:
+            ctk.set_appearance_mode("Light" if self.theme == "light" else "Dark")
+            _FONT_CACHE.clear()
+            init_fonts(self)
+            self.configure(fg_color=BG)
 
-        size, radius = max(10, int(14 * self.scale)), 4.0 * self.scale
-        self.dots = {
-            "SUCCESS": make_dot(GOOD, size, radius), "FAILURE": make_dot(BAD, size, radius),
-            "DROPPED": make_dot(WARN, size, radius), "INVALID_LOC": make_dot(WARN, size, radius),
-            "CLI_STUCK": make_dot(BAD, size, radius), "UNTESTED": make_dot(DIM, size, radius),
-            "fast": make_dot(GOOD, size, radius), "medium": make_dot(WARN, size, radius),
-            "slow": make_dot(BAD, size, radius),
-        }
+            size, radius = max(10, int(14 * self.scale)), 4.0 * self.scale
+            self.dots = {
+                "SUCCESS": make_dot(GOOD, size, radius), "FAILURE": make_dot(BAD, size, radius),
+                "DROPPED": make_dot(WARN, size, radius), "INVALID_LOC": make_dot(WARN, size, radius),
+                "CLI_STUCK": make_dot(BAD, size, radius), "UNTESTED": make_dot(DIM, size, radius),
+                "fast": make_dot(GOOD, size, radius), "medium": make_dot(WARN, size, radius),
+                "slow": make_dot(BAD, size, radius),
+            }
 
-        self._toast = None
-        self._insight_rows = {}
-        self._dirty_views = set()
-        self._last_filter_sig = None
-        self._logo_photos = []
-        self._flag_cache = {}
-        self.protocol_vars = {}
-        self.port_vars = {}
-        self.port_buttons = {}
-        self.proto_checks = {}
+            self._toast = None
+            self._insight_rows = {}
+            self._dirty_views = set()
+            self._last_filter_sig = None
+            self._logo_photos = []
+            self._flag_cache = {}
+            self.protocol_vars = {}
+            self.port_vars = {}
+            self.port_buttons = {}
+            self.proto_checks = {}
 
-        for child in list(self.winfo_children()):
-            try:
-                child.destroy()
-            except Exception:
-                pass
-        for col in (0, 1):
-            self.grid_columnconfigure(col, minsize=0, weight=0)
-        for attr in ("btn_start", "btn_stop", "lbl_scope_tests", "lbl_scope_title", "lbl_scope_sub",
-                     "lbl_scope_math", "live_card", "live_canvas", "rec_card", "rec_canvas",
-                     "lbl_conn", "tree", "best_tree", "starred_tree", "log_box", "sidebar", "rail"):
-            self.__dict__.pop(attr, None)
+            for child in list(self.winfo_children()):
+                try:
+                    child.destroy()
+                except Exception:
+                    pass
+            for col in (0, 1):
+                self.grid_columnconfigure(col, minsize=0, weight=0)
+            for attr in ("btn_start", "btn_stop", "lbl_scope_tests", "lbl_scope_title", "lbl_scope_sub",
+                         "lbl_scope_math", "live_card", "live_canvas", "rec_card", "rec_canvas",
+                         "lbl_conn", "tree", "best_tree", "starred_tree", "log_box", "sidebar", "rail"):
+                self.__dict__.pop(attr, None)
 
-        self.init_vars()
-        self.setup_ui()
-        self.apply_config_to_ui(saved_settings)
-        self.current_profile_name = prev_profile
-        if prev_profile and prev_profile != "Manual" and prev_profile in self.saved_profiles:
-            self.combo_profiles.set(prev_profile)
-        if prev_timing:
-            self.toggle_timing(True)
-        if prev_search:
-            self.entry_search.insert(0, prev_search)
-        if log_hist:
-            self.log_box.configure(state="normal")
-            for ts, msg, tag in log_hist:
-                self.log_box.insert("end", ts, "TS")
-                self.log_box.insert("end", msg + "\n", tag)
-            self._log_line_count = len(log_hist)
-            self.log_box.see("end")
-            self.log_box.configure(state="disabled")
-        self.set_view(prev_view)
-        self.render_data()
-        self.refresh_cli_status()
-        if prev_ws:
-            self._apply_windscribe_state(prev_ws)
-        if prev_conn is not None:
-            self.set_connected(prev_conn)
-        if prev_docker_ok is not None:
-            self._apply_docker_state(bool(prev_docker_ok), "")
-        self.refresh_locations_info()
-        self.apply_sidebar_state()
-        self.reset_live_idle()
+            self.init_vars()
+            self.setup_ui()
+            self.apply_config_to_ui(saved_settings)
+            self.current_profile_name = prev_profile
+            if prev_profile and prev_profile != "Manual" and prev_profile in self.saved_profiles:
+                self.combo_profiles.set(prev_profile)
+            if prev_timing:
+                self.toggle_timing(True)
+            if prev_search:
+                self.entry_search.insert(0, prev_search)
+            if log_hist:
+                self.log_box.configure(state="normal")
+                for ts, msg, tag in log_hist:
+                    self.log_box.insert("end", ts, "TS")
+                    self.log_box.insert("end", msg + "\n", tag)
+                self._log_line_count = len(log_hist)
+                self.log_box.see("end")
+                self.log_box.configure(state="disabled")
+            self.set_view(prev_view)
+            self.render_data()
+            self.refresh_cli_status()
+            if prev_ws:
+                self._apply_windscribe_state(prev_ws)
+            if prev_conn is not None:
+                self.set_connected(prev_conn)
+            if prev_docker_ok is not None:
+                self._apply_docker_state(bool(prev_docker_ok), "")
+            self.refresh_locations_info()
+            self.apply_sidebar_state()
+            self.reset_live_idle()
+            self.update_idletasks()
+        finally:
+            self._set_redraw(True)
 
     def change_language(self, shown):
         code = next((c for c, name in i18n.LANGUAGES.items() if name == shown), "en")

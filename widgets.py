@@ -184,7 +184,10 @@ def ask_yes_no(parent, title, message):
 
 def place_dialog(dialog, app, w, h, top=80):
     x = app.winfo_rootx() + max(0, (app.winfo_width() - w) // 2)
-    y = app.winfo_rooty() + top
+    if top is None:
+        y = app.winfo_rooty() + max(24, (app.winfo_height() - h) // 2)
+    else:
+        y = app.winfo_rooty() + top
     dialog.geometry(f"{w}x{h}+{x}+{y}")
     dialog.configure(fg_color=host.BG)
     dialog.transient(app)
@@ -744,9 +747,9 @@ class ModernSelect(ctk.CTkFrame):
 
         self._dot = None
         if self._show_dot:
-            self._dot = host.ctk.CTkLabel(
-                self, text="●", font=host.sans(9), text_color=host.ACCENT,
-                fg_color="transparent", cursor="hand2",
+            self._dot = host.ctk.CTkFrame(
+                self, width=11, height=11, corner_radius=6, border_width=2,
+                fg_color=host.BG, border_color=host.ACCENT, cursor="hand2",
             )
             self._dot.pack(side=start(), padx=pads(8, 2))
         self._lbl = host.ctk.CTkLabel(
@@ -774,10 +777,17 @@ class ModernSelect(ctk.CTkFrame):
         except Exception:
             pass
 
+    def _swatch_pair(self, val):
+        raw = self._swatches.get(val, host.ACCENT) if self._swatches else host.ACCENT
+        if isinstance(raw, (tuple, list)) and len(raw) >= 2:
+            return raw[0], raw[1]
+        return raw, raw
+
     def _sync_display(self):
         self._lbl.configure(text=self._value)
         if self._dot is not None and self._swatches:
-            self._dot.configure(text_color=self._swatches.get(self._value, host.ACCENT))
+            fill, ring = self._swatch_pair(self._value)
+            self._dot.configure(fg_color=fill, border_color=ring)
 
     def get(self):
         return self._value
@@ -851,12 +861,12 @@ class ModernSelect(ctk.CTkFrame):
                 row.pack_propagate(False)
                 parts = [row]
                 if self._swatches:
-                    dot = host.ctk.CTkLabel(
-                        row, text="●", font=host.sans(10), cursor="hand2",
-                        text_color=self._swatches.get(val, host.ACCENT),
-                        fg_color="transparent",
+                    fill, ring = self._swatch_pair(val)
+                    dot = host.ctk.CTkFrame(
+                        row, width=12, height=12, corner_radius=6, border_width=2,
+                        fg_color=fill, border_color=ring, cursor="hand2",
                     )
-                    dot.pack(side=start(), padx=pads(8, 6))
+                    dot.pack(side=start(), padx=pads(10, 8))
                     parts.append(dot)
                 txt = host.ctk.CTkLabel(
                     row, text=val, font=self._drop_font, anchor=a_start(),
