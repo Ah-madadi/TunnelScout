@@ -485,10 +485,10 @@ STRINGS = {
     "no_reply": {"en": "no reply", "fa": "بدون پاسخ", "ru": "нет ответа"},
 
     # --- best route card / stats ---
-    "best_route_caption": {"en": "Best route on this network", "fa": "بهترین مسیر در این شبکه",
-                           "ru": "Лучший маршрут в этой сети"},
-    "connected_route_caption": {"en": "Connected on this network", "fa": "متصل روی این اینترنت",
-                                "ru": "Подключено в этой сети"},
+    "best_route_caption": {"en": "Best route", "fa": "بهترین مسیر",
+                           "ru": "Лучший маршрут"},
+    "connected_route_caption": {"en": "Connected", "fa": "متصل",
+                                "ru": "Подключено"},
     "ping": {"en": "Ping", "fa": "پینگ", "ru": "Пинг"},
     "loss": {"en": "Loss", "fa": "اتلاف", "ru": "Потери"},
     "connect_time": {"en": "Connect", "fa": "زمان اتصال", "ru": "Подключение"},

@@ -2047,6 +2047,41 @@ class App(ctk.CTk):
         if det_txt:
             canvas.create_text(rx, 78, text=det_txt, anchor="w" if rtl else "e", fill=MUTED, font=mono(11))
 
+    @staticmethod
+    def _paint_top_aura(canvas, w, span_h, top_hex, base_hex, strength, rtl=False):
+        """Paints a Windscribe-style glow fading vertically and toward the far edge with zero seam."""
+        if span_h <= 4 or strength <= 0:
+            return
+        try:
+            r1, g1, b1 = int(top_hex[1:3], 16), int(top_hex[3:5], 16), int(top_hex[5:7], 16)
+            r0, g0, b0 = int(base_hex[1:3], 16), int(base_hex[3:5], 16), int(base_hex[5:7], 16)
+        except (ValueError, IndexError, TypeError):
+            return
+        # Fade horizontally across [0..0.82*w] from the start edge so the rounded far-side card corner
+        # meets pure *base_hex* with no sharp step near Star Route.
+        y_steps, x_steps = 16, 12
+        glow_w = max(80, int(w * 0.82))
+        for iy in range(y_steps):
+            y0 = (span_h * iy) // y_steps
+            y1 = (span_h * (iy + 1)) // y_steps
+            if y1 <= y0:
+                continue
+            tv = 1.0 - (iy / y_steps)
+            for ix in range(x_steps):
+                dx0 = (glow_w * ix) // x_steps
+                dx1 = (glow_w * (ix + 1)) // x_steps
+                if dx1 <= dx0:
+                    continue
+                th = 1.0 - (ix / x_steps)
+                eased = (tv * tv) * (th * (2.0 - th)) * strength
+                col = (
+                    f"#{int(round(r0 + (r1 - r0) * eased)):02X}"
+                    f"{int(round(g0 + (g1 - g0) * eased)):02X}"
+                    f"{int(round(b0 + (b1 - b0) * eased)):02X}"
+                )
+                x0, x1 = (w - dx1, w - dx0) if rtl else (dx0, dx1)
+                canvas.create_rectangle(x0, y0, x1, y1, fill=col, outline="")
+
     def _redraw_rec_hero(self):
         """Paints the Hero background flag, Windscribe connected accent, title, and stats cleanly."""
         canvas = self.__dict__.get("rec_canvas")
@@ -2070,8 +2105,11 @@ class App(ctk.CTk):
             canvas.delete("all")
         except tk.TclError:
             return
-
         rtl = bool(i18n.RTL)
+        if connected:
+            self._paint_top_aura(canvas, w, int(h * 0.86), CONN_LINE, CONN_BG, 0.34, rtl=rtl)
+        else:
+            self._paint_top_aura(canvas, w, int(h * 0.56), REC_LINE, REC_BG, 0.16, rtl=rtl)
         if connected:
             # Windscribe-inspired blue glow bar and subtle header highlight when connected.
             bar_x0, bar_x1 = (w - 4, w) if rtl else (0, 4)

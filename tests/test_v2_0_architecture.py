@@ -1785,3 +1785,43 @@ def test_the_periodic_tick_only_calls_methods_that_exist():
     called = set(re.findall(r"self\.([A-Za-z_][A-Za-z0-9_]*)\(", src))
     missing = sorted(name for name in called if not hasattr(main.App, name))
     assert not missing, f"_tick calls what is gone: {missing}"
+
+
+def test_hero_flags_keep_aspect_ratio_and_soft_live_canvas_feather():
+    import pathlib
+    import sys
+
+    tools_dir = str(pathlib.Path(__file__).resolve().parents[1] / "tools")
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    import build_hero_flags as bf
+
+    w, h, px = bf.read_png(str(pathlib.Path(bf.TARGET) / "jp.png"))
+    assert (w, h) == (360, 114)
+    # 3:2 flag inside 360x114 fits at ~171 px wide centered, leaving outer columns transparent.
+    assert px[(57 * w + 10) * 4 + 3] == 0
+    assert px[(57 * w + 350) * 4 + 3] == 0
+    # Center sun (crimson) glows stronger than bright white stripe at y=57, and y=9 edge stays <= 12.
+    sun_a = px[(57 * w + 180) * 4 + 3]
+    white_a = px[(57 * w + 115) * 4 + 3]
+    y9_max_a = max(px[(9 * w + x) * 4 + 3] for x in range(w))
+    assert sun_a > white_a > 0
+    assert y9_max_a <= 12
+
+
+def test_connected_hero_paints_top_aura_and_clean_caption():
+    for lang in ("en", "fa", "ru"):
+        assert "network" not in i18n.STRINGS["best_route_caption"][lang].lower()
+        assert "network" not in i18n.STRINGS["connected_route_caption"][lang].lower()
+
+    rects = []
+
+    class FakeCanvas:
+        def create_rectangle(self, x0, y0, x1, y1, **kw):
+            rects.append((x0, y0, x1, y1, kw.get("fill")))
+
+    main.App._paint_top_aura(FakeCanvas(), 900, 96, "#3B8CE6", "#0E2238", 0.34, rtl=False)
+    assert rects
+    assert all(r[2] < 900 for r in rects)
+    assert any(r[4] != "#0E2238" for r in rects)
+

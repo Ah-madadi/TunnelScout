@@ -19,13 +19,15 @@ import sys
 import zlib
 
 SIZE = (360, 114)          # every wide flag is drawn into this box
-PEAK_ALPHA = 56            # out of 255: 22%, a watermark rather than a sticker
-FADE_UP = 0.38             # left edge eases in over this much of the width (~137 px)
-FADE_DOWN = 0.48           # right edge eases out over this much of the width (~173 px)
-FEATHER = 28               # top and bottom, in px: the live canvas is only 96 px tall
-DESATURATE = 0.35          # towards neutral gray, so a loud flag cannot shout over the text
-TINT = (0x0B, 0x0D, 0x10)  # the tinted dark both hero backgrounds sit on
-TINT_AMOUNT = 0.20
+PEAK_ALPHA = 76            # peak out of 255 for emblems/stripes; white highlights soften via LUM_KNEE
+FADE_UP = 0.48             # bell fade-in across left half of the aspect-fitted flag
+FADE_DOWN = 0.48           # bell fade-out across right half of the aspect-fitted flag
+FEATHER = 38               # top and bottom feather in px (soft on both 114 px hero and 96 px live)
+DESATURATE = 0.14          # preserve natural flag hues without glare
+TINT = (0x0B, 0x0D, 0x10)  # neutral dark base shared by hero cards
+TINT_AMOUNT = 0.12
+LUM_KNEE = 0.68            # dims white stripes to ~9% smoky aura while colored emblems hold ~27%
+RADIAL_SOFTEN = 0.50       # smooth elliptical vignette dissolving corners into card background
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -160,22 +162,33 @@ def resample(width, height, pixels, out_w, out_h):
     return out
 
 
-def watermark(pixels, w, h):
-    """Flattens the colour and eases every edge to zero, so nothing reads as a rectangle."""
-    up_px, down_px = w * FADE_UP, w * FADE_DOWN
-    for y in range(h):
-        fy = min(_smoothstep(y / FEATHER), _smoothstep((h - 1 - y) / FEATHER))
-        for x in range(w):
-            fx = min(_smoothstep(x / up_px), _smoothstep((w - 1 - x) / down_px))
-            i = (y * w + x) * 4
-            r, g, b = pixels[i], pixels[i + 1], pixels[i + 2]
+def aspect_fit_and_watermark(width, height, pixels, out_w, out_h):
+    """Fits flag proportions into *out_w x out_h* without stretching and applies a soft bell glow."""
+    flag_w = min(out_w, max(1, int(round(out_h * width / max(1, height)))))
+    sized = resample(width, height, pixels, flag_w, out_h)
+    ox = (out_w - flag_w) // 2
+    out = bytearray(out_w * out_h * 4)
+    up_px = max(1.0, flag_w * FADE_UP)
+    down_px = max(1.0, flag_w * FADE_DOWN)
+    for y in range(out_h):
+        fy = min(_smoothstep(y / FEATHER), _smoothstep((out_h - 1 - y) / FEATHER))
+        ny = (y - (out_h - 1) * 0.5) / max(1.0, out_h * 0.5)
+        for lx in range(flag_w):
+            fx = min(_smoothstep(lx / up_px), _smoothstep((flag_w - 1 - lx) / down_px))
+            nx = (lx - (flag_w - 1) * 0.5) / max(1.0, flag_w * 0.5)
+            r2 = min(1.0, nx * nx + ny * ny)
+            rad = 1.0 - RADIAL_SOFTEN * _smoothstep(r2)
+            si = (y * flag_w + lx) * 4
+            r, g, b, src_a = sized[si], sized[si + 1], sized[si + 2], sized[si + 3]
             gray = 0.299 * r + 0.587 * g + 0.114 * b
-            colours = []
-            for value, tint in ((r, TINT[0]), (g, TINT[1]), (b, TINT[2])):
+            lum_01 = min(1.0, max(0.0, gray / 255.0))
+            lum_scale = 1.0 - LUM_KNEE * (lum_01 ** 1.35)
+            di = (y * out_w + ox + lx) * 4
+            for offset, (value, tint) in enumerate(((r, TINT[0]), (g, TINT[1]), (b, TINT[2]))):
                 flat = value + (gray - value) * DESATURATE
-                colours.append(int(round(flat + (tint - flat) * TINT_AMOUNT)))
-            pixels[i], pixels[i + 1], pixels[i + 2] = colours
-            pixels[i + 3] = int(round((pixels[i + 3] / 255.0) * PEAK_ALPHA * fx * fy))
+                out[di + offset] = int(round(flat + (tint - flat) * TINT_AMOUNT))
+            out[di + 3] = int(round((src_a / 255.0) * PEAK_ALPHA * lum_scale * fx * fy * rad))
+    return out
 
 
 def write_png(path, width, height, pixels):
@@ -205,14 +218,13 @@ def build():
             continue
         iso = name[:-4]
         width, height, pixels = read_png(os.path.join(SOURCES, name))
-        sized = resample(width, height, pixels, *SIZE)
-        watermark(sized, *SIZE)
-        write_png(os.path.join(TARGET, iso + ".png"), SIZE[0], SIZE[1], sized)
+        out = aspect_fit_and_watermark(width, height, pixels, *SIZE)
+        write_png(os.path.join(TARGET, iso + ".png"), SIZE[0], SIZE[1], out)
         built += 1
     return built
 
 
-def preview(path, isos=("ir", "ru", "jp")):
+def preview(path, isos=("ca", "ir", "ru", "jp")):
     """Composites the flags over both hero backgrounds, LTR and RTL, for a quick look."""
     tile_w, tile_h = 380, 240
     width, height = tile_w * len(isos), tile_h
