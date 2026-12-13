@@ -1,6 +1,7 @@
 """Architecture & low-end optimization tests for v2.0 modular split (update_ops & starred_ops)."""
 
 import inspect
+import re
 
 import config_ops
 import i18n
@@ -1894,6 +1895,11 @@ def test_diagnostics_sanitize_scrubs_local_user_paths_from_reports_and_payloads(
     assert "AliceExample" not in payload["log_excerpt"]
     assert "<user>" in payload["log_excerpt"]
 
+
+def test_telemetry_url_is_empty_or_a_single_https_endpoint():
+    """Whatever is here is where every opted-in run posts, so a typo would lose them silently."""
+    url = main.TELEMETRY_URL.strip()
+    assert url == "" or re.fullmatch(r"https://[A-Za-z0-9.-]+/telemetry", url), url
 
 def test_send_telemetry_async_is_gated_by_opt_in_and_endpoint(real_app, monkeypatch):
     saved_diag = real_app.config_data.get("diagnostics_opt_in")

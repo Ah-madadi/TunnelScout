@@ -1,0 +1,10 @@
+name = "tunnelscout-telemetry"
+main = "worker.mjs"
+compatibility_date = "2026-12-13"
+
+# The app posts to /telemetry; / is accepted too so a bare workers.dev URL also works.
+workers_dev = true
+
+# No vars here on purpose. TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID are secrets:
+#   npx wrangler secret put TELEGRAM_BOT_TOKEN
+#   npx wrangler secret put TELEGRAM_CHAT_ID
