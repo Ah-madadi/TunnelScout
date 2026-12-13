@@ -754,6 +754,7 @@ class App(ctk.CTk):
         saved_theme = self.config_data.get("theme") or self.config_data.get("high_contrast", False)
         self.theme = _theme.resolve_theme(saved_theme)
         apply_theme(self.theme)
+        ctk.set_appearance_mode("Light" if self.theme == "light" else "Dark")
         if not self.config_data.get("language"):
             self.config_data["language"] = i18n.detect_language()
         i18n.set_language(self.config_data["language"])
@@ -1448,33 +1449,37 @@ class App(ctk.CTk):
         self.seg_lang.set(i18n.LANGUAGES[i18n.LANG])
         self.seg_lang.pack(fill="x")
 
-        # Theme sits next to the language because it is the same kind of choice: a whole-window
-        # preference, applied by relaunching rather than recolouring live widgets. One compact
-        # dropdown rather than a switch per palette, so the sidebar keeps its shape.
+        # Theme sits next to the language as a compact single-line bar with a live swatch dot and
+        # RTL-safe packing, saving vertical space so Windscribe status and IP/Data stay visible.
         theme_row = frame(side)
-        theme_row.grid(row=3, column=0, sticky="ew", pady=(6, 0))
-        label(theme_row, t("opt_theme"), 11, MUTED).pack(anchor="w", padx=16)
+        theme_row.configure(fg_color=DEEP, border_width=1, border_color=BORDER_2,
+                            corner_radius=8, height=34)
+        theme_row.grid(row=3, column=0, sticky="ew", padx=16, pady=(6, 0))
+        theme_row.pack_propagate(False)
+        ctk.CTkLabel(theme_row, text="●", font=sans(10), text_color=ACCENT).pack(
+            side=start(), padx=pads(10, 4))
+        label(theme_row, t("opt_theme"), 11, TEXT_2).pack(side=start(), padx=pads(0, 6))
         self.theme_menu = ctk.CTkOptionMenu(
             theme_row, values=[t("theme_" + name) for name in _theme.THEME_ORDER],
-            command=self.change_theme, height=30, font=sans(12), corner_radius=8,
-            fg_color=DEEP, button_color=SEG_SELECTED, button_hover_color=SEG_HOVER,
+            command=self.change_theme, height=26, width=122, font=sans(11), corner_radius=6,
+            fg_color=INPUT, button_color=SEG_SELECTED, button_hover_color=SEG_HOVER,
             text_color=TEXT, dropdown_fg_color=CARD, dropdown_hover_color=HOVER,
-            dropdown_text_color=TEXT, dropdown_font=sans(12))
+            dropdown_text_color=TEXT, dropdown_font=sans(11))
         self.theme_menu.set(t("theme_" + self.theme))
-        self.theme_menu.pack(fill="x", padx=16, pady=(4, 0))
+        self.theme_menu.pack(side=end(), padx=pads(0, 4), pady=3)
 
-        self.cli_pill = ctk.CTkFrame(side, corner_radius=10, border_width=1, height=40)
-        self.cli_pill.grid(row=4, column=0, sticky="ew", padx=16, pady=(8, 16))
+        self.cli_pill = ctk.CTkFrame(side, corner_radius=10, border_width=1, height=34)
+        self.cli_pill.grid(row=4, column=0, sticky="ew", padx=16, pady=(6, 8))
         self.cli_dot = ctk.CTkLabel(self.cli_pill, text="●", font=sans(10))
-        self.cli_dot.pack(side=start(), padx=pads(12, 6), pady=8)
+        self.cli_dot.pack(side=start(), padx=pads(12, 6), pady=6)
         self.cli_text = label(self.cli_pill, "", 12)
-        self.cli_text.pack(side=start(), pady=8)
+        self.cli_text.pack(side=start(), pady=6)
         bind_click([self.cli_pill, self.cli_dot, self.cli_text], self.focus_cli_entry)
 
         # --- Windscribe control: firewall, IP rotation, and the two readings that answer
         # "is this actually working". Compact and packed, so the sidebar layout is unchanged. ---
         ctl = frame(side)
-        ctl.grid(row=5, column=0, sticky="ew", padx=16, pady=(0, 6))
+        ctl.grid(row=5, column=0, sticky="ew", padx=16, pady=(0, 5))
         self.btn_firewall = ctk.CTkButton(
             ctl, text=t("firewall_off"), height=28, corner_radius=8, font=sans(12),
             fg_color=DEEP, hover_color=HOVER, border_width=1, border_color=BORDER_2,
@@ -1490,7 +1495,7 @@ class App(ctk.CTk):
         self.btn_rotate_ip.configure(state="disabled")
 
         self.lbl_ws_state = label(side, "", 11, MUTED)
-        self.lbl_ws_state.grid(row=6, column=0, sticky=a_start(), padx=18, pady=(0, 12))
+        self.lbl_ws_state.grid(row=6, column=0, sticky=a_start(), padx=18, pady=(0, 8))
 
 
     def build_rail(self):
@@ -2056,7 +2061,7 @@ class App(ctk.CTk):
 
     @staticmethod
     def _paint_top_aura(canvas, w, span_h, top_hex, base_hex, strength, rtl=False):
-        """Paints a Windscribe-style glow fading vertically and toward the far edge with zero seam."""
+        """Paints a band-free horizontal glow from the start edge into *base_hex*."""
         if span_h <= 4 or strength <= 0:
             return
         try:
@@ -2064,30 +2069,25 @@ class App(ctk.CTk):
             r0, g0, b0 = int(base_hex[1:3], 16), int(base_hex[3:5], 16), int(base_hex[5:7], 16)
         except (ValueError, IndexError, TypeError):
             return
-        # Fade horizontally across [0..0.82*w] from the start edge so the rounded far-side card corner
-        # meets pure *base_hex* with no sharp step near Star Route.
-        y_steps, x_steps = 16, 12
-        glow_w = max(80, int(w * 0.82))
-        for iy in range(y_steps):
-            y0 = (span_h * iy) // y_steps
-            y1 = (span_h * (iy + 1)) // y_steps
-            if y1 <= y0:
+        # Soften intensity on light cards so blue/pink borders never darken into visible stripes.
+        if (0.299 * r0 + 0.587 * g0 + 0.114 * b0) > 128:
+            strength *= 0.45
+        steps = 64
+        glow_w = max(80, int(w * 0.78))
+        for ix in range(steps):
+            dx0 = (glow_w * ix) // steps
+            dx1 = (glow_w * (ix + 1)) // steps
+            if dx1 <= dx0:
                 continue
-            tv = 1.0 - (iy / y_steps)
-            for ix in range(x_steps):
-                dx0 = (glow_w * ix) // x_steps
-                dx1 = (glow_w * (ix + 1)) // x_steps
-                if dx1 <= dx0:
-                    continue
-                th = 1.0 - (ix / x_steps)
-                eased = (tv * tv) * (th * (2.0 - th)) * strength
-                col = (
-                    f"#{int(round(r0 + (r1 - r0) * eased)):02X}"
-                    f"{int(round(g0 + (g1 - g0) * eased)):02X}"
-                    f"{int(round(b0 + (b1 - b0) * eased)):02X}"
-                )
-                x0, x1 = (w - dx1, w - dx0) if rtl else (dx0, dx1)
-                canvas.create_rectangle(x0, y0, x1, y1, fill=col, outline="")
+            th = 1.0 - (ix / steps)
+            eased = (th * th) * strength
+            col = (
+                f"#{int(round(r0 + (r1 - r0) * eased)):02X}"
+                f"{int(round(g0 + (g1 - g0) * eased)):02X}"
+                f"{int(round(b0 + (b1 - b0) * eased)):02X}"
+            )
+            x0, x1 = (w - dx1, w - dx0) if rtl else (dx0, dx1)
+            canvas.create_rectangle(x0, 0, x1, span_h, fill=col, outline="")
 
     def _redraw_rec_hero(self):
         """Paints the Hero background flag, Windscribe connected accent, title, and stats cleanly."""
@@ -2114,9 +2114,9 @@ class App(ctk.CTk):
             return
         rtl = bool(i18n.RTL)
         if connected:
-            self._paint_top_aura(canvas, w, int(h * 0.86), CONN_LINE, CONN_BG, 0.34, rtl=rtl)
+            self._paint_top_aura(canvas, w, h, CONN_LINE, CONN_BG, 0.24, rtl=rtl)
         else:
-            self._paint_top_aura(canvas, w, int(h * 0.56), REC_LINE, REC_BG, 0.16, rtl=rtl)
+            self._paint_top_aura(canvas, w, h, REC_LINE, REC_BG, 0.12, rtl=rtl)
         if connected:
             # Windscribe-inspired blue glow bar and subtle header highlight when connected.
             bar_x0, bar_x1 = (w - 4, w) if rtl else (0, 4)
