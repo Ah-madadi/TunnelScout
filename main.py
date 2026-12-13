@@ -206,7 +206,7 @@ DEFAULT_CLI = r"C:\Program Files\Windscribe\windscribe-cli.exe" if IS_WINDOWS el
 REPO_URL = "https://github.com/Ah-madadi/TunnelScout"
 SUPPORT_URL = ""
 # Cloudflare Worker endpoint for optional opt-in diagnostics (set once deployed).
-TELEMETRY_URL = ""
+TELEMETRY_URL = "https://tunnelscout-telemetry.aleoh1381.workers.dev/telemetry"
 _COUNTRY_ISO = {
     "albania": "al", "argentina": "ar", "australia": "au", "austria": "at", "belgium": "be",
     "bosnia": "ba", "brazil": "br", "bulgaria": "bg", "canada east": "ca", "canada west": "ca",
