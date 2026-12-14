@@ -105,7 +105,7 @@ class ConfigManager:
     @staticmethod
     def load_config():
         default_data = {"saved_profiles": {}, "last_settings": paths.ConfigManager.default_settings(),
-                        "cli_path": paths.DEFAULT_CLI, "window": "", "sidebar_open": True,
+                        "cli_path": paths.DEFAULT_CLI, "window": "", "sidebar_open": False,
                         "language": "", "theme": "velvet", "high_contrast": False,
                         "welcome_seen": False, "diagnostics_opt_in": True,
                         "diagnostics_prompted": False, "install_id": "",
@@ -130,6 +130,7 @@ class ConfigManager:
                 elif loaded.get("theme") in (None, "", "dark"):
                     loaded["theme"] = "velvet"
                     loaded["high_contrast"] = False
+                loaded["sidebar_open"] = False
                 last = loaded.setdefault("last_settings", {})
                 if isinstance(last, dict):
                     last.update(ConfigManager._V1_8_RECOMMENDED_SWITCHES)

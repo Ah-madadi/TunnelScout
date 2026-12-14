@@ -2114,6 +2114,7 @@ def test_defaults_version_2_migrates_legacy_once_and_preserves_later_choices(tmp
     fresh = main.ConfigManager.load_config()
     assert fresh["defaults_version"] == 2
     assert fresh["theme"] == "velvet"
+    assert fresh["sidebar_open"] is False
     assert fresh["last_settings"]["random_cities"] is True
     assert fresh["last_settings"]["quality_check"] is True
     assert fresh["last_settings"]["minimize_windscribe"] is True
@@ -2139,6 +2140,7 @@ def test_defaults_version_2_migrates_legacy_once_and_preserves_later_choices(tmp
     upgraded = main.ConfigManager.load_config()
     assert upgraded["defaults_version"] == 2
     assert upgraded["theme"] == "velvet"
+    assert upgraded["sidebar_open"] is False
     assert upgraded["saved_profiles"] == {"Home": {"timeout": "40"}}
     assert upgraded["cli_path"] == "custom/cli.exe"
     assert upgraded["last_settings"]["timeout"] == "35"
@@ -2157,6 +2159,7 @@ def test_defaults_version_2_migrates_legacy_once_and_preserves_later_choices(tmp
 
     # 4. Already at defaults_version 2: user overrides persist untouched.
     upgraded["theme"] = "dark"
+    upgraded["sidebar_open"] = True
     upgraded["last_settings"]["random_cities"] = False
     upgraded["last_settings"]["watchdog_enabled"] = True
     upgraded["last_settings"]["minimize_to_tray"] = True
@@ -2165,6 +2168,7 @@ def test_defaults_version_2_migrates_legacy_once_and_preserves_later_choices(tmp
     reloaded = main.ConfigManager.load_config()
     assert reloaded["defaults_version"] == 2
     assert reloaded["theme"] == "dark"
+    assert reloaded["sidebar_open"] is True
     assert reloaded["last_settings"]["random_cities"] is False
     assert reloaded["last_settings"]["watchdog_enabled"] is True
     assert reloaded["last_settings"]["minimize_to_tray"] is True
@@ -2186,6 +2190,63 @@ def test_location_picker_uses_even_circle_marks_and_clarifies_empty_filter_count
         assert "checkmark_color=host.ON_ACCENT" in src
     finally:
         picker.destroy()
+
+
+def test_render_best_does_not_mark_untested_speed_route_green_when_speed_data_exists(monkeypatch):
+    import views
+
+    inserted = []
+
+    class DummyApp:
+        dots = {"fast": "GREEN", "medium": "AMBER", "slow": "RED"}
+        best_tree = type("T", (), {"delete": lambda *_a: None, "get_children": lambda *_a: ()})()
+
+        @staticmethod
+        def best_routes():
+            return [
+                {"id": 1, "city": "Frankfurt", "node": "Castle", "country": "Germany",
+                 "proto": "wireguard", "port": 443, "ping": 200.0, "loss": 0.0,
+                 "duration": 8.0, "speed_mbps": 5.0},
+                {"id": 2, "city": "Detroit", "node": "Coney Dog", "country": "US East",
+                 "proto": "udp", "port": 123, "ping": 248.0, "loss": 0.0,
+                 "duration": 14.0, "speed_mbps": None},
+            ]
+
+        @staticmethod
+        def tree_insert(_tree, iid, _name, img, _vals, _tags):
+            inserted.append((iid, img))
+
+    views.render_best(DummyApp())
+    assert inserted == [("1", "GREEN"), ("2", "AMBER")]
+
+    # When quality_check is off across all rows (no speed readings at all), <250ms stays green.
+    inserted.clear()
+    DummyApp.best_routes = staticmethod(lambda: [
+        {"id": 2, "city": "Detroit", "node": "Coney Dog", "country": "US East",
+         "proto": "udp", "port": 123, "ping": 248.0, "loss": 0.0, "duration": 14.0, "speed_mbps": None},
+    ])
+    views.render_best(DummyApp())
+    assert inserted == [("2", "GREEN")]
+
+
+def test_location_picker_renders_flags_in_rtl(real_app, monkeypatch):
+    monkeypatch.setattr(main.i18n, "RTL", True)
+    flag_calls = []
+    orig_get = real_app.get_flag_image
+    monkeypatch.setattr(
+        real_app, "get_flag_image",
+        lambda country, small=True: (flag_calls.append(country), orig_get(country, small=small))[1],
+    )
+    picker = main.LocationPicker(real_app, real_app.locations[:6], set(), lambda _k: None)
+    try:
+        assert flag_calls, "RTL LocationPicker must request country flags"
+        first = picker.tree.get_children("")[0]
+        assert picker.tree.item(first, "image"), "RTL country row must render its flag image"
+        assert str(picker.tree.cget("show")[0]) == "tree"
+        assert str(picker.tree.column("sel", "anchor")) == "e"
+    finally:
+        picker.destroy()
+
 
 
 

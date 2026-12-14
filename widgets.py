@@ -373,7 +373,7 @@ class LocationPicker(ctk.CTkToplevel):
         self.tree = host.ttk.Treeview(box, columns=("sel",), show="tree", style="Pick.Treeview",
                                  selectmode="extended")
         self.tree.column("#0", width=380, stretch=True, anchor=host.a_start())
-        self.tree.column("sel", width=108, anchor="w" if host.i18n.RTL else "e", stretch=False)
+        self.tree.column("sel", width=88 if host.i18n.RTL else 108, anchor="e", stretch=False)
         self.tree.tag_configure("country", font=host.sans(11, True))
         self.tree.tag_configure("server", font=host.sans(10), foreground=host.TEXT_2)
         self.tree.tag_configure("server_alt", font=host.sans(10), foreground=host.TEXT_2, background=host.ROW_ALT)
@@ -530,7 +530,7 @@ class LocationPicker(ctk.CTkToplevel):
         get_flag = getattr(self.app, "get_flag_image", None)
         for country, locs in matches:
             flag_img = ""
-            if callable(get_flag) and not host.i18n.RTL:
+            if callable(get_flag):
                 try:
                     img = get_flag(country, small=True)
                     if img:
@@ -539,8 +539,9 @@ class LocationPicker(ctk.CTkToplevel):
                 except Exception:
                     flag_img = ""
             is_open = bool(searching or self._all_expanded or len(matches) == 1)
+            row_text = f"{country}  " if (host.i18n.RTL and flag_img) else f"{pad}{country}"
             cid = self.tree.insert(
-                "", "end", text=f"{pad}{country}", image=flag_img, open=is_open, tags=("country",)
+                "", "end", text=row_text, image=flag_img, open=is_open, tags=("country",)
             )
             self.country_items.add(cid)
             self.item_keys[cid] = [host.loc_key(l) for l in locs]
