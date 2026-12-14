@@ -166,7 +166,12 @@ class TrayController:
     def _load_icon(self):
         user32 = ctypes.windll.user32
         if self._icon_path and os.path.isfile(self._icon_path):
-            h = user32.LoadImageW(None, self._icon_path, IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE)
+            # Pick the native small tray size (16px @ 100% DPI, 24px @ 150%) straight from .ico
+            cx = user32.GetSystemMetrics(49) or 16
+            cy = user32.GetSystemMetrics(50) or 16
+            h = user32.LoadImageW(None, self._icon_path, IMAGE_ICON, cx, cy, LR_LOADFROMFILE)
+            if not h:
+                h = user32.LoadImageW(None, self._icon_path, IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE)
             if h:
                 return h
         return user32.LoadIconW(None, IDI_APPLICATION)

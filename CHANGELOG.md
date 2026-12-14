@@ -18,7 +18,7 @@ setups rely on.
   switcher, opt-in stripped session telemetry (with anonymous `client_id`, pre-VPN country/city/ISP,
   and local path redaction), and an anchored 3-step live UI tour.
 - **Modernized `Choose locations` server picker.** Displays bundled country flag badges, crisp
-  `✓ / ◐ / ○` selection marks, alternating server row tinting, custom chevron indicators, and an
+  `◉ / ◐ / ○` selection marks, alternating server row tinting, custom chevron indicators, and an
   `Expand all / Collapse all` toggle.
 - **Adaptive inline toolbars on all four main tabs.** Results, Best routes, ★ Starred, and Log
   toolbars sit inline beside the view switcher on wide windows and wrap cleanly to row 1 on

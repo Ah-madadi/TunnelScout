@@ -2171,6 +2171,24 @@ def test_defaults_version_2_migrates_legacy_once_and_preserves_later_choices(tmp
     assert reloaded["last_settings"]["quality_check"] is False
 
 
+def test_location_picker_uses_even_circle_marks_and_clarifies_empty_filter_count(real_app):
+    picker = main.LocationPicker(real_app, real_app.locations, set(), lambda _k: None)
+    try:
+        picker.entry.insert(0, "Austria")
+        picker.render()
+        assert "Select shown" in picker.lbl_count.cget("text")
+        picker.select_shown()
+        marks = [picker.tree.item(cid, "values")[0] for cid in picker.country_items]
+        assert any("◉" in m for m in marks)
+        assert "selected" in picker.lbl_count.cget("text")
+        assert "Select shown" not in picker.lbl_count.cget("text")
+        src = __import__("inspect").getsource(main.LocationPicker.__init__)
+        assert "checkmark_color=host.ON_ACCENT" in src
+    finally:
+        picker.destroy()
+
+
+
 
 
 

@@ -348,8 +348,9 @@ class LocationPicker(ctk.CTkToplevel):
         for var, text, key in ((self.var_fav, host.t("filter_favourites"), "show_favourites"),):
             cb = host.ctk.CTkCheckBox(filters, text=text, variable=var, font=host.sans(12), checkbox_width=18,
                                  checkbox_height=18, corner_radius=4, border_width=2,
-                                 fg_color=host.ACCENT, hover_color=host.ACCENT_HOVER, text_color=host.TEXT_2,
-                                 command=lambda k=key: self._on_filter(k))
+                                 fg_color=host.ACCENT, hover_color=host.ACCENT_HOVER,
+                                 border_color=host.DIM, checkmark_color=host.ON_ACCENT,
+                                 text_color=host.TEXT_2, command=lambda k=key: self._on_filter(k))
             cb.pack(side=host.start(), padx=host.pads(0, 14))
         self.btn_fav = host.ghost_button(filters, host.t("refresh_favourites"), self.refresh_favourites,
                                     width=app.text_width(host.t("refresh_favourites"), host.sans(12)) + 28, height=28)
@@ -559,13 +560,13 @@ class LocationPicker(ctk.CTkToplevel):
         for iid, keys in self.item_keys.items():
             n = sum(k in self.selected for k in keys)
             if iid in self.country_items:
-                mark = "●" if n == len(keys) else "◐" if n else "○"
+                mark = "◉" if n == len(keys) else "◐" if n else "○"
                 count = f"{n}/{len(keys)}" if n else str(len(keys))
                 text = f"{mark}  {count}  " if host.i18n.RTL else f"{count:>5}   {mark}  "
                 self.tree.item(iid, values=(text,), tags=("country", "on") if n else ("country",))
             else:
                 base_tag = row_tags.get(iid, "server")
-                mark = "●" if n else "○"
+                mark = "◉" if n else "○"
                 self.tree.item(
                     iid, values=(f"{mark}  " if host.i18n.RTL else f"{mark}  ",),
                     tags=(base_tag, "on") if n else (base_tag,),
@@ -574,8 +575,9 @@ class LocationPicker(ctk.CTkToplevel):
         shown = sum(len(locs) for _, locs in self._matches()[0])
         if self.var_fav.get() or self.entry.get().strip():
             # With a filter active, "199 selected" alone is confusing: say how many of them the
-            # filter is actually showing.
-            self.lbl_count.configure(text=host.t("n_shown_selected", shown=host.num(shown), n=host.num(n)))
+            # filter is actually showing, and when 0 are ticked clarify that Select shown picks them.
+            key = "n_shown_selected" if n else "n_shown_none"
+            self.lbl_count.configure(text=host.t(key, shown=host.num(shown), n=host.num(n)))
         else:
             self.lbl_count.configure(text=host.t("n_selected", n=host.num(n), total=host.num(self.total)) if n
                                      else host.t("nothing_selected", total=host.num(self.total)))

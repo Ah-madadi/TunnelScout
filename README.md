@@ -28,7 +28,7 @@ throttled and you would otherwise have to test routes by hand.
   <tr>
     <td align="center" width="50%">
       <img src="docs/screenshots/locations-picker.png" alt="Choose locations server picker">
-      <br><sub><b>Choose locations</b> — bundled country flags, <code>✓ / ◐ / ○</code> badges &amp; region filters</sub>
+      <br><sub><b>Choose locations</b> — bundled country flags, <code>◉ / ◐ / ○</code> badges &amp; region filters</sub>
     </td>
     <td align="center" width="50%">
       <img src="docs/screenshots/welcome-wizard.png" alt="Welcome wizard and 30-second interactive tour">
@@ -46,7 +46,7 @@ throttled and you would otherwise have to test routes by hand.
   restarting.
 - **Guided onboarding & interactive tour** – first-run welcome modal with Windscribe CLI check, quick
   feature overview and a 3-step live tour highlighting key controls.
-- **Modernized server picker & adaptive toolbars** – country flags, `✓ / ◐ / ○` indicators and
+- **Modernized server picker & adaptive toolbars** – country flags, `◉ / ◐ / ○` indicators and
   **Expand all / Collapse all** in **Choose locations**; responsive action toolbars across **Results**,
   **Best routes**, **★ Starred** and **Log**.
 - **Proportional Hero flags & theme-aware status** – crisp, proportionally fitted country backdrops in the
