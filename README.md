@@ -27,12 +27,32 @@ throttled and you would otherwise have to test routes by hand.
 <table>
   <tr>
     <td align="center" width="50%">
+      <img src="docs/screenshots/best-routes-velvet.jpg" alt="Best routes leaderboard in Velvet theme">
+      <br><sub><b>Best routes</b> — throughput-aware Smart Rank &amp; status dots</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/sidebar-velvet.png" alt="Full sidebar controls in Velvet theme">
+      <br><sub><b>Sidebar controls</b> — protocol priority, Watchdog &amp; live theme switcher</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
       <img src="docs/screenshots/locations-picker.png" alt="Choose locations server picker">
       <br><sub><b>Choose locations</b> — bundled country flags, <code>◉ / ◐ / ○</code> badges &amp; region filters</sub>
     </td>
     <td align="center" width="50%">
       <img src="docs/screenshots/welcome-wizard.png" alt="Welcome wizard and 30-second interactive tour">
       <br><sub><b>Onboarding wizard</b> — live CLI readiness &amp; 30-second interactive tour</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/best-routes-light.jpg" alt="TunnelScout 1.8.0 in the Light theme">
+      <br><sub><b>Light theme</b> — live theme switching without restarting</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/best-routes-persian.jpg" alt="TunnelScout 1.8.0 in Persian RTL layout">
+      <br><sub><b>English · فارسی (RTL) · Русский</b> — full right-to-left support</sub>
     </td>
   </tr>
 </table>

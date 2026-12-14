@@ -46,6 +46,10 @@ setups rely on.
 - **Watchdog failover loop resilience.** A failed Watchdog reconnect now steps forward through
   remaining candidates instead of disarming the watchdog mid-outage, while manual disconnects still
   disarm immediately.
+- **Best routes dot & auto-best ranking alignment.** Kept degraded (`16–35%` loss) fast routes ahead
+  of untested and crawling (`< 0.5 Mbps`) rows so yellow dots never land inside red rows, required
+  `≥ 1.0 Mbps` and `≤ 15%` loss for green Best-route dots, and unified `Best routes`, `Results`,
+  `★ Starred`, `Connect Best`, and `Switch faster` on one latency/loss/throughput Smart Rank.
 - **Header, Starred toolbar, and pre-VPN telemetry edge cases.** Fixed `Ready to test` badge overlap,
   prevented pre-VPN ISP probing while already connected, and guarded delayed focus timers on closed
   dialogs.

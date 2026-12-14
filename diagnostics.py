@@ -460,14 +460,17 @@ def route_health(loss):
     return 0 if loss <= 15 else (1 if loss <= 35 else 2)
 
 
-def route_score(ping, loss):
-    """One comparable number: latency plus ten milliseconds for every percent of loss.
+def route_score(ping, loss, speed_mbps=None):
+    """One comparable number: latency + loss penalty + transfer-time penalty from throughput.
 
-    Neither raw ping nor raw loss orders routes correctly on its own. Sorting by loss puts a
-    1000 ms route with 5% ahead of a 10 ms route with 10%; sorting by ping puts a drop-prone
-    route first. Ten ms per percent makes a little loss cheap and a lot of loss decisive.
+    Neither raw ping nor raw loss orders routes correctly on its own: 10 ms per percent makes
+    a little loss cheap and a lot of loss decisive. When throughput is measured, adding
+    120 / speed_mbps (ms to transfer a 15 KB burst) lets high-speed routes (e.g. 3.2 Mbps at
+    270 ms) outrank sluggish ones (e.g. 0.64 Mbps at 248 ms) while tapering naturally at higher
+    speeds so noisy spikes never override a large latency or loss advantage.
     """
-    return (ping or 0) + (loss or 0) * 10
+    bw_pen = (120.0 / max(speed_mbps, 0.25)) if speed_mbps is not None else 0.0
+    return (ping or 0) + (loss or 0) * 10 + bw_pen
 
 
 def rank_history_for_quick_find(results, starred, locations, history_limit=6, current_net_fp=""):
@@ -550,18 +553,37 @@ def _speed_tier(speed_mbps):
     return 2 if speed_mbps < 0.5 else 0
 
 
-def rank_best_routes(results, per_country=False):
-    """Returns successful routes best-first: health tier, usable speed tier, score, then tie-breaks.
+def route_rank_key(r):
+    """Canonical Smart Rank key shared by Best routes, Results, Starred, Connect Best, and Switch faster.
 
-    The health and speed tiers keep 0.04 Mbps zombie tunnels and 75%-loss routes out of the
-    top spot no matter how fast a single ICMP ping looks.
+    Matches the colour tiers in views.render_best so green/yellow/grey/red rows stay cleanly grouped:
+      0. Unusable routes (loss > 35% or speed < 0.5 Mbps — red) always sink below usable ones.
+      1. Verified-speed routes (>= 0.5 Mbps) precede unmeasured ones (None — grey).
+      2. Clean loss (<= 15%) precedes degraded loss (16-35%) within the same usability tier.
+      3. Combined latency + loss + throughput score, then speed, loss, ping, connect duration.
     """
+    loss = r.get("loss")
+    ping = r.get("ping")
+    spd = r.get("speed_mbps")
+    health = route_health(loss)
+    speed_tier = _speed_tier(spd)
+    unusable = 1 if (health > 1 or speed_tier == 2) else 0
+    return (
+        unusable,
+        speed_tier,
+        health,
+        route_score(ping, loss, speed_mbps=spd),
+        -(spd or 0.0),
+        loss or 0,
+        ping,
+        r.get("duration") or 0,
+    )
+
+
+def rank_best_routes(results, per_country=False):
+    """Returns successful routes best-first via the canonical usability, speed, and score ranking."""
     rows = [r for r in results if r.get("status") == "SUCCESS" and r.get("ping") is not None]
-    rows.sort(key=lambda r: (route_health(r.get("loss")),
-                             _speed_tier(r.get("speed_mbps")),
-                             route_score(r["ping"], r.get("loss")),
-                             -(r.get("speed_mbps") or 0.0),
-                             r.get("loss") or 0, r["ping"], r.get("duration") or 0))
+    rows.sort(key=route_rank_key)
     if not per_country:
         return rows
     out = []

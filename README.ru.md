@@ -27,12 +27,32 @@ TunnelScout — это настольное приложение, которое
 <table>
   <tr>
     <td align="center" width="50%">
+      <img src="docs/screenshots/best-routes-velvet.jpg" alt="Лучшие маршруты в теме Velvet">
+      <br><sub><b>Лучшие маршруты</b> — умный рейтинг по пингу и скорости</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/sidebar-velvet.png" alt="Боковая панель настроек в теме Velvet">
+      <br><sub><b>Боковая панель</b> — приоритет протоколов, Watchdog и смена тем на лету</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
       <img src="docs/screenshots/locations-picker.png" alt="Окно выбора серверов">
       <br><sub><b>Выбор локаций</b> — флаги стран, метки <code>◉ / ◐ / ○</code> и фильтры регионов</sub>
     </td>
     <td align="center" width="50%">
       <img src="docs/screenshots/welcome-wizard.png" alt="Мастер приветствия и интерактивный тур">
       <br><sub><b>Мастер запуска</b> — проверка Windscribe CLI и 30-секундный тур</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/best-routes-light.jpg" alt="TunnelScout 1.8.0 в светлой теме Light">
+      <br><sub><b>Светлая тема (Light)</b> — переключение без перезапуска</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/best-routes-persian.jpg" alt="Интерфейс RTL на персидском языке">
+      <br><sub><b>English · فارسی (RTL) · Русский</b> — полная поддержка RTL</sub>
     </td>
   </tr>
 </table>

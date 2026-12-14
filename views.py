@@ -156,15 +156,20 @@ def _paint_sort_headers(app, tree, columns, active_specs, active_desc=False):
 
 def _smart_sort_tuple(r):
     """Comparable Smart Rank tuple matching diagnostics.rank_best_routes."""
+    if hasattr(host.diag, "route_rank_key"):
+        return host.diag.route_rank_key(r)
     loss = r.get("loss")
     ping = r.get("ping")
     spd = r.get("speed_mbps")
+    health = host.diag.route_health(loss)
     speed_tier = host.diag._speed_tier(spd) if hasattr(host.diag, "_speed_tier") else (
         1 if spd is None else (2 if spd < 0.5 else 0)
     )
+    unusable = 1 if (health > 1 or speed_tier == 2) else 0
     return (
-        host.diag.route_health(loss),
+        unusable,
         speed_tier,
+        health,
         host.diag.route_score(ping, loss),
         -(spd or 0.0),
         loss or 0,
@@ -372,7 +377,7 @@ def render_best(app):
         elif has_speed and spd is None:
             dot_key = "UNTESTED" if "UNTESTED" in dots else "medium"
         elif has_speed:
-            dot_key = "fast" if r["ping"] < 250 else "medium"
+            dot_key = "fast" if (r["ping"] < 250 and health == 0 and spd >= 1.0) else "medium"
         else:
             dot_key = host.ping_quality(r["ping"])
         app.tree_insert(app.best_tree, str(r["id"]), f"{n}.  {host.loc_name(r['city'], r['node'])}",

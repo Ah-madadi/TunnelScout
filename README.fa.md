@@ -22,12 +22,32 @@
 <table>
   <tr>
     <td align="center" width="50%">
+      <img src="docs/screenshots/best-routes-persian.jpg" alt="نمای فارسی راست‌به‌چپ TunnelScout 1.8.0">
+      <br><sub><b>نمای فارسی (RTL)</b> — چیدمان کامل راست‌به‌چپ و رتبه‌بندی هوشمند</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/sidebar-velvet.png" alt="نوار کناری و تنظیمات در تم Velvet">
+      <br><sub><b>نوار کناری</b> — اولویت پروتکل‌ها، Watchdog و تغییر زندهٔ تم</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
       <img src="docs/screenshots/locations-picker.png" alt="پنجره انتخاب سرورها">
       <br><sub><b>انتخاب مکان‌ها</b> — پرچم کشورها، نشانگرهای <code>◉ / ◐ / ○</code> و فیلتر منطقه‌ای</sub>
     </td>
     <td align="center" width="50%">
       <img src="docs/screenshots/welcome-wizard.png" alt="خوش‌آمدگویی و راهنمای ۳۰ ثانیه‌ای">
       <br><sub><b>خوش‌آمدگویی و تور ۳۰ ثانیه‌ای</b> — بررسی زندهٔ Windscribe CLI و راهنمای تعاملی</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/best-routes-light.jpg" alt="TunnelScout 1.8.0 در تم Light">
+      <br><sub><b>تم روشن (Light)</b> — تغییر فوری تم بدون نیاز به راه‌اندازی دوباره</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/starred-velvet.png" alt="تب ستاره‌شده در تم Velvet">
+      <br><sub><b>★ ستاره‌شده</b> — تست دسته‌ای مسیرهای برگزیده و اتصال سریع به بهترین</sub>
     </td>
   </tr>
 </table>

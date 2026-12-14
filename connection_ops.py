@@ -271,17 +271,6 @@ def switch_faster_route(app, host):
     pool = app.visible_results() if hasattr(app, "visible_results") else app.results
     ranked = diag_mod.rank_best_routes(pool, per_country=False)
 
-    # Prefer verified fast routes (>=0.5 Mbps) over unmeasured (None) over crawling (<0.5 Mbps).
-    speed_tier_fn = getattr(diag_mod, "_speed_tier", lambda s: 1 if s is None else (2 if s < 0.5 else 0))
-    ranked.sort(
-        key=lambda r: (
-            diag_mod.route_health(r.get("loss")),
-            speed_tier_fn(r.get("speed_mbps")),
-            -(r.get("speed_mbps") or 0.0),
-            diag_mod.route_score(r["ping"], r.get("loss")),
-        )
-    )
-
     active = app.__dict__.get("_active_route", type(app).__dict__.get("_active_route"))
     active_key = (
         (active.get("city", ""), active.get("node", ""), active.get("proto", ""), int(active.get("port") or 0))

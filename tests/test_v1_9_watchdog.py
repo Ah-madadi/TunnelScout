@@ -771,5 +771,102 @@ def test_watchdog_resumes_scanning_if_failover_reconnect_fails(monkeypatch):
     assert app._wd_handoff is None
 
 
+def test_best_routes_keeps_degraded_usable_routes_above_grey_and_red_and_aligns_auto_best():
+    import diagnostics as diag
+    import starred_ops
+    import views
+
+    vienna = {"id": 1, "city": "Vienna", "node": "Couch of Freud", "country": "Austria",
+              "proto": "ikev2", "port": 500, "status": "SUCCESS",
+              "ping": 119.6, "loss": 0.0, "speed_mbps": 6.03, "duration": 5.32}
+    brussels = {"id": 2, "city": "Brussels", "node": "Funfrites", "country": "Belgium",
+                "proto": "wireguard", "port": 1194, "status": "SUCCESS",
+                "ping": 153.6, "loss": 0.0, "speed_mbps": 6.14, "duration": 7.37}
+    vancouver = {"id": 3, "city": "Vancouver", "node": "Stanley", "country": "Canada West",
+                 "proto": "udp", "port": 80, "status": "SUCCESS",
+                 "ping": 270.6, "loss": 0.0, "speed_mbps": 3.17, "duration": 10.51}
+    phoenix_sluggish = {"id": 4, "city": "Phoenix", "node": "Copper Cactus", "country": "US West",
+                        "proto": "stealth", "port": 3306, "status": "SUCCESS",
+                        "ping": 247.6, "loss": 0.0, "speed_mbps": 0.64, "duration": 13.63}
+    taipei_yellow = {"id": 5, "city": "Taipei", "node": "Tianlong", "country": "Taiwan",
+                     "proto": "wireguard", "port": 1194, "status": "SUCCESS",
+                     "ping": 381.8, "loss": 20.0, "speed_mbps": 2.79, "duration": 8.42}
+    detroit_grey = {"id": 6, "city": "Detroit", "node": "Coney Dog", "country": "US East",
+                    "proto": "udp", "port": 123, "status": "SUCCESS",
+                    "ping": 248.0, "loss": 0.0, "speed_mbps": None, "duration": 14.73}
+    atlanta_red = {"id": 7, "city": "Atlanta", "node": "Magic City", "country": "US Central",
+                   "proto": "stealth", "port": 8080, "status": "SUCCESS",
+                   "ping": 252.6, "loss": 0.0, "speed_mbps": 0.04, "duration": 20.01}
+    singapore_red = {"id": 8, "city": "Singapore", "node": "SMRT", "country": "Singapore",
+                     "proto": "udp", "port": 53, "status": "SUCCESS",
+                     "ping": 271.7, "loss": 40.0, "speed_mbps": None, "duration": 17.82}
+
+    pool = [singapore_red, atlanta_red, detroit_grey, taipei_yellow,
+            phoenix_sluggish, vancouver, brussels, vienna]
+    expected_order = [
+        "Vienna", "Brussels", "Vancouver", "Phoenix",
+        "Taipei", "Detroit", "Singapore", "Atlanta",
+    ]
+    assert [r["city"] for r in diag.rank_best_routes(pool)] == expected_order
+    assert [r["city"] for r in views._smart_rank_results(pool)] == expected_order
+
+    # render_best must emit dots in strict GREEN -> YELLOW -> GREY -> RED bands (never stray yellow/green).
+    rendered_dots = []
+
+    class DotApp:
+        best_tree = type("T", (), {"delete": lambda *_a: None, "get_children": lambda *_a: ()})()
+        dots = {"fast": "GREEN", "medium": "YELLOW", "slow": "RED", "UNTESTED": "GREY"}
+
+        @staticmethod
+        def best_routes():
+            return diag.rank_best_routes(pool)
+
+        @staticmethod
+        def tree_insert(_tree, iid, _name, img, _vals, _tags):
+            rendered_dots.append((iid, img))
+
+    views.render_best(DotApp())
+    assert [d for _, d in rendered_dots] == [
+        "GREEN", "GREEN", "YELLOW", "YELLOW", "YELLOW", "GREY", "RED", "RED",
+    ]
+
+    # Switch faster must agree with Best routes (Vienna leads Brussels despite 0.11 Mbps diff).
+    switch_captured = {}
+
+    class SwitchApp:
+        worker = type("W", (), {"running": False})()
+        results = pool
+        _active_route = None
+
+        def start_job(self, **kw):
+            switch_captured["routes"] = kw["routes"]
+
+    connection_ops.switch_faster_route(SwitchApp(), main)
+    assert [r["city"] for r in switch_captured["routes"]] == expected_order
+
+    # Connect Best (Starred) must agree too, putting Vancouver (3.17 Mbps) ahead of Phoenix (0.64 Mbps).
+    starred_captured = {}
+
+    class StarApp:
+        worker = type("W", (), {"running": False})()
+        results = pool
+        starred = [dict(r) for r in reversed(pool)]
+        _active_route = None
+        _testing_starred = False
+
+        def valid_starred(self):
+            return self.starred
+
+        def reload_results_table(self):
+            pass
+
+        def start_job(self, **kw):
+            starred_captured["routes"] = kw["routes"]
+
+    starred_ops.connect_best_starred(StarApp(), main)
+    assert [r["city"] for r in starred_captured["routes"]] == expected_order
+
+
+
 
 
