@@ -1,5 +1,235 @@
 # Changelog
 
+All notable changes to TunnelScout, newest first. Versions follow
+[Semantic Versioning](https://semver.org/): a patch release fixes behaviour without changing how the
+app is used, a minor release adds features, a major release changes or removes something existing
+setups rely on.
+
+## 1.8.0
+
+### Added
+
+- **Seven curated themes with Velvet as default, switched live without restarting.** The sidebar
+  replaces the old `High contrast` switch with a `Theme` menu featuring dual-tone colour swatches:
+  Velvet (default), Dark, Light, Ocean, Emerald, Rose, and High contrast. Switching theme or
+  language rebuilds the window atomically in-place via Win32 redraw locking and DWM titlebar tinting.
+- **Frameless onboarding wizard & 30-second interactive tour.** First-run setup opens a centered
+  modal with a dimmed backdrop, live Windscribe CLI readiness check, inline `EN / فا / RU` language
+  switcher, opt-in stripped session telemetry (with anonymous `client_id`, pre-VPN country/city/ISP,
+  and local path redaction), and an anchored 3-step live UI tour.
+- **Modernized `Choose locations` server picker.** Displays bundled country flag badges, crisp
+  `◉ / ◐ / ○` selection marks, alternating server row tinting, custom chevron indicators, and an
+  `Expand all / Collapse all` toggle.
+- **Adaptive inline toolbars on all four main tabs.** Results, Best routes, ★ Starred, and Log
+  toolbars sit inline beside the view switcher on wide windows and wrap cleanly to row 1 on
+  narrow viewports so action buttons never clip.
+- **New champagne-gold Velvet (`v2`) icon set.** Updated `assets/icons/*` (`png`, multi-size
+  `ico`, and `icns`) with transparent antialiased squircle corners.
+- **One-time `defaults_version: 2` upgrade migration.** Auto-updating installs cleanly adopt
+  `Velvet` (unless High contrast was enabled) and the 1.8 general-use defaults once while keeping
+  saved profiles, starred routes, selected servers, timing values, and any subsequent choices intact.
+
+### Changed
+
+- **The hero flags keep their real proportions.** They are fitted cleanly inside the Hero canvas with
+  leftover width transparent and bright washes softened so route names stay legible.
+- **The connected hero & `What works here` tips are smarter.** Connected routes glow softly in the
+  active theme, and protocol tips only warn about genuinely dead (`0%`) protocols instead of flagging
+  the best working routes on filtered networks.
+- **Consistent speed-aware Smart Rank & Watchdog fallback.** `diagnostics`, `views`, `db`, and
+  `watchdog` agree on throughput tiers (`≥ 0.5 Mbps` healthy, untested next, `< 0.5 Mbps` throttled
+  slow tier) so slow zombie tunnels never outrank healthy cross-region routes; Watchdog checks live
+  HTTPS traffic (`min(3.0s, timeout)`), and manual connects minimize the Windscribe window too.
+
+### Fixed
+
+- **Watchdog failover loop resilience.** A failed Watchdog reconnect now steps forward through
+  remaining candidates instead of disarming the watchdog mid-outage, while manual disconnects still
+  disarm immediately.
+- **Best routes dot & auto-best ranking alignment.** Kept degraded (`16–35%` loss) fast routes ahead
+  of untested and crawling (`< 0.5 Mbps`) rows so yellow dots never land inside red rows, required
+  `≥ 1.0 Mbps` and `≤ 15%` loss for green Best-route dots, and unified `Best routes`, `Results`,
+  `★ Starred`, `Connect Best`, and `Switch faster` on one latency/loss/throughput Smart Rank.
+- **Header, Starred toolbar, and pre-VPN telemetry edge cases.** Fixed `Ready to test` badge overlap,
+  prevented pre-VPN ISP probing while already connected, and guarded delayed focus timers on closed
+  dialogs.
+- **`fetch_extras` ordering.** Database queries order by `id`, so refreshed tests always show the
+  newest status and failure reason.
+
+## 1.7.8
+
+### Fixed
+
+- **A row finished in the session said `never`, and after a restart said the time.** The result
+  was written without its timestamp; the date was only filled in when the app reloaded the table
+  from the database. `add_result_row` now stamps the row as soon as it is added, so Results and
+  Starred show the time live.
+- **Locked switches looked live.** Disabling a CTkSwitch greys its knob but keeps the accent
+  track and leaves its caption at full brightness, so a frozen option looked exactly like one
+  you could still flip. The lock now takes the accent away and dims the caption, and hands both
+  back when the run ends.
+- **The Results table listed a route once per connection.** Rows are stored per network, so a
+  server tested on three connections filled three rows. The table now lists each route once, the
+  newest test of it.
+- **The hero flag read as a pasted rectangle.** With the flag whole again the box showed its own
+  edges: a hard 360x114 panel behind the route name. The backdrop is now flattened and dimmed
+  the way the Windscribe header is, and every edge - both sides, top and bottom - eases to
+  zero alpha, so it sits in the card instead of on it. Symmetric on purpose: the RTL layout
+  anchors the same image from the other side. The recipe is `tools/build_hero_flags.py`, with
+  the peak alpha and the two fade widths as constants, so the look can be tuned and rebuilt
+  rather than hand-edited.
+- **Most wide country flags were missing their lower half.** The bundled backdrop PNGs held two
+  bands instead of the flag - Russia and Thailand were the ones you noticed - and Iran had no
+  file at all. All 73 are regenerated from one source with the fade-in and fade-out the hero
+  expects, so they sit in the card instead of on top of it.
+
+### Removed
+
+- **This network is gone, in both tabs and in the sidebar.** It never earned its keep: it needed
+  a fingerprint that was hard to get right, it flashed a console window while probing, it wanted
+  a column in Results, and the list it filtered was one row per route anyway. `Skip already
+  tested` is per route again, like every other verdict.
+
+### Changed
+
+- **Rows still remember the connection that produced them**, so a later version can bring the
+  idea back without re-testing everything; nothing reads or filters on it now.
+
+## 1.7.7
+
+### Fixed
+
+- **Frozen options looked clickable.** Disabling a CTkSwitch greys its track but leaves the label
+  at full brightness. The lock now dims the label and the port buttons with it, and hands the
+  original colours back when the run ends.
+
+### Changed
+
+- In **Best routes**, Switch faster now sits beside the per-country switch and This network
+  moved to the right edge, so the network control is in the same place in both tabs.
+
+## 1.7.6
+
+### Fixed
+
+- **Results are kept per network, not overwritten.** The table held one row per route, so
+  testing the same route on another connection replaced the previous result - including its
+  fingerprint - and `This network` then showed nothing for it. The unique key now includes the
+  network: one row per route per connection, and an existing database is rebuilt once on open
+  with a copy kept beside it. `Skip already tested` is scoped the same way, so changing ISP no
+  longer makes every route look tested.
+- **Options are frozen while a run is going.** Every option is a snapshot taken at Start, so
+  flipping Quality check mid-sweep changed the picture and nothing else - the phase bar even
+  redrew five slots into four. The scope and option controls are disabled until the run ends;
+  minimize-to-tray and the watchdog stay live, because they act immediately.
+
+### Added
+
+- **Tested column in Results**, sortable like the one in Starred, so a row carries when it was
+  last checked once results from more than one network share the table.
+- **This network in Best routes.** The filter was only reachable from Results while it also
+  shortens the Best routes list; both tabs now show the same control and the same state.
+
+## 1.7.5
+
+### Fixed
+
+- **A Free account's run no longer hides the routes it dropped.** Once one paid server proved
+  the account cannot use them, the rest were skipped with a bare `continue`: the step counter
+  jumped by two, a 48-test batch finished having attempted about 24, and no line accounted for
+  the difference. Each skipped batch now reports how many servers it passed over.
+
+## 1.7.4
+
+Undoes the damage in 1.7.3: the app could not read its own status or connect to anything.
+
+### Fixed
+
+- **The worker never created the lock its CLI runner takes.** `run_cli` wrapped itself in
+  `self._cli_lock`, but the line that was supposed to create it in `__init__` never landed, so
+  every call raised `AttributeError` and was swallowed as an empty result. That is why the
+  sidebar read `Status unavailable` and why no route could be tested or connected: the CLI was
+  never actually run.
+
+### Tests
+
+- The 1.7.3 tests built the worker with `__new__` and set the lock by hand, so they passed while
+  the real object was broken. There is now a test that constructs the worker and runs a command
+  through it; it fails if `__init__` stops creating the lock.
+
+## 1.7.3
+
+Three defects found by reading the code, plus the duplication that let one of them hide.
+
+### Fixed
+
+- **Two Windscribe CLI calls at once corrupted each other.** The worker keeps one output file,
+  and the firewall, rotate-IP and favourites paths each call it from their own thread, so a
+  firewall toggle fired during an IP rotation parsed the rotation's text and could report the
+  wrong state. `run_cli` now serializes itself.
+- **Closing the window during a run tore the worker down before asking.** `cleanup()` drops the
+  CLI output file and force-removes the run's Docker containers, and it ran before the "quit?"
+  question: answering No left a live run with no pool.
+- **In the packaged build every error went nowhere.** `--noconsole` has no streams, so the
+  import-time guard pointed them at `os.devnull` and everything reported through `print()`
+  disappeared - the UI queue's errors, config load/save/backup failures, and Tk's own callback
+  tracebacks. They now go to `tunnelscout.log`.
+
+### Changed
+
+- **One status parser.** `is_connected_output` and `connected_server` re-implemented a rule the
+  diagnostics parser already owned. Collapsing them fixed two things: a `Status:` line (printed
+  by some client builds instead of `Connection:`) was not recognised, and a later `Disconnected`
+  line never cleared the flag - the last connection line now decides.
+- `App.starred_sort_key` repeated the views branch table and now delegates; `widgets.SCALE` was
+  a second copy of a value main owns and nothing read it.
+
+## 1.7.2
+
+Fixes found while watching the `What works here` panel and starting runs on a fresh profile.
+
+### Fixed
+
+- **`What works here` bar colours and success rate.** `Bar._fill` now carries the tier colour, so
+  the bar and the percentage beside it agree again. Thresholds are `>= 35%` green, `>= 10%` amber,
+  below that red - the previous cut-offs painted working protocols red.
+- **`Start` refused to run with `Skip already tested` off.** `ask_yes_no` reached for
+  `messagebox` through the widget helper, but the name was never imported on `main`, so the call
+  raised before the run could begin. Imported it alongside `filedialog`.
+- **`Quality check` was read once, not live.** `Quick Find` now reads the toggle at click time
+  instead of trusting the saved config, and the `Speed` column is hidden from the header while
+  the option is off, so the table stops advertising a column that will stay empty.
+- **Hero connection state flickered off.** Brief `reconnecting` and unreadable `spdlog` lines no
+  longer count as a dropped tunnel, and the network fingerprint probes the physical gateway
+  (falling back to `1.1.1.1`) so an active VPN route cannot replace the local address and split
+  `This network` into pieces.
+
+## 1.7.1
+
+Quality-of-life fixes from live testing plus foundational system-tray and multi-container core.
+
+### Fixed
+
+- **Best routes health dots & ping scale.** Tuned ping thresholds (`< 250 ms` green, `< 450 ms` amber)
+  so healthy working VPN routes no longer look broken with red circles.
+- **Startup connection pill.** Opening TunnelScout while Windscribe is already connected now shows
+  the green `Connected` pill with the active server and protocol in the top bar.
+- **Quality check wiring & Speed visibility.** Fixed `start_job` reading the `Quality check` toggle,
+  allowed speed checks without requiring `Stop on first success`, and added live `Speed` columns to
+  `Results`, `Best routes`, `Starred`, and the Best route hero card.
+- **Starred tab polish.** Added status dots, dimmed failed (`Timed out`) rows, widened the `Route`
+  column so longer protocol ports stay unclipped, and aligned toolbar heights.
+- **Removed passive AmneziaWG UI clutter.** Dropped the read-only button/modal from the sidebar and
+  recorded any active AmneziaWG preset cleanly inside the diagnostic support report instead.
+
+### Added (Core Foundations)
+
+- **Native Windows system tray (`tray.py`)** and **"Minimize to tray on close"** option.
+- **Parallel Docker worker core (`docker_pool.py`, `docker/`)** wired into `worker.py` with automatic
+  sequential fallback when Docker is unavailable.
+- **Auto-failover watchdog & network ranking (`watchdog.py`, `db.fetch_best_for_network`)** for the
+  upcoming `1.8` / `1.9` releases.
+
 ## 1.7.0
 
 The Windscribe client grew controls, and the app now uses them instead of guessing.
@@ -23,13 +253,6 @@ The Windscribe client grew controls, and the app now uses them instead of guessi
 - Every Windscribe CLI call runs on a worker thread and paints its result through the UI queue. The
   status read happens once at startup, delayed past the first paint, and again whenever the
   connection changes. Reading it inline is what froze the window on a cold engine.
-
-# Changelog
-
-All notable changes to TunnelScout, newest first. Versions follow
-[Semantic Versioning](https://semver.org/): a patch release fixes behaviour without changing how the
-app is used, a minor release adds features, a major release changes or removes something existing
-setups rely on.
 
 ## 1.6.3
 
@@ -237,8 +460,6 @@ accessibility gaps the project had written down.
 - `main.py` is split into `worker.py` (the test loop) and `widgets.py` (the phase bar, the hover
   hint, the location picker), roughly halving the file. Both read main's globals through `host`,
   so the existing tests - and the high-contrast palette - keep working unchanged.
-- The AutoScribe and WindPath log names are gone from `contrib/route_yield.py`; they belong to
-  versions that no longer exist.
 ## 1.3.0
 
 Adds a history-guided Quick Find, a one-click connect to the best starred route, and splits the

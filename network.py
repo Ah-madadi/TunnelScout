@@ -16,7 +16,6 @@ For the same reason the methods dispatch through `paths.LocationManager` rather 
 here would resolve to this module's base class and quietly ignore the patch.
 """
 import datetime
-import hashlib
 import json
 import os
 import platform
@@ -26,6 +25,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+import uuid
 
 paths = None   # set by main.py right after it defines its path constants
 
@@ -67,10 +67,14 @@ class ConfigManager:
             "ping_count": "5",
             "resume": False,
             "selected": [],
-            "random_cities": False,
+            "random_cities": True,
             "chaos_mode": False,
             "stop_on_success": False,
             "quality_check": True,
+            "minimize_to_tray": False,
+            "parallel_workers": 1,
+            "watchdog_enabled": False,
+            "minimize_windscribe": True,
             "high_contrast": False,
             "show_free": False,
             "show_favourites": False,
@@ -86,18 +90,55 @@ class ConfigManager:
             settings["protocols"][proto] = {"enabled": True, "ports": {str(p): True for p in ports}}
         return settings
 
+    DEFAULTS_VERSION = 2
+    _V1_8_RECOMMENDED_SWITCHES = {
+        "resume": False,
+        "random_cities": True,
+        "chaos_mode": False,
+        "stop_on_success": False,
+        "quality_check": True,
+        "minimize_to_tray": False,
+        "watchdog_enabled": False,
+        "minimize_windscribe": True,
+    }
+
     @staticmethod
     def load_config():
         default_data = {"saved_profiles": {}, "last_settings": paths.ConfigManager.default_settings(),
-                        "cli_path": paths.DEFAULT_CLI, "window": "", "sidebar_open": True,
-                        "language": "", "high_contrast": False}
+                        "cli_path": paths.DEFAULT_CLI, "window": "", "sidebar_open": False,
+                        "language": "", "theme": "velvet", "high_contrast": False,
+                        "welcome_seen": False, "diagnostics_opt_in": True,
+                        "diagnostics_prompted": False, "install_id": "",
+                        "defaults_version": ConfigManager.DEFAULTS_VERSION}
         if not os.path.exists(paths.CONFIG_FILE):
+            default_data["install_id"] = "ts-" + uuid.uuid4().hex[:8]
             return default_data
         try:
             with open(paths.CONFIG_FILE, "r", encoding="utf-8") as f:
                 loaded = json.load(f)
+            if "diagnostics_prompted" not in loaded:
+                loaded["diagnostics_opt_in"] = True
+            was_ver = loaded.get("defaults_version", 0)
+            try:
+                was_ver = int(was_ver)
+            except (TypeError, ValueError):
+                was_ver = 0
+            if was_ver < ConfigManager.DEFAULTS_VERSION:
+                if loaded.get("high_contrast") is True or loaded.get("theme") == "high_contrast":
+                    loaded["theme"] = "high_contrast"
+                    loaded["high_contrast"] = True
+                elif loaded.get("theme") in (None, "", "dark"):
+                    loaded["theme"] = "velvet"
+                    loaded["high_contrast"] = False
+                loaded["sidebar_open"] = False
+                last = loaded.setdefault("last_settings", {})
+                if isinstance(last, dict):
+                    last.update(ConfigManager._V1_8_RECOMMENDED_SWITCHES)
+                loaded["defaults_version"] = ConfigManager.DEFAULTS_VERSION
             for key, val in default_data.items():
                 loaded.setdefault(key, val)
+            if not (loaded.get("install_id") or "").strip():
+                loaded["install_id"] = "ts-" + uuid.uuid4().hex[:8]
             for key, val in default_data["last_settings"].items():
                 loaded["last_settings"].setdefault(key, val)
             return loaded
@@ -146,6 +187,7 @@ class LocationManager:
 
             for _, entry in raw.get("data", {}).get("locations", {}).items():
                 country = (entry.get("name") or "Unknown").strip()
+                country_code = (entry.get("country_code") or "").strip().lower()
                 continent = (entry.get("continent") or "Unknown").strip()
 
                 for pop in entry.get("pops", []):
@@ -163,6 +205,7 @@ class LocationManager:
                         "city": city.strip(),
                         "location": location.strip(),
                         "country": country,
+                        "country_code": country_code,
                         "continent": continent,
                         # is_premium == 0 means the node does not need a paid plan. A missing field is
                         # treated as paid, so an older server list cannot silently mark everything free.
@@ -379,64 +422,157 @@ def _default_gateway(timeout=1.0):
     return ""
 
 
+def gateway_mac(gateway, timeout=2.0):
+    """The hardware address of the first hop, or "" - what makes a hotspot *that* hotspot.
+
+    Gateway and local address cannot do it: every Android hotspot hands out 192.168.43.1 and
+    most home routers are .1, so two networks look identical while their boxes differ.
+    """
+    if not gateway:
+        return ""
+    for attempt in (0, 1):
+        mac = _arp_lookup(gateway, timeout)
+        if mac or attempt:
+            return mac
+        # Freshly connected routes have no ARP entry yet; one packet is enough to create it.
+        try:
+            subprocess.run(["ping", "-n", "1", "-w", "300", gateway], capture_output=True,
+                           timeout=5, **hidden_process_kwargs())
+        except Exception:
+            return ""
+    return ""
+
+
+def _arp_lookup(gateway, timeout):
+    try:
+        out = subprocess.run(["arp", "-a", gateway], capture_output=True, text=True,
+                             timeout=timeout, **hidden_process_kwargs()).stdout
+    except Exception:
+        return ""
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[0] == gateway:
+            mac = parts[1].replace("-", ":").lower()
+            if re.fullmatch(r"[0-9a-f]{2}(?::[0-9a-f]{2}){5}", mac):
+                return mac
+    return ""
+
+
 def network_fingerprint():
-    """Return a short privacy-preserving hash + display label for the current physical network."""
+    """A stable key for the physical network: the first hop's MAC, or the address pair.
+
+    Only used to tell one connection from another when a result needs to say where it came
+    from; the checkbox that used to filter on it is gone, because keeping one row per network
+    made a list of routes into a list of connections.
+    """
+    gateway = _default_gateway()
+    hop = gateway_mac(gateway)
+    if hop:
+        return hop, hop
     local_ip = ""
     try:
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
-            sock.connect(("1.1.1.1", 80))
+            sock.connect((gateway or "1.1.1.1", 80))
             local_ip = sock.getsockname()[0]
         finally:
             sock.close()
     except OSError:
         pass
-    gateway = _default_gateway()
-    raw = f"{local_ip}|{gateway}".strip("|")
-    if not raw:
-        return "", ""
-    fp = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
-    label = f"{local_ip} ({gateway})" if (local_ip and gateway) else (local_ip or gateway)
-    return fp, label
+    parts = [p for p in (local_ip, gateway) if p]
+    return "|".join(parts), local_ip or gateway
+
+
+def probe_https(probe_url="https://www.gstatic.com/generate_204", timeout=3.5):
+    """Lightweight HTTPS reachability check through the active route (204/2xx/3xx)."""
+    headers = {"User-Agent": "TunnelScout/1.8"}
+    t1 = time.monotonic()
+    try:
+        req = urllib.request.Request(probe_url, headers=headers)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            code = getattr(resp, "status", 204)
+            ttfb_ms = (time.monotonic() - t1) * 1000.0
+            if 200 <= code < 400:
+                return {"ok": True, "mbps": None, "ttfb_ms": round(ttfb_ms, 1), "error": ""}
+    except Exception as e:
+        return {"ok": False, "mbps": None, "ttfb_ms": None, "error": str(e)}
+    return {"ok": False, "mbps": None, "ttfb_ms": None, "error": "unexpected HTTP status"}
 
 
 def measure_tunnel_quality(
-    speed_url="https://speed.cloudflare.com/__down?bytes=200000",
+    speed_url="https://speed.cloudflare.com/__down?bytes=600000",
     probe_url="https://www.gstatic.com/generate_204",
-    timeout=5.0,
+    timeout=5.5,
 ):
     """Measure real HTTPS connectivity and download throughput (Mbps) through the active tunnel."""
-    headers = {"User-Agent": "TunnelScout/1.7"}
+    headers = {"User-Agent": "TunnelScout/1.8"}
     t0 = time.monotonic()
+    total = 0
+    t_body = None
     try:
         req = urllib.request.Request(speed_url, headers=headers)
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            ttfb_ms = (time.monotonic() - t0) * 1000.0
-            total = 0
-            while total < 250000:
+        with urllib.request.urlopen(req, timeout=min(4.5, float(timeout))) as resp:
+            t_body = time.monotonic()
+            ttfb_ms = (t_body - t0) * 1000.0
+            raw = getattr(getattr(resp, "fp", None), "raw", None)
+            sock = getattr(raw, "_sock", None)
+            if sock is not None and hasattr(sock, "settimeout"):
+                sock.settimeout(min(3.0, float(timeout)))
+            wall_deadline = time.perf_counter() + min(3.5, max(1.5, float(timeout) - 1.5))
+            while total < 700_000:
                 chunk = resp.read(32768)
                 if not chunk:
                     break
                 total += len(chunk)
-        elapsed = max(0.01, time.monotonic() - t0)
+                if time.perf_counter() >= wall_deadline:
+                    break
+        # Measure body transfer separately from DNS/TCP/TLS handshake latency (TTFB)
+        # so high-RTT tunnels don't artificially fail throughput probes.
+        elapsed = max(0.05, time.monotonic() - t_body)
         mbps = (total * 8.0) / (elapsed * 1_000_000.0)
         if total > 0:
             return {"ok": True, "mbps": round(mbps, 2), "ttfb_ms": round(ttfb_ms, 1), "error": ""}
-    except Exception as primary_err:
-        err_msg = str(primary_err)
-    else:
         err_msg = "empty response"
+    except Exception as primary_err:
+        if total > 0 and t_body is not None:
+            elapsed = max(0.05, time.monotonic() - t_body)
+            ttfb_ms = (t_body - t0) * 1000.0
+            mbps = (total * 8.0) / (elapsed * 1_000_000.0)
+            return {"ok": True, "mbps": round(mbps, 2), "ttfb_ms": round(ttfb_ms, 1), "error": ""}
+        err_msg = str(primary_err)
 
     # Fallback lightweight 204 check so a blocked speedtest CDN alone does not condemn a working route.
-    t1 = time.monotonic()
-    try:
-        req2 = urllib.request.Request(probe_url, headers=headers)
-        with urllib.request.urlopen(req2, timeout=min(4.0, timeout)) as resp2:
-            code = getattr(resp2, "status", 204)
-            ttfb_ms = (time.monotonic() - t1) * 1000.0
-            if 200 <= code < 400:
-                return {"ok": True, "mbps": None, "ttfb_ms": round(ttfb_ms, 1), "error": ""}
-    except Exception as fallback_err:
-        return {"ok": False, "mbps": None, "ttfb_ms": None, "error": str(fallback_err)}
-    return {"ok": False, "mbps": None, "ttfb_ms": None, "error": err_msg}
+    fallback = probe_https(probe_url=probe_url, timeout=min(3.0, timeout))
+    if fallback["ok"]:
+        return fallback
+    return {"ok": False, "mbps": None, "ttfb_ms": None, "error": fallback["error"] or err_msg}
+
+
+def fetch_coarse_isp_info(timeout=3.0):
+    """Best-effort pre-VPN lookup of coarse country, city and ISP/ASN name only (never returns raw IP)."""
+    headers = {"User-Agent": "TunnelScout/1.8"}
+    endpoints = (
+        ("http://ip-api.com/json/?fields=status,country,city,isp,as",
+         lambda d: (d.get("country", ""), d.get("city", ""), d.get("isp", "") or d.get("as", ""))),
+        ("https://ipwho.is/",
+         lambda d: (d.get("country", ""), d.get("city", ""),
+                    (d.get("connection") or {}).get("isp", "") or (d.get("connection") or {}).get("org", ""))),
+    )
+    for url, extractor in endpoints:
+        try:
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read(8192).decode("utf-8", errors="replace"))
+            if isinstance(data, dict):
+                country, city, isp = extractor(data)
+                if country or city or isp:
+                    return {
+                        "country": str(country or "").strip(),
+                        "city": str(city or "").strip(),
+                        "isp": str(isp or "").strip(),
+                    }
+        except Exception:
+            continue
+    return {"country": "", "city": "", "isp": ""}
+
 

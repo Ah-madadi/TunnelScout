@@ -10,12 +10,14 @@ data directory while the test believed it had redirected it.
 """
 
 
+import docker_pool as _docker_pool
+
 host = None     # set by main.py to the main module itself
 
 
 class WindscribeWorker:
     # Steps of one test, as shown in the UI.
-    DISCONNECT, CONNECT, SETTLE, PING = range(4)
+    DISCONNECT, CONNECT, SETTLE, PING, SPEED = range(5)
 
     def __init__(self, app_instance, cli_cmd=None):
         cli_cmd = host.DEFAULT_CLI if cli_cmd is None else cli_cmd
@@ -28,9 +30,14 @@ class WindscribeWorker:
         # running while the first was still testing. ponytail: one lock for the whole job state,
         # split it only if a job ever needs to be started while another is stopping.
         self._state_lock = host.threading.Lock()
+        # One CLI call at a time. run_cli keeps a single output file, so two concurrent calls
+        # truncated each other's and one read the other's stdout: a firewall toggle fired while
+        # an IP rotation was in flight parsed the rotation text and reported the wrong state.
+        self._cli_lock = host.threading.Lock()
         self.running = False
         self.cli_cmd = cli_cmd
         self.consecutive_timeouts = 0
+        self._docker_pool = None
 
     # -- helpers (all UI access goes through app.post, never touches widgets directly) --
     def log(self, msg, tag="INFO"):
@@ -48,8 +55,11 @@ class WindscribeWorker:
         except Exception:
             pass
 
-    def phase(self, idx, state, secs=None):
-        self.app.post(self.app.set_phase, idx, state, secs)
+    def phase(self, idx, state, secs=None, label_text=None):
+        if label_text is not None:
+            self.app.post(self.app.set_phase, idx, state, secs, label_text)
+        else:
+            self.app.post(self.app.set_phase, idx, state, secs)
 
     def run_cli(self, args, timeout=30):
         """Runs the client CLI and returns (code, stdout). Never blocks past `timeout`.
@@ -64,25 +74,26 @@ class WindscribeWorker:
         whenever a child still held it, because Windows refuses to delete an open file and the
         cleanup below swallows the error.
         """
-        cmd = [self.cli_cmd] + args
-        if getattr(self, "_cli_out_path", None) is None:
-            fd, self._cli_out_path = host.tempfile.mkstemp(prefix="ts_cli_", suffix=".log")
-            host.os.close(fd)
-        try:
-            with open(self._cli_out_path, "w", encoding="utf-8", errors="replace") as out_f:
-                result = host.subprocess.run(cmd, stdout=out_f, stderr=host.subprocess.STDOUT,
-                                        timeout=timeout, **host.hidden_process_kwargs())
-            self.consecutive_timeouts = 0
-            with open(self._cli_out_path, encoding="utf-8", errors="replace") as f:
-                return result.returncode, f.read()
-        except host.subprocess.TimeoutExpired:
-            self.consecutive_timeouts += 1
-            self.log(f"CLI did not answer within {timeout}s: {' '.join(args)}", "WARN")
-            return -1, ""
-        except Exception as e:
-            self.consecutive_timeouts = 0
-            self.log(f"CLI Error: {e}", "FAILURE")
-            return -1, ""
+        with self._cli_lock:
+            cmd = [self.cli_cmd] + args
+            if getattr(self, "_cli_out_path", None) is None:
+                fd, self._cli_out_path = host.tempfile.mkstemp(prefix="ts_cli_", suffix=".log")
+                host.os.close(fd)
+            try:
+                with open(self._cli_out_path, "w", encoding="utf-8", errors="replace") as out_f:
+                    result = host.subprocess.run(cmd, stdout=out_f, stderr=host.subprocess.STDOUT,
+                                            timeout=timeout, **host.hidden_process_kwargs())
+                self.consecutive_timeouts = 0
+                with open(self._cli_out_path, encoding="utf-8", errors="replace") as f:
+                    return result.returncode, f.read()
+            except host.subprocess.TimeoutExpired:
+                self.consecutive_timeouts += 1
+                self.log(f"CLI did not answer within {timeout}s: {' '.join(args)}", "WARN")
+                return -1, ""
+            except Exception as e:
+                self.consecutive_timeouts = 0
+                self.log(f"CLI Error: {e}", "FAILURE")
+                return -1, ""
 
     def probe_status(self, timeout=6):
         """A read-only `status` call for callers outside the run loop.
@@ -109,6 +120,13 @@ class WindscribeWorker:
         """
         path = getattr(self, "_cli_out_path", None)
         self._cli_out_path = None
+        pool = getattr(self, "_docker_pool", None)
+        if pool is not None:
+            self._docker_pool = None
+            try:
+                pool.cleanup()
+            except Exception:
+                pass
         if not path:
             return
         try:
@@ -127,29 +145,19 @@ class WindscribeWorker:
 
     @staticmethod
     def is_connected_output(out):
-        up = out.upper()
-        if "DISCONNECTED" in up or "CONNECTING" in up:
-            return False
-        # The CLI can append these to a "Connected to ..." line while the tunnel is not usable:
-        # "(checking the connection)" means the check has not finished, "(network interference
-        # detected)" means the check failed. Neither is a working connection.
-        if "CHECKING THE CONNECTION" in up or "NETWORK INTERFERENCE" in up:
-            return False
-        return "CONNECTED" in up
+        """True only for a usable tunnel.
+
+        Delegates to diagnostics.parse_cli_status. The verdict rules lived in two places - here
+        and in the parser - and the parser judges the Connection line itself instead of any line
+        that happens to contain the word, which is the stricter reading of the same rule.
+        """
+        return bool(host.diag.parse_cli_status(out)["connected"])
 
     @staticmethod
     def connected_server(out):
         """The server Windscribe actually connected to, e.g. 'Melbourne - Yarra'; '' if unknown."""
-        for line in out.splitlines():
-            if line.strip().lower().startswith("connection:"):
-                value = line.split(":", 1)[1].strip()
-                if not value.lower().startswith("connected to "):
-                    return ""
-                name = value[len("Connected to "):]
-                for suffix in (" (checking the connection)", " (network interference detected)"):
-                    name = name.replace(suffix, "")
-                return name.strip()
-        return ""
+        return host.diag.parse_cli_status(out)["server"]
+
 
     def wait_for_connection(self, start_time, timeout, stable_reads=3):
         """Windscribe reports 'Connected' while the tunnel is still flapping, so one reading is not
@@ -283,7 +291,13 @@ class WindscribeWorker:
 
     def read_full_status(self, retries=1):
         """Return structured Windscribe status fields via `diagnostics.parse_cli_status`."""
-        return host.diag.parse_cli_status(self.read_status(retries=retries))
+        info = host.diag.parse_cli_status(self.read_status(retries=retries))
+        info["active_awg"] = host.diag.read_active_amneziawg()
+        return info
+
+    def read_active_amneziawg(self):
+        """Return {'id': str, 'name': str} for the active AmneziaWG preset from client.log."""
+        return host.diag.read_active_amneziawg()
 
     def set_firewall(self, on):
         """Toggle Windscribe firewall on or off; returns (ok, output)."""
@@ -386,6 +400,46 @@ class WindscribeWorker:
         out = host.subprocess.run(["pgrep", "-f", "Windscribe"], capture_output=True, text=True).stdout
         return bool(out.strip())
 
+    @staticmethod
+    def minimize_windscribe_gui():
+        """Minimizes visible Windscribe Desktop GUI windows on Windows so TunnelScout stays primary."""
+        if not getattr(host, "IS_WINDOWS", False) or host.os.environ.get("PYTEST_CURRENT_TEST"):
+            return False
+        try:
+            import ctypes
+            import ctypes.wintypes as wt
+            res = host.subprocess.run(
+                ["tasklist", "/FI", "IMAGENAME eq Windscribe.exe", "/FO", "CSV", "/NH"],
+                capture_output=True, text=True, errors="replace", timeout=3,
+                **host.hidden_process_kwargs(),
+            )
+            pids = set()
+            for line in (res.stdout or "").splitlines():
+                parts = [p.strip('" ') for p in line.split(",")]
+                if len(parts) >= 2 and parts[0].lower() == "windscribe.exe" and parts[1].isdigit():
+                    pids.add(int(parts[1]))
+            if not pids:
+                return False
+            user32 = ctypes.windll.user32
+            minimized = False
+
+            def _enum_cb(hwnd, _lp):
+                nonlocal minimized
+                if not user32.IsWindowVisible(hwnd) or user32.GetWindowTextLengthW(hwnd) <= 0:
+                    return True
+                pid = wt.DWORD()
+                user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                if pid.value in pids and not user32.IsIconic(hwnd):
+                    user32.ShowWindow(hwnd, 6)  # SW_MINIMIZE
+                    minimized = True
+                return True
+
+            cb_type = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+            user32.EnumWindows(cb_type(_enum_cb), 0)
+            return minimized
+        except Exception:
+            return False
+
     def wait_until_accepts_connect(self, target, route, attempts=5, probe_seconds=6):
         """True once a connect request actually takes effect after a restart.
 
@@ -455,7 +509,10 @@ class WindscribeWorker:
 
         try:
             if host.IS_WINDOWS:
-                host.subprocess.Popen([gui], **host.hidden_process_kwargs())
+                si = host.subprocess.STARTUPINFO()
+                si.dwFlags |= host.subprocess.STARTF_USESHOWWINDOW
+                si.wShowWindow = 7  # SW_SHOWMINNOACTIVE
+                host.subprocess.Popen([gui], startupinfo=si, **host.hidden_process_kwargs())
             else:
                 host.subprocess.Popen([gui])
         except OSError as e:
@@ -472,6 +529,7 @@ class WindscribeWorker:
             code, out = self.run_cli(["status"], timeout=10)
             if code != -1 and self.is_disconnected_output(out):
                 self.log("Windscribe is answering again.", "SUCCESS")
+                self.minimize_windscribe_gui()
                 return True
         self.log("Windscribe did not come back in time.", "FAILURE")
         return False
@@ -525,6 +583,17 @@ class WindscribeWorker:
         return done
 
     # -- job control --
+    def report_paid_skips(self, count):
+        """Says how many routes a Free account made us drop.
+
+        Those routes were skipped silently, so the step counter appeared to jump - a 48-test
+        batch finished having attempted roughly half of it, and nothing said why. A run that
+        does less than it promised has to say so.
+        """
+        if not count:
+            return
+        self.log(f"Skipped {count} paid-only servers for this Free account.", "WARN")
+
     def start(self, work_plan, opts):
         """Launch one batch run. False when a job is already in flight.
 
@@ -541,18 +610,25 @@ class WindscribeWorker:
 
     def stop(self):
         self.stop_event.set()
+        pool = getattr(self, "_docker_pool", None)
+        if pool is not None:
+            pool.stop_event.set()
         self.log("Stopping after the current step...", "WARN")
 
-    def connect_to(self, result, timeout, ping_host="1.1.1.1", settle=0, ping_count=3):
+    def connect_to(self, result, timeout, ping_host="1.1.1.1", settle=0, ping_count=3,
+                   quality_check=False):
         """Connects to a single route picked from the results. False when already busy."""
         with self._state_lock:
             if self.running:
                 return False
             self.stop_event.clear()
             self.running = True
-            host.threading.Thread(target=self._connect_one,
-                             args=(result, timeout, ping_host, settle, ping_count),
-                             daemon=True).start()
+            host.threading.Thread(
+                target=self._connect_one,
+                args=(result, timeout, ping_host, settle, ping_count),
+                kwargs={"quality_check": bool(quality_check)},
+                daemon=True,
+            ).start()
             return True
 
     def disconnect(self):
@@ -591,17 +667,18 @@ class WindscribeWorker:
             self.log(f"Ping failed: {err}", "WARN")
         return carried, result, err
 
-    def _connect_one(self, r, timeout, ping_host="1.1.1.1", settle=0, ping_count=3):
+    def _connect_one(self, r, timeout, ping_host="1.1.1.1", settle=0, ping_count=3,
+                     quality_check=False):
         """Connects to one route and proves it carries traffic.
 
         The phase order deliberately mirrors _run's: Connect finishes the moment the client reports
-        connected, then Settle, then Ping. The old version pinged first and finished Connect after,
-        so the pills lit out of order and a drop marked Connect failed after Ping had already run.
+        connected, then Settle, then Ping, then optional HTTPS Quality/Speed.
         """
         connected = False
         attempted = False
         duration = 0.0
         ping_res = None
+        speed_mbps = None
         status_str = "FAILURE"
         reason = ""
         err = ""
@@ -660,6 +737,24 @@ class WindscribeWorker:
             # keeps dying. Ping already carries the fail phase, so Connect is not touched again.
             if carried:
                 status_str = "SUCCESS"
+                net_mod = getattr(host, "_net", None)
+                if (
+                    quality_check
+                    and net_mod is not None
+                    and hasattr(net_mod, "measure_tunnel_quality")
+                ):
+                    self.phase(self.SPEED, "active")
+                    try:
+                        q = net_mod.measure_tunnel_quality()
+                    except Exception:
+                        q = None
+                    if isinstance(q, dict) and q.get("mbps") is not None:
+                        speed_mbps = q["mbps"]
+                        ttfb_ms = q.get("ttfb_ms") or 0.0
+                        self.phase(self.SPEED, "done", None, f"{speed_mbps:.1f} {host.t('mbps')}")
+                        self.log(f"Quality check: {speed_mbps:.2f} Mbps (TTFB {ttfb_ms:.0f} ms)", "INFO")
+                    else:
+                        self.phase(self.SPEED, "fail", None, host.t("no_https"))
             else:
                 connected = False
                 status_str = "DROPPED"
@@ -672,9 +767,11 @@ class WindscribeWorker:
             self.log(f"Critical Error: {e}", "FAILURE")
         finally:
             self.running = False
-            self.app.post(self.app.manual_connect_finished, r, connected,
-                          ping_res=ping_res, duration=duration, status_str=status_str,
-                          reason=reason, attempted=attempted)
+            kw = dict(ping_res=ping_res, duration=duration, status_str=status_str,
+                      reason=reason, attempted=attempted)
+            if speed_mbps is not None:
+                kw["speed_mbps"] = speed_mbps
+            self.app.post(self.app.manual_connect_finished, r, connected, **kw)
 
     def _disconnect(self):
         done = False
@@ -724,12 +821,6 @@ class WindscribeWorker:
         ok = fail = executed = 0
         stuck_recoveries = 0
         net_mod = getattr(host, "_net", None)
-        net_fp = ""
-        if net_mod is not None and hasattr(net_mod, "network_fingerprint"):
-            try:
-                net_fp, _ = net_mod.network_fingerprint()
-            except Exception:
-                net_fp = ""
         quality_gate_active = bool(opts.get("quality_check"))
         slow_rejects = 0
         try:
@@ -806,10 +897,31 @@ class WindscribeWorker:
                         continue
 
                 total = len(batch_tasks)
+                workers = int(opts.get("parallel_workers") or 1)
+                if workers > 1 and total > 1 and not is_probe:
+                    dok, dinfo = _docker_pool.docker_available()
+                    if dok:
+                        self.log(
+                            f"Running {total} tests concurrently across {workers} Docker workers ({dinfo})...",
+                            "INFO",
+                        )
+                        pool = _docker_pool.ParallelDockerPool(self.app, self.db, workers=workers)
+                        self._docker_pool = pool
+                        try:
+                            summary = pool.run(batch_tasks, opts)
+                        finally:
+                            if self._docker_pool is pool:
+                                self._docker_pool = None
+                        ok += summary.get("ok", 0)
+                        fail += summary.get("fail", 0)
+                        break
+                    self.log(f"Docker parallel mode unavailable ({dinfo}); using sequential mode.", "WARN")
+
                 # Whether this batch can be filtered at all. If the up-front account check failed and
                 # the first INVALID_LOC flips skip_paid mid-batch, the remaining paid nodes in THIS
                 # batch must still be skipped - but only when there is something left to run.
                 has_free_in_batch = any(t[0].get("is_free") for t in batch_tasks)
+                batch_skipped_paid = 0
                 if b_idx > 0 and batch_tasks:
                     cand = batch_tasks[0][0]
                     self.log(f"Smart Probe: trying fallback server {cand['city']} ({cand['country']})", "HEADER")
@@ -822,6 +934,7 @@ class WindscribeWorker:
                     # batch was built. Without this, the rest of a mixed batch marched on into
                     # servers a Free account cannot use, one timeout each.
                     if skip_paid and not loc.get("is_free") and has_free_in_batch:
+                        batch_skipped_paid += 1
                         continue
 
                     city, node, country = loc["city"], loc["location"], loc["country"]
@@ -1013,12 +1126,12 @@ class WindscribeWorker:
                             cand_ok += 1
                             cand_protos.add(proto)
                             if (
-                                opts.get("stop_on_success")
-                                and quality_gate_active
+                                opts.get("quality_check")
                                 and host.diag.route_health(loss) <= 1
                                 and net_mod is not None
                                 and hasattr(net_mod, "measure_tunnel_quality")
                             ):
+                                self.phase(self.SPEED, "active")
                                 try:
                                     q = net_mod.measure_tunnel_quality()
                                 except Exception:
@@ -1028,18 +1141,38 @@ class WindscribeWorker:
                                     ttfb_ms = q.get("ttfb_ms")
                                     min_mbps = float(opts.get("min_speed_mbps", 0.5))
                                     if not q.get("ok") or (speed_mbps is not None and speed_mbps < min_mbps):
-                                        quality_ok = False
-                                        slow_rejects += 1
                                         detail = (f"{speed_mbps:.2f} Mbps < {min_mbps} Mbps"
                                                   if speed_mbps is not None else (q.get("error") or "no HTTPS"))
-                                        self.log(f"Route {route} failed quality check ({detail}); "
-                                                 f"keeping search going.", "WARN")
-                                        if slow_rejects >= 3 and q.get("ok"):
-                                            quality_gate_active = False
-                                            self.log("Quality speed gate paused for this run (slow base ISP).", "WARN")
+                                        bar_txt = (f"{speed_mbps:.1f} {host.t('mbps')}"
+                                                   if speed_mbps is not None else host.t("no_https"))
+                                        self.phase(self.SPEED, "fail", None, bar_txt)
+                                        if opts.get("stop_on_success") and quality_gate_active:
+                                            quality_ok = False
+                                            reason = "quality_slow"
+                                            slow_rejects += 1
+                                            self.log(f"Route {route} failed quality check ({detail}); "
+                                                     f"keeping search going.", "WARN")
+                                            if getattr(self.app, "toast", None):
+                                                self.app.post(self.app.toast,
+                                                              host.t("quality_rejected_toast", route=route, detail=detail),
+                                                              "warn", ms=4200)
+                                            if slow_rejects >= 3 and q.get("ok"):
+                                                quality_gate_active = False
+                                                self.log("Quality speed gate paused for this run (slow base ISP).", "WARN")
+                                        else:
+                                            self.log(f"Quality check: slow ({detail})", "WARN")
                                     elif speed_mbps is not None:
+                                        self.phase(self.SPEED, "done", None, f"{speed_mbps:.1f} {host.t('mbps')}")
                                         self.log(f"Quality check: {speed_mbps:.2f} Mbps "
                                                  f"(TTFB {ttfb_ms:.0f} ms)", "INFO")
+                                    else:
+                                        self.phase(self.SPEED, "done", None, "HTTPS OK")
+                                        self.log(f"Quality check: HTTPS reachable (TTFB {(ttfb_ms or 0.0):.0f} ms)",
+                                                 "INFO")
+                                else:
+                                    self.phase(self.SPEED, "fail", None, host.t("no_https"))
+                            else:
+                                self.phase(self.SPEED, "skip")
                         else:
                             fail += 1
                             # The client said Connected and then the tunnel died. Recording this as
@@ -1060,7 +1193,7 @@ class WindscribeWorker:
                     try:
                         self.db.record_result(node, city, country, proto, port, status_str, duration,
                                               ping_avg, loss, opts["profile_name"], reason=reason,
-                                              net_fp=net_fp, speed_mbps=speed_mbps)
+                                              speed_mbps=speed_mbps)
                     except TypeError:
                         try:
                             self.db.record_result(node, city, country, proto, port, status_str, duration,
@@ -1072,6 +1205,8 @@ class WindscribeWorker:
                                   duration, ping_avg, loss)
                     if reason and getattr(self.app, "set_result_reason", None):
                         self.app.post(self.app.set_result_reason, city, node, country, proto, port, reason)
+                    if speed_mbps is not None and getattr(self.app, "set_result_speed", None):
+                        self.app.post(self.app.set_result_speed, city, node, country, proto, port, speed_mbps)
 
                     if carried:
                         # An explicit Stop on a working tunnel means "keep this one", not "throw it
@@ -1101,6 +1236,8 @@ class WindscribeWorker:
 
                     self.run_cli(["disconnect"])
                     self.stop_event.wait(2)
+
+                self.report_paid_skips(batch_skipped_paid)
 
                 if self.stop_event.is_set() or aborted or kept_connection:
                     break

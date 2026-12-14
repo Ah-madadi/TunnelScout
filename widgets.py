@@ -17,7 +17,6 @@ host = None     # set by main.py to the main module itself
 # captured in a default argument: `color=TEXT` in a def binds once, so the high-contrast theme
 # could never reach it. main.py owns those names and re-exports these functions.
 
-SCALE = 1.0  # CustomTkinter's window scaling, set once the window exists
 _FONT_CACHE = {}
 
 
@@ -183,21 +182,27 @@ def ask_yes_no(parent, title, message):
     return host.messagebox.askyesno(host.vis(title), message, parent=parent)
 
 
-def place_dialog(dialog, app, w, h, top=80):
+def place_dialog(dialog, app, w, h, top=80, grab=True):
     x = app.winfo_rootx() + max(0, (app.winfo_width() - w) // 2)
-    y = app.winfo_rooty() + top
+    if top is None:
+        y = app.winfo_rooty() + max(24, (app.winfo_height() - h) // 2)
+    else:
+        y = app.winfo_rooty() + top
     dialog.geometry(f"{w}x{h}+{x}+{y}")
     dialog.configure(fg_color=host.BG)
     dialog.transient(app)
 
-    def grab():
+    def grab_focus():
         try:
+            if not dialog.winfo_exists():
+                return
             dialog.focus()
-            dialog.grab_set()
+            if grab:
+                dialog.grab_set()
         except host.tk.TclError:
             pass
 
-    dialog.after(150, grab)
+    dialog.after(150, grab_focus)
 
 
 def tree_heading(tree, key, text, anchor):
@@ -302,13 +307,19 @@ class LocationPicker(ctk.CTkToplevel):
         self.region = "All"
         self.item_keys = {}
         self.country_items = set()
+        self._flag_imgs = []
+        self._all_expanded = False
         # Starred servers live on the app (they outlive this dialog). Only the server part is used here:
         # the picker filters locations, it has no protocol or port to show.
         self.favourites = app.starred_keys() | set(getattr(app, "client_favs", set()))
 
         self.title(host.vis(host.t("choose_locations")))
-        host.place_dialog(self, app, 560, 700, top=40)
-        self.minsize(460, 520)
+        host.place_dialog(self, app, 600, 720, top=34)
+        self.minsize(480, 540)
+        tinter = getattr(host, "tint_titlebar", None)
+        if callable(tinter):
+            tinter(self)
+            self.after(240, lambda: self.winfo_exists() and tinter(self))
 
         head = host.frame(self)
         head.pack(fill="x", padx=22, pady=(18, 0))
@@ -337,26 +348,35 @@ class LocationPicker(ctk.CTkToplevel):
         for var, text, key in ((self.var_fav, host.t("filter_favourites"), "show_favourites"),):
             cb = host.ctk.CTkCheckBox(filters, text=text, variable=var, font=host.sans(12), checkbox_width=18,
                                  checkbox_height=18, corner_radius=4, border_width=2,
-                                 fg_color=host.ACCENT, hover_color=host.ACCENT_HOVER, text_color=host.TEXT_2,
-                                 command=lambda k=key: self._on_filter(k))
+                                 fg_color=host.ACCENT, hover_color=host.ACCENT_HOVER,
+                                 border_color=host.DIM, checkmark_color=host.ON_ACCENT,
+                                 text_color=host.TEXT_2, command=lambda k=key: self._on_filter(k))
             cb.pack(side=host.start(), padx=host.pads(0, 14))
         self.btn_fav = host.ghost_button(filters, host.t("refresh_favourites"), self.refresh_favourites,
                                     width=app.text_width(host.t("refresh_favourites"), host.sans(12)) + 28, height=28)
         self.btn_fav.pack(side=host.end())
+        self.btn_expand = host.ghost_button(
+            filters, host.t("expand_all"), self.toggle_expand_all,
+            width=max(96, app.text_width(host.t("collapse_all"), host.sans(11)) + 26), height=28,
+            font=host.sans(11),
+        )
+        self.btn_expand.pack(side=host.end(), padx=host.pads(0, 6))
 
         self.chips = host.frame(self)
         self.chips.pack(fill="x", padx=22, pady=(10, 0))
         self.region_buttons = {}
 
         box = host.card(self, corner_radius=12)
-        box.pack(fill="both", expand=True, padx=22, pady=(6, 0))
+        box.pack(fill="both", expand=True, padx=22, pady=(8, 0))
         box.grid_columnconfigure(host.gcol(0, 2), weight=1)
         box.grid_rowconfigure(0, weight=1)
         self.tree = host.ttk.Treeview(box, columns=("sel",), show="tree", style="Pick.Treeview",
                                  selectmode="extended")
-        self.tree.column("#0", width=360, stretch=True, anchor=host.a_start())
-        self.tree.column("sel", width=96, anchor="center", stretch=False)
-        self.tree.tag_configure("country", font=host.sans(10, True))
+        self.tree.column("#0", width=380, stretch=True, anchor=host.a_start())
+        self.tree.column("sel", width=88 if host.i18n.RTL else 108, anchor="e", stretch=False)
+        self.tree.tag_configure("country", font=host.sans(11, True))
+        self.tree.tag_configure("server", font=host.sans(10), foreground=host.TEXT_2)
+        self.tree.tag_configure("server_alt", font=host.sans(10), foreground=host.TEXT_2, background=host.ROW_ALT)
         self.tree.tag_configure("on", foreground=host.ACCENT)
         self.tree.tag_configure("empty", foreground=host.MUTED)
         sb = host.ctk.CTkScrollbar(box, command=self.tree.yview, button_color=host.BORDER_2, button_hover_color=host.HOVER)
@@ -382,10 +402,15 @@ class LocationPicker(ctk.CTkToplevel):
         if host.platform.system() == "Darwin":
             self.tree.bind("<Button-2>", self._on_right_click)
 
-        self.lbl_count = host.label(self, "", 12, host.TEXT_2)
-        self.lbl_count.pack(fill="x", padx=24, pady=(10, 0))
+        count_pill = host.ctk.CTkFrame(
+            self, fg_color=host.INPUT, corner_radius=8, border_width=1, border_color=host.BORDER, height=34
+        )
+        count_pill.pack(fill="x", padx=22, pady=(10, 0))
+        count_pill.pack_propagate(False)
+        self.lbl_count = host.label(count_pill, "", 11, host.TEXT_2)
+        self.lbl_count.pack(anchor=host.a_start(), padx=12, pady=6)
         foot = host.frame(self)
-        foot.pack(fill="x", padx=22, pady=(8, 18))
+        foot.pack(fill="x", padx=22, pady=(10, 18))
         host.ghost_button(foot, host.t("select_shown"), self.select_shown,
                      width=app.text_width(host.t("select_shown"), host.sans(12)) + 28, height=36).pack(side=host.start())
         host.ghost_button(foot, host.t("clear"), self.clear, width=70, height=36).pack(side=host.start(), padx=host.pads(6, 0))
@@ -394,7 +419,7 @@ class LocationPicker(ctk.CTkToplevel):
 
         self.bind("<Escape>", lambda _e: self.close())
         self.protocol("WM_DELETE_WINDOW", self.close)
-        self.after(200, self.entry.focus_set)
+        self.after(200, lambda: self.winfo_exists() and self.entry.winfo_exists() and self.entry.focus_set())
         self.set_locations(locations)
 
     def set_locations(self, locations):
@@ -415,12 +440,12 @@ class LocationPicker(ctk.CTkToplevel):
         for i, region in enumerate(regions):
             if i % 5 == 0:
                 line = host.frame(self.chips)
-                line.pack(fill="x", pady=(0, 6))
+                line.pack(fill="x", pady=(0, 5))
             name = host.i18n.region_name(region)
-            b = host.ctk.CTkButton(line, text=name, height=28, width=self.app.text_width(name, host.sans(11)) + 26,
-                              corner_radius=14, border_width=1, font=host.sans(11), hover_color=host.HOVER,
+            b = host.ctk.CTkButton(line, text=name, height=25, width=self.app.text_width(name, host.sans(11)) + 22,
+                              corner_radius=12, border_width=1, font=host.sans(11), hover_color=host.HOVER,
                               command=lambda r=region: self.set_region(r))
-            b.pack(side=host.start(), padx=host.pads(0, 6))
+            b.pack(side=host.start(), padx=host.pads(0, 5))
             self.region_buttons[region] = b
         self.set_region(self.region if self.region in self.region_buttons else "All")
 
@@ -483,41 +508,77 @@ class LocationPicker(ctk.CTkToplevel):
         self.app.render_starred()
         self.app.toast(host.t("favourites_loaded", n=host.num(len(self.favourites))), "success", ms=2200)
 
+    def toggle_expand_all(self):
+        self._all_expanded = not self._all_expanded
+        for cid in self.country_items:
+            try:
+                self.tree.item(cid, open=self._all_expanded)
+            except Exception:
+                pass
+        if hasattr(self, "btn_expand"):
+            self.btn_expand.configure(text=host.t("collapse_all" if self._all_expanded else "expand_all"))
+
     # -- rendering --
     def render(self):
         self.tree.delete(*self.tree.get_children())
         self.item_keys.clear()
         self.country_items.clear()
+        self._flag_imgs = []
+        self._server_row_tags = {}
         matches, searching = self._matches()
         pad = "" if host.i18n.RTL else "  "
+        get_flag = getattr(self.app, "get_flag_image", None)
         for country, locs in matches:
-            cid = self.tree.insert("", "end", text=f"{pad}{country}", open=searching or len(matches) == 1,
-                                   tags=("country",))
+            flag_img = ""
+            if callable(get_flag):
+                try:
+                    img = get_flag(country, small=True)
+                    if img:
+                        self._flag_imgs.append(img)
+                        flag_img = img
+                except Exception:
+                    flag_img = ""
+            is_open = bool(searching or self._all_expanded or len(matches) == 1)
+            row_text = f"{country}  " if (host.i18n.RTL and flag_img) else f"{pad}{country}"
+            cid = self.tree.insert(
+                "", "end", text=row_text, image=flag_img, open=is_open, tags=("country",)
+            )
             self.country_items.add(cid)
             self.item_keys[cid] = [host.loc_key(l) for l in locs]
-            for l in locs:
-                iid = self.tree.insert(cid, "end", text=f"{pad}{host.loc_name(l['city'], l['location'])}")
+            for idx_srv, l in enumerate(locs):
+                row_tag = "server_alt" if idx_srv % 2 else "server"
+                iid = self.tree.insert(
+                    cid, "end", text=f"{pad}{host.loc_name(l['city'], l['location'])}", tags=(row_tag,)
+                )
                 self.item_keys[iid] = [host.loc_key(l)]
+                self._server_row_tags[iid] = row_tag
         if not matches:
             self.tree.insert("", "end", text=f"{pad}{host.vis(host.t('no_match_locations'))}", tags=("empty",))
         self.refresh_marks()
 
     def refresh_marks(self):
+        row_tags = self.__dict__.setdefault("_server_row_tags", {})
         for iid, keys in self.item_keys.items():
             n = sum(k in self.selected for k in keys)
             if iid in self.country_items:
-                mark = "☑" if n == len(keys) else "▣" if n else "☐"
+                mark = "◉" if n == len(keys) else "◐" if n else "○"
                 count = f"{n}/{len(keys)}" if n else str(len(keys))
-                text = f"{count}   {mark}" if host.i18n.RTL else f"{mark}   {count}"
+                text = f"{mark}  {count}  " if host.i18n.RTL else f"{count:>5}   {mark}  "
                 self.tree.item(iid, values=(text,), tags=("country", "on") if n else ("country",))
             else:
-                self.tree.item(iid, values=("☑" if n else "☐",), tags=("on",) if n else ())
+                base_tag = row_tags.get(iid, "server")
+                mark = "◉" if n else "○"
+                self.tree.item(
+                    iid, values=(f"{mark}  " if host.i18n.RTL else f"{mark}  ",),
+                    tags=(base_tag, "on") if n else (base_tag,),
+                )
         n = len(self.selected)
         shown = sum(len(locs) for _, locs in self._matches()[0])
         if self.var_fav.get() or self.entry.get().strip():
             # With a filter active, "199 selected" alone is confusing: say how many of them the
-            # filter is actually showing.
-            self.lbl_count.configure(text=host.t("n_shown_selected", shown=host.num(shown), n=host.num(n)))
+            # filter is actually showing, and when 0 are ticked clarify that Select shown picks them.
+            key = "n_shown_selected" if n else "n_shown_none"
+            self.lbl_count.configure(text=host.t(key, shown=host.num(shown), n=host.num(n)))
         else:
             self.lbl_count.configure(text=host.t("n_selected", n=host.num(n), total=host.num(self.total)) if n
                                      else host.t("nothing_selected", total=host.num(self.total)))
@@ -706,3 +767,283 @@ class LocationPicker(ctk.CTkToplevel):
         except host.tk.TclError:
             pass
         self.destroy()
+
+
+class ModernSelect(ctk.CTkFrame):
+    """Compact pill trigger paired with a borderless rounded popover instead of Win95 tk.Menu."""
+
+    _MASK_BG = "#010203"
+
+    def __init__(self, parent, values=(), command=None, width=124, height=28,
+                 font=None, dropdown_font=None, corner_radius=6,
+                 fg_color=None, hover_color=None, border_width=0, border_color=None,
+                 text_color=None, swatches=None, popup_min_width=176,
+                 empty_text="", prefer_up=False, show_active_dot=False):
+        self._fg = fg_color or host.INPUT
+        self._hover = hover_color or host.HOVER
+        self._border_col = border_color or host.BORDER_2
+        self._text_col = text_color or host.TEXT
+        self._font = font or host.sans(11)
+        self._drop_font = dropdown_font or self._font
+        self._values = list(values)
+        self._command = command
+        self._swatches = dict(swatches) if swatches else None
+        self._popup_min_w = int(popup_min_width)
+        self._empty_text = empty_text
+        self._prefer_up = bool(prefer_up)
+        self._show_dot = bool(show_active_dot and self._swatches)
+        self._value = self._values[0] if self._values else ""
+        self._popup = None
+        self._outside_bind = None
+        self._move_bind = None
+
+        super().__init__(
+            parent, width=width, height=height, corner_radius=corner_radius,
+            fg_color=self._fg, border_width=border_width, border_color=self._border_col,
+            cursor="hand2",
+        )
+        self.pack_propagate(False)
+
+        self._dot = None
+        if self._show_dot:
+            self._dot = host.ctk.CTkFrame(
+                self, width=11, height=11, corner_radius=6, border_width=2,
+                fg_color=host.BG, border_color=host.ACCENT, cursor="hand2",
+            )
+            self._dot.pack(side=start(), padx=pads(8, 2))
+        self._lbl = host.ctk.CTkLabel(
+            self, text="", font=self._font, text_color=self._text_col,
+            anchor=a_start(), fg_color="transparent", cursor="hand2",
+        )
+        self._lbl.pack(side=start(), fill="x", expand=True, padx=pads(4 if self._show_dot else 10, 4))
+        self._arrow = host.ctk.CTkLabel(
+            self, text="▾", font=host.sans(10), text_color=host.MUTED,
+            fg_color="transparent", cursor="hand2",
+        )
+        self._arrow.pack(side=end(), padx=pads(0, 8))
+
+        for w in [self] + ([self._dot] if self._dot else []) + [self._lbl, self._arrow]:
+            w.bind("<Button-1>", self._toggle_popup, add="+")
+            w.bind("<Enter>", lambda _e: self._set_hovered(True), add="+")
+            w.bind("<Leave>", lambda _e: self._set_hovered(False), add="+")
+        self._sync_display()
+
+    def _set_hovered(self, hovered):
+        if self._popup is not None:
+            return
+        try:
+            super().configure(fg_color=self._hover if hovered else self._fg)
+        except Exception:
+            pass
+
+    def _swatch_pair(self, val):
+        raw = self._swatches.get(val, host.ACCENT) if self._swatches else host.ACCENT
+        if isinstance(raw, (tuple, list)) and len(raw) >= 2:
+            return raw[0], raw[1]
+        return raw, raw
+
+    def _sync_display(self):
+        self._lbl.configure(text=self._value)
+        if self._dot is not None and self._swatches:
+            fill, ring = self._swatch_pair(self._value)
+            self._dot.configure(fg_color=fill, border_color=ring)
+
+    def get(self):
+        return self._value
+
+    def set(self, value):
+        self._value = str(value)
+        self._sync_display()
+
+    def configure(self, require_redraw=False, **kw):
+        if "values" in kw:
+            self._values = list(kw.pop("values") or ())
+        if "swatches" in kw:
+            sw = kw.pop("swatches")
+            self._swatches = dict(sw) if sw else None
+            self._sync_display()
+        if "command" in kw:
+            self._command = kw.pop("command")
+        if "fg_color" in kw:
+            self._fg = kw["fg_color"]
+        if kw:
+            return super().configure(require_redraw=require_redraw, **kw)
+        return None
+
+    def _toggle_popup(self, _event=None):
+        if self._popup is not None:
+            self.close_popup()
+        else:
+            self._open_popup()
+        return "break"
+
+    def _open_popup(self):
+        self.close_popup()
+        pop = host.tk.Toplevel(self)
+        pop.wm_overrideredirect(True)
+        pop.attributes("-topmost", True)
+        transparent = False
+        if getattr(host, "IS_WINDOWS", False):
+            try:
+                pop.configure(bg=self._MASK_BG)
+                pop.attributes("-transparentcolor", self._MASK_BG)
+                transparent = True
+            except host.tk.TclError:
+                pop.configure(bg=host.BORDER_2)
+        else:
+            pop.configure(bg=host.BORDER_2)
+
+        card_bg_wrap = self._MASK_BG if transparent else host.BORDER_2
+        box = host.ctk.CTkFrame(
+            pop, fg_color=host.CARD, bg_color=card_bg_wrap,
+            corner_radius=10, border_width=1, border_color=host.ACCENT_LINE,
+        )
+        box.pack(fill="both", expand=True)
+        inner = host.ctk.CTkFrame(box, fg_color="transparent", corner_radius=0)
+        inner.pack(fill="both", expand=True, padx=6, pady=6)
+
+        if not self._values:
+            host.ctk.CTkLabel(
+                inner, text=self._empty_text or "–", font=self._drop_font,
+                text_color=host.MUTED, anchor=a_start(), padx=8, pady=6,
+            ).pack(fill="x")
+        else:
+            for val in self._values:
+                selected = val == self._value
+                row = host.ctk.CTkFrame(
+                    inner, height=30, corner_radius=7, cursor="hand2",
+                    fg_color=host.ACCENT_SOFT if selected else "transparent",
+                    border_width=1 if selected else 0,
+                    border_color=host.ACCENT_LINE if selected else host.CARD,
+                )
+                row.pack(fill="x", pady=1)
+                row.pack_propagate(False)
+                parts = [row]
+                if self._swatches:
+                    fill, ring = self._swatch_pair(val)
+                    dot = host.ctk.CTkFrame(
+                        row, width=12, height=12, corner_radius=6, border_width=2,
+                        fg_color=fill, border_color=ring, cursor="hand2",
+                    )
+                    dot.pack(side=start(), padx=pads(10, 8))
+                    parts.append(dot)
+                txt = host.ctk.CTkLabel(
+                    row, text=val, font=self._drop_font, anchor=a_start(),
+                    text_color=host.TEXT if selected else host.TEXT_2,
+                    fg_color="transparent", cursor="hand2",
+                )
+                txt.pack(side=start(), fill="x", expand=True,
+                         padx=pads(0 if self._swatches else 8, 8))
+                parts.append(txt)
+                if selected:
+                    chk = host.ctk.CTkLabel(
+                        row, text="✓", font=host.sans(11, True),
+                        text_color=host.ACCENT, fg_color="transparent", cursor="hand2",
+                    )
+                    chk.pack(side=end(), padx=pads(4, 8))
+                    parts.append(chk)
+
+                def on_pick(_e=None, chosen=val):
+                    self.close_popup()
+                    self.set(chosen)
+                    if self._command is not None:
+                        self._command(chosen)
+
+                def on_enter(_e=None, r=row, is_sel=selected):
+                    if not is_sel:
+                        r.configure(fg_color=host.HOVER)
+
+                def on_leave(_e=None, r=row, is_sel=selected):
+                    if not is_sel:
+                        r.configure(fg_color="transparent")
+
+                for widget in parts:
+                    widget.bind("<Button-1>", on_pick, add="+")
+                    widget.bind("<Enter>", on_enter, add="+")
+                    widget.bind("<Leave>", on_leave, add="+")
+
+        pop.update_idletasks()
+        scale = getattr(host, "SCALE", 1.0)
+        pw = max(self.winfo_width(), int(round(self._popup_min_w * scale)), pop.winfo_reqwidth() + 8)
+        ph = pop.winfo_reqheight()
+        scr_w, scr_h = pop.winfo_screenwidth(), pop.winfo_screenheight()
+        rx, ry = self.winfo_rootx(), self.winfo_rooty()
+        rw, rh = self.winfo_width(), self.winfo_height()
+        if host.i18n.RTL:
+            px = rx + rw - pw
+        else:
+            px = rx if (rx + pw <= scr_w - 8) else (rx + rw - pw)
+        px = max(8, min(scr_w - pw - 8, px))
+
+        has_below = (ry + rh + 6 + ph) <= (scr_h - 12)
+        has_above = (ry - 6 - ph) >= 8
+        if (self._prefer_up and has_above) or (not has_below and has_above):
+            py = ry - ph - 6
+        else:
+            py = min(scr_h - ph - 8, ry + rh + 6)
+        pop.wm_geometry(f"{pw}x{ph}+{px}+{py}")
+        self._popup = pop
+        self._arrow.configure(text="▴")
+        pop.bind("<Escape>", lambda _e: self.close_popup(), add="+")
+        top = self.winfo_toplevel()
+        self._top_geom = (
+            top.winfo_rootx(), top.winfo_rooty(), top.winfo_width(), top.winfo_height(),
+        )
+        self._outside_bind = top.bind("<Button-1>", self._on_top_click, add="+")
+        self._move_bind = top.bind("<Configure>", self._on_top_configure, add="+")
+
+    def _on_top_configure(self, event):
+        try:
+            top = self.winfo_toplevel()
+            if event.widget is not top:
+                return
+            cur = (top.winfo_rootx(), top.winfo_rooty(), top.winfo_width(), top.winfo_height())
+            if cur == getattr(self, "_top_geom", None):
+                return
+            self.close_popup()
+        except Exception:
+            self.close_popup()
+
+    def _on_top_click(self, event):
+        pop = self._popup
+        if pop is None:
+            return
+        try:
+            rx, ry = event.x_root, event.y_root
+            px0, py0 = pop.winfo_rootx(), pop.winfo_rooty()
+            px1, py1 = px0 + pop.winfo_width(), py0 + pop.winfo_height()
+            tx0, ty0 = self.winfo_rootx(), self.winfo_rooty()
+            tx1, ty1 = tx0 + self.winfo_width(), ty0 + self.winfo_height()
+        except Exception:
+            self.close_popup()
+            return
+        if not ((px0 <= rx <= px1 and py0 <= ry <= py1) or (tx0 <= rx <= tx1 and ty0 <= ry <= ty1)):
+            self.close_popup()
+
+    def close_popup(self):
+        top = None
+        try:
+            top = self.winfo_toplevel()
+        except Exception:
+            pass
+        if top is not None:
+            for seq, bid_attr in (("<Button-1>", "_outside_bind"), ("<Configure>", "_move_bind")):
+                bid = getattr(self, bid_attr, None)
+                if bid:
+                    try:
+                        top.unbind(seq, bid)
+                    except Exception:
+                        pass
+                setattr(self, bid_attr, None)
+        pop = self._popup
+        self._popup = None
+        if pop is not None:
+            try:
+                pop.destroy()
+            except Exception:
+                pass
+        try:
+            self._arrow.configure(text="▾")
+            super().configure(fg_color=self._fg)
+        except Exception:
+            pass

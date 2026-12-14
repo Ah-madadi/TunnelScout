@@ -105,18 +105,13 @@ def test_the_placeholders_are_the_ones_the_code_passes():
 
 
 # ---------------------------------------------------------------------------
-# The AmneziaWG dialog
+# AmneziaWG stays out of the UI (reported in diagnostics only)
 # ---------------------------------------------------------------------------
 
-def test_the_dialog_is_reachable_from_the_app():
-    assert hasattr(main.App, "open_amneziawg_dialog")
-    body = inspect.getsource(main.App.open_amneziawg_dialog)
-    assert "_dialogs." in body and len(body.strip().splitlines()) <= 3
-
-
-def test_it_is_linked_from_the_protocols_header():
-    src = inspect.getsource(main.App.build_sidebar)
-    assert "open_amneziawg_dialog" in src, "nothing opens the dialog"
+def test_no_passive_amneziawg_dialog_clutters_the_ui():
+    assert not hasattr(main.App, "open_amneziawg_dialog")
+    assert not hasattr(dialogs, "open_amneziawg_dialog")
+    assert "btn_amneziawg" not in inspect.getsource(main.App.build_sidebar)
 
 
 def test_dialogs_never_imports_the_palette():
@@ -133,14 +128,6 @@ def test_the_dialog_reads_colours_through_the_host(monkeypatch):
 def test_the_dialog_reads_strings_through_the_host(monkeypatch):
     monkeypatch.setattr(main, "t", lambda key, **kw: f"T:{key}")
     assert dialogs.host.t("awg_title") == "T:awg_title"
-
-
-def test_the_presets_are_read_off_the_ui_thread():
-    """A cold `windscribe-cli amneziawg` can take seconds; on the Tk thread that is a frozen window."""
-    src = inspect.getsource(dialogs.open_amneziawg_dialog)
-    assert "read_amneziawg_presets" in src
-    assert "Thread(" in src, "the CLI read must not run inline"
-    assert "app.post(" in src, "the result must come back through the UI queue"
 
 
 def test_the_state_reads_are_off_the_ui_thread_too():

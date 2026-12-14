@@ -488,7 +488,7 @@ def _drive_resume(stored_routes):
 
     # is_tested lives on the db; route the worker's calls to our set
     class FakeDB:
-        def is_tested(self, location, city, country, proto, port):
+        def is_tested(self, location, city, country, proto, port, net_fp=None):
             return (location, city, proto, port) in stored_routes
 
         def record_result(self, *a, **k):

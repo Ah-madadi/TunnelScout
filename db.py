@@ -2,8 +2,38 @@
 import csv
 import datetime
 import os
+import shutil
 import sqlite3
 import threading
+
+
+#: One row per route *per network*. The key used to be the route alone, so re-testing on a
+#: different connection replaced the row - including its net_fp - and the previous network's
+#: result was gone, which is exactly what the This network filter is supposed to preserve.
+COLUMNS = ("id", "location", "city", "country", "protocol", "port", "status", "duration",
+           "ping", "packet_loss", "profile_name", "timestamp", "reason", "net_fp",
+           "speed_mbps")
+
+SCHEMA = '''
+    CREATE TABLE IF NOT EXISTS tests (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        location TEXT,
+        city TEXT,
+        country TEXT,
+        protocol TEXT,
+        port INTEGER,
+        status TEXT,
+        duration REAL,
+        ping REAL,
+        packet_loss REAL,
+        profile_name TEXT,
+        timestamp TEXT,
+        reason TEXT DEFAULT '',
+        net_fp TEXT DEFAULT '',
+        speed_mbps REAL,
+        UNIQUE(location, city, country, protocol, port, net_fp)
+    )
+'''
 
 
 class DatabaseManager:
@@ -25,26 +55,7 @@ class DatabaseManager:
 
     def create_table(self):
         with self.lock:
-            self.cursor.execute('''
-                CREATE TABLE IF NOT EXISTS tests (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    location TEXT,
-                    city TEXT,
-                    country TEXT,
-                    protocol TEXT,
-                    port INTEGER,
-                    status TEXT,
-                    duration REAL,
-                    ping REAL,
-                    packet_loss REAL,
-                    profile_name TEXT,
-                    timestamp TEXT,
-                    reason TEXT DEFAULT '',
-                    net_fp TEXT DEFAULT '',
-                    speed_mbps REAL,
-                    UNIQUE(location, city, country, protocol, port)
-                )
-            ''')
+            self.cursor.execute(SCHEMA)
             self.conn.commit()
             cols = {r[1] for r in self.cursor.execute("PRAGMA table_info(tests)").fetchall()}
             if "packet_loss" not in cols:
@@ -59,6 +70,51 @@ class DatabaseManager:
             if "speed_mbps" not in cols:
                 self.cursor.execute("ALTER TABLE tests ADD COLUMN speed_mbps REAL")
                 self.conn.commit()
+            # The constraint is part of the table, so an older file keeps the route-only key
+            # until the table is rebuilt. Done here, once, with a copy kept beside it.
+            if not self._unique_covers_net_fp():
+                self._rebuild_with_network_key()
+            try:
+                self.cursor.execute("PRAGMA journal_mode=WAL")
+                self.cursor.execute("PRAGMA synchronous=NORMAL")
+            except Exception:
+                pass
+            self.cursor.execute("CREATE INDEX IF NOT EXISTS idx_tests_status_ping ON tests(status, ping)")
+            self.cursor.execute("CREATE INDEX IF NOT EXISTS idx_tests_net_fp ON tests(net_fp)")
+            self.conn.commit()
+
+    def _unique_covers_net_fp(self):
+        """True when the table's unique key already includes net_fp."""
+        for row in self.cursor.execute("PRAGMA index_list(tests)").fetchall():
+            name, unique = row[1], row[2]
+            if not unique:
+                continue
+            cols = [r[2] for r in self.cursor.execute("PRAGMA index_info('%s')" % name)]
+            if "net_fp" in cols:
+                return True
+        return False
+
+    def _rebuild_with_network_key(self):
+        """Rebuilds `tests` so a route can hold one row per network. SQLite cannot alter a
+        UNIQUE constraint, so this is the rename-copy-drop dance.
+
+        The file is copied beside itself first: this touches every existing result, and a
+        migration that can fail must leave something to go back to.
+        """
+        backup = self.db_file + ".pre-netfp.bak"
+        if self.db_file and not backup.startswith(":memory:"):
+            try:
+                if not os.path.exists(backup):
+                    shutil.copy2(self.db_file, backup)
+            except OSError:
+                pass          # nothing to copy on a fresh database
+        cols = ", ".join(COLUMNS)
+        self.cursor.execute("ALTER TABLE tests RENAME TO tests_old")
+        self.cursor.execute(SCHEMA)
+        self.cursor.execute("INSERT INTO tests (%s) SELECT %s FROM tests_old" % (cols, cols))
+        self.cursor.execute("DROP TABLE tests_old")
+        self.conn.commit()
+
 
     def record_result(self, location, city, country, proto, port, status, duration,
                       ping, loss, profile_name, reason="", net_fp="", speed_mbps=None):
@@ -88,16 +144,24 @@ class DatabaseManager:
             except Exception:
                 return None
 
-    def is_tested(self, location, city, country, proto, port):
-        """True when this route already has a real verdict (excludes CLI_STUCK)."""
+    def is_tested(self, location, city, country, proto, port, net_fp=None):
+        """True when this route already has a real verdict (excludes CLI_STUCK).
+
+        With net_fp, only that network's verdict counts: a route proved working on one ISP
+        says nothing about another, and pretending otherwise made Skip already tested skip
+        everything the moment you changed connection.
+        """
+        sql = ("SELECT 1 FROM tests WHERE location=? AND city=? AND country=? AND protocol=?"
+               " AND port=? AND status <> 'CLI_STUCK'")
+        args = [location, city, country, proto, port]
+        if net_fp:
+            sql += " AND net_fp=?"
+            args.append(net_fp)
         with self.lock:
-            self.cursor.execute(
-                "SELECT 1 FROM tests WHERE location=? AND city=? AND country=? AND protocol=? AND port=?"
-                " AND status <> 'CLI_STUCK'",
-                (location, city, country, proto, port))
+            self.cursor.execute(sql, args)
             return self.cursor.fetchone() is not None
 
-    def tested_route_keys(self):
+    def tested_route_keys(self, net_fp=None):
         """Every route that already has a real verdict, as one set: (location, city, country, proto, port).
 
         One query rather than one per route. The scope preview asks "how many are left" on every
@@ -107,10 +171,14 @@ class DatabaseManager:
         CLI_STUCK is excluded for the same reason is_tested() excludes it: the client was wedged,
         which says nothing about the route, so it stays in the queue.
         """
+        sql = ("SELECT location, city, country, protocol, port FROM tests "
+               "WHERE status <> 'CLI_STUCK'")
+        args = []
+        if net_fp:
+            sql += " AND net_fp=?"
+            args.append(net_fp)
         with self.lock:
-            self.cursor.execute(
-                "SELECT location, city, country, protocol, port FROM tests "
-                "WHERE status <> 'CLI_STUCK'")
+            self.cursor.execute(sql, args)
             return {(loc, city, country, proto, int(port))
                     for loc, city, country, proto, port in self.cursor.fetchall()}
 
@@ -136,21 +204,67 @@ class DatabaseManager:
                 return {}
 
     def fetch_extras(self):
-        """Returns {(city, location, country, protocol, port): {'reason', 'net_fp', 'speed_mbps'}}."""
+        """Returns {(city, location, country, protocol, port): extras}, timestamp included."""
         with self.lock:
             try:
                 self.cursor.execute(
-                    "SELECT city, location, country, protocol, port, reason, net_fp, speed_mbps FROM tests")
+                    "SELECT city, location, country, protocol, port, reason, net_fp, speed_mbps,"
+                    " timestamp FROM tests ORDER BY id")
                 return {
                     (city, loc or "", country, proto, port): {
                         "reason": reason or "",
                         "net_fp": net_fp or "",
                         "speed_mbps": speed_mbps,
+                        "timestamp": timestamp or "",
                     }
-                    for city, loc, country, proto, port, reason, net_fp, speed_mbps in self.cursor.fetchall()
+                    for (city, loc, country, proto, port, reason, net_fp, speed_mbps,
+                         timestamp) in self.cursor.fetchall()
                 }
             except Exception:
                 return {}
+
+    def fetch_best_for_network(self, net_fp="", limit=25):
+        """Return successful routes prioritizing *net_fp* matches, then low loss/ping and speed."""
+        with self.lock:
+            try:
+                self.cursor.execute(
+                    """
+                    SELECT city, location, country, protocol, port, ping, packet_loss,
+                           duration, speed_mbps, net_fp
+                    FROM tests
+                    WHERE status = 'SUCCESS' AND ping IS NOT NULL
+                    ORDER BY
+                        CASE WHEN ? <> '' AND net_fp = ? THEN 0 ELSE 1 END,
+                        CASE WHEN packet_loss IS NOT NULL AND packet_loss > 35 THEN 1 ELSE 0 END,
+                        CASE
+                            WHEN speed_mbps >= 0.5 THEN 0
+                            WHEN speed_mbps IS NULL THEN 1
+                            ELSE 2
+                        END,
+                        COALESCE(packet_loss, 0) ASC,
+                        ping ASC,
+                        COALESCE(speed_mbps, 0) DESC
+                    LIMIT ?
+                    """,
+                    (net_fp or "", net_fp or "", max(1, int(limit or 25))),
+                )
+                return [
+                    {
+                        "city": city,
+                        "node": loc or "",
+                        "country": country,
+                        "proto": proto,
+                        "port": int(port),
+                        "ping": ping,
+                        "loss": loss,
+                        "duration": dur or 0.0,
+                        "speed_mbps": spd,
+                        "net_fp": fp or "",
+                    }
+                    for city, loc, country, proto, port, ping, loss, dur, spd, fp in self.cursor.fetchall()
+                ]
+            except Exception:
+                return []
 
     def export_to_csv(self, current_profile_name="Manual"):
         try:

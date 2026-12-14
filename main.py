@@ -10,7 +10,7 @@ if sys.stderr is None:
 import csv  # noqa: F401  (kept on main for test monkeypatching of csv.writer)
 import ctypes
 import datetime
-import json
+import json  # noqa: F401  (kept on main for test monkeypatching of json.dump)
 import platform
 
 # worker.py reads these two through `host`, so they have to stay importable from here.
@@ -26,34 +26,45 @@ import tkinter as tk
 # network.py does the fetching now, but the tests redirect it through main.urllib.request,
 # so the name has to stay importable from here.
 import urllib.request  # noqa: F401
-from tkinter import filedialog, ttk
+from tkinter import filedialog, messagebox, ttk  # noqa: F401  (stay on main for host & patches)
 from tkinter import font as tkfont
 
 import customtkinter as ctk
 
 import db as _db
-import diagnostics as diag
+import diagnostics as diag  # noqa: F401  (read by worker, views, and ops modules through host)
 import network as _net
 import worker as _worker
 import views as _views
 import dialogs as _dialogs
 import probe as _probe
+import protocol_ops as _protocol_ops
+import scope_ops as _scope_ops
+import job_ops as _job_ops
+import docker_pool
 import theme as _theme
 # ACCENT_LINE / ACCENT_SOFT moved to views.py, which reads them through `host` (this module).
 # They stay imported here for the same reason CHIP does: the name has to exist on the host.
 from theme import (ACCENT, ACCENT_HOVER, ACCENT_LINE, ACCENT_SOFT,  # noqa: F401
-                    BAD, BAD_HOVER, BAD_LINE,
+                    BAD, BAD_DOT, BAD_HOVER, BAD_LINE,
                     # CHIP / CHIP_TEXT are not used in this file: widgets.py reads them through
                     # host, and that host is this module. Without the import the entrypoint
                     # namespace never has them: AttributeError on 'CHIP' at startup.
                     BAD_SOFT, BAD_TEXT, BG, BORDER, BORDER_2, CARD, CHIP, CHIP_TEXT,  # noqa: F401
-                    DEEP,                    DIM,
+                    CONN_BG, CONN_LINE, DEEP, DIM,
                     GOOD, GOOD_HOVER, GOOD_LINE, GOOD_SOFT, GOOD_TEXT, HOVER, ICON_BOX,
                     ICON_LINE, INPUT, MUTED, ON_ACCENT, REC_BG, REC_LINE, ROW, ROW_ALT,
                     SCOPE_BOX, SCOPE_LINE, SEG_HOVER, SEG_SELECTED, SELECTED, SIDEBAR, TEXT,
-                    TEXT_2, UPDATE_BG, UPDATE_HOVER, UPDATE_TEXT, WARN, WARN_SOFT,
+                    TEXT_2, UPDATE_BG, UPDATE_HOVER, UPDATE_TEXT, WARN, WARN_DOT, WARN_SOFT,
                     WARN_TEXT, apply_theme)
 import updater as _updater
+import update_ops as _update_ops
+import starred_ops as _starred_ops
+import config_ops as _config_ops
+import connection_ops as _connection_ops
+import live_ops as _live_ops
+import results_ops as _results_ops
+import window_ops as _window_ops
 import widgets as _widgets
 import i18n
 from i18n import num, t, vis
@@ -63,7 +74,7 @@ _DARK_THEME = _theme._DARK_THEME
 _HIGH_CONTRAST_THEME = _theme._HIGH_CONTRAST_THEME
 
 APP_NAME = "TunnelScout"
-APP_VERSION = "1.7.0"
+APP_VERSION = "1.8.0"
 
 # ---------------------------------------------------------------------------
 # Theme
@@ -144,6 +155,31 @@ REPORTS_DIR = os.path.join(APP_PATH, "reports")
 LOG_FILE = os.path.join(APP_PATH, "tunnelscout.log")
 LOG_MAX_BYTES = 2 * 1024 * 1024   # one rotated copy is kept; a run's log is a few hundred KB
 
+
+def redirect_streams_to_log():
+    """Sends stdout/stderr to the log file in a packaged build, and leaves them alone otherwise.
+
+    A --noconsole build has no streams at all, so the import-time guard above points them at
+    os.devnull. Everything that reports through print() then went nowhere: the UI queue's
+    "UI error:", ConfigManager's load/save/backup failures, and Tk's own callback tracebacks.
+    In a packaged build the log file is the only place a user can look, so that is where they
+    belong. Running from source keeps the console it already has.
+
+    Returns True when the streams were repointed.
+    """
+    if not getattr(sys, "frozen", False):
+        return False
+    try:
+        stream = open(LOG_FILE, "a", encoding="utf-8", errors="replace", buffering=1)
+    except OSError:
+        return False          # no writable log; devnull is no worse than raising here
+    sys.stdout = stream
+    sys.stderr = stream
+    return True
+
+
+redirect_streams_to_log()
+
 _views.host = sys.modules[__name__]
 _dialogs.host = sys.modules[__name__]
 _probe.host = sys.modules[__name__]
@@ -167,6 +203,83 @@ LocationPicker = _widgets.LocationPicker
 _net.paths = sys.modules[__name__]
 
 DEFAULT_CLI = r"C:\Program Files\Windscribe\windscribe-cli.exe" if IS_WINDOWS else "windscribe-cli"
+REPO_URL = "https://github.com/Ah-madadi/TunnelScout"
+SUPPORT_URL = ""
+# Cloudflare Worker endpoint for optional opt-in diagnostics (set once deployed).
+TELEMETRY_URL = "https://tunnelscout-telemetry.aleoh1381.workers.dev/telemetry"
+
+
+def tint_titlebar(window, bg_hex=None, text_hex=None):
+    """Best-effort Windows 11 DWM titlebar tinting and icon syncing matching the active palette."""
+    if not IS_WINDOWS or window is None or os.environ.get("PYTEST_CURRENT_TEST"):
+        return
+    try:
+        try:
+            window._deactivate_windows_window_header_manipulation = True
+            window._windows_set_titlebar_icon = lambda *a: None
+        except Exception:
+            pass
+        ico = _icon_path("tunnelscout.ico")
+        if os.path.isfile(ico) and hasattr(window, "iconbitmap"):
+            try:
+                window.iconbitmap(ico)
+            except Exception:
+                pass
+        png = _icon_path("tunnelscout.png")
+        if os.path.isfile(png) and hasattr(window, "wm_iconphoto"):
+            try:
+                photo = getattr(window, "_dialog_icon_photo", None)
+                if photo is None:
+                    photo = tk.PhotoImage(master=window, file=png)
+                    window._dialog_icon_photo = photo
+                window.wm_iconphoto(False, photo)
+            except Exception:
+                pass
+        import ctypes
+        from ctypes import wintypes
+        hwnd = wintypes.HWND(window.winfo_id())
+        parent = ctypes.windll.user32.GetParent(hwnd)
+        if parent:
+            hwnd = wintypes.HWND(parent)
+        bg = (bg_hex or BG or "").strip()
+        tx = (text_hex or TEXT or "").strip()
+        if len(bg) != 7 or len(tx) != 7 or not bg.startswith("#") or not tx.startswith("#"):
+            return
+        r, g, b = int(bg[1:3], 16), int(bg[3:5], 16), int(bg[5:7], 16)
+        dark_mode = 1 if (0.299 * r + 0.587 * g + 0.114 * b) < 128 else 0
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(
+            hwnd, 20, ctypes.byref(ctypes.c_int(dark_mode)), ctypes.sizeof(ctypes.c_int)
+        )
+        cap_ref = (b << 16) | (g << 8) | r
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(
+            hwnd, 35, ctypes.byref(ctypes.c_int(cap_ref)), ctypes.sizeof(ctypes.c_int)
+        )
+        tr, tg, tb_ = int(tx[1:3], 16), int(tx[3:5], 16), int(tx[5:7], 16)
+        txt_ref = (tb_ << 16) | (tg << 8) | tr
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(
+            hwnd, 36, ctypes.byref(ctypes.c_int(txt_ref)), ctypes.sizeof(ctypes.c_int)
+        )
+    except Exception:
+        pass
+_COUNTRY_ISO = {
+    "albania": "al", "argentina": "ar", "australia": "au", "austria": "at", "belgium": "be",
+    "bosnia": "ba", "brazil": "br", "bulgaria": "bg", "canada east": "ca", "canada west": "ca",
+    "canada": "ca", "chile": "cl", "colombia": "co", "croatia": "hr", "cyprus": "cy",
+    "czech republic": "cz", "czechia": "cz", "denmark": "dk", "ecuador": "ec", "el salvador": "sv",
+    "estonia": "ee", "fake antarctica": "aq", "antarctica": "aq", "finland": "fi", "france": "fr",
+    "georgia": "ge", "germany": "de", "greece": "gr", "guatemala": "gt", "hong kong": "hk",
+    "hungary": "hu", "iceland": "is", "india": "in", "indonesia": "id", "ireland": "ie",
+    "israel": "il", "italy": "it", "japan": "jp", "kenya": "ke", "latvia": "lv",
+    "lithuania": "lt", "luxembourg": "lu", "malaysia": "my", "mexico": "mx", "moldova": "md",
+    "netherlands": "nl", "new zealand": "nz", "nigeria": "ng", "north macedonia": "mk",
+    "norway": "no", "panama": "pa", "paraguay": "py", "peru": "pe", "philippines": "ph",
+    "poland": "pl", "portugal": "pt", "romania": "ro", "russia": "ru", "serbia": "rs",
+    "singapore": "sg", "slovakia": "sk", "slovenia": "si", "south africa": "za", "south korea": "kr",
+    "spain": "es", "sweden": "se", "switzerland": "ch", "taiwan": "tw", "thailand": "th",
+    "turkey": "tr", "turkiye": "tr", "ukraine": "ua", "united arab emirates": "ae", "uae": "ae",
+    "united kingdom": "gb", "uk": "gb", "uruguay": "uy", "us central": "us", "us east": "us",
+    "us west": "us", "usa": "us", "united states": "us", "vietnam": "vn",
+}
 # The public server list that windscribe.com/vpn-servers loads; same format as locations.json.
 LOCATIONS_URL = "https://api.windscribe.com/WebsiteStatus"
 # The mirrors serve the copy the daily updater commits, so they are a real alternative source and not
@@ -218,6 +331,11 @@ def _icon_dir():
 def _icon_path(name):
     """Return the full path to a bundled icon file by filename."""
     return os.path.join(_icon_dir(), name)
+
+
+def _flag_dir():
+    """Where the bundled country flag assets live, in source and in a frozen build."""
+    return _asset_dir("flags")
 
 
 def _register_bundled_fonts():
@@ -291,7 +409,22 @@ SWITCH_SETTINGS = (
     ("sw_chaos", "chaos_mode"),
     ("sw_stop_success", "stop_on_success"),
     ("sw_quality_check", "quality_check"),
+    ("sw_tray", "minimize_to_tray"),
+    ("sw_watchdog", "watchdog_enabled"),
+    ("sw_min_windscribe", "minimize_windscribe"),
 )
+
+
+def clamp_workers(value):
+    """The parallel worker count, forced into the 1-4 the picker offers.
+
+    Both the save and the load path go through here: a config file edited by hand, or an older
+    one, must not hand the pool a shard count it was never designed for.
+    """
+    try:
+        return max(1, min(4, int(value)))
+    except (TypeError, ValueError):
+        return 1
 
 
 def hidden_process_kwargs():
@@ -347,17 +480,23 @@ def valid_ping_host(host):
 def ping_color(ping):
     if ping is None:
         return MUTED
-    return GOOD if ping < 50 else WARN if ping < 100 else BAD
+    return GOOD if ping < 250 else WARN if ping < 450 else BAD
 
 
 def ping_quality(ping):
     if ping is None:
         return "slow"
-    return "fast" if ping < 50 else "medium" if ping < 100 else "slow"
+    return "fast" if ping < 250 else "medium" if ping < 450 else "slow"
+
+
+def speed_color(mbps):
+    if mbps is None:
+        return MUTED
+    return GOOD if mbps >= 2.0 else WARN if mbps >= 0.5 else BAD
 
 
 def rate_color(rate):
-    return GOOD if rate >= 0.75 else WARN if rate >= 0.45 else BAD
+    return GOOD if rate >= 0.35 else WARN if rate >= 0.10 else BAD
 
 
 def loc_key(loc):
@@ -383,13 +522,16 @@ def route_from_result(result):
     if not result:
         return None
     try:
-        return {"city": result["city"], "node": result["node"], "country": result["country"],
-                "proto": result["proto"], "port": int(result["port"]),
-                "ping": None if result.get("ping") is None else int(round(result["ping"])),
-                "status": result.get("status"),
-                # When this route was last tested, so the Starred tab can be sorted by recency. A
-                # starred row carries the time of the result it came from.
-                "tested_at": result.get("tested_at") or now_iso()}
+        entry = {"city": result["city"], "node": result["node"], "country": result["country"],
+                 "proto": result["proto"], "port": int(result["port"]),
+                 "ping": None if result.get("ping") is None else int(round(result["ping"])),
+                 "status": result.get("status"),
+                 # When this route was last tested, so the Starred tab can be sorted by recency. A
+                 # starred row carries the time of the result it came from.
+                 "tested_at": result.get("tested_at") or now_iso()}
+        if result.get("speed_mbps") is not None:
+            entry["speed_mbps"] = result["speed_mbps"]
+        return entry
     except (KeyError, TypeError, ValueError):
         return None
 
@@ -584,7 +726,7 @@ class WindscribeWorker(_worker.WindscribeWorker):
 # patches main.frame / main.label / main.bind_click to substitute Tk widgets, and the RTL text
 # hooks are installed against the Tk classes from here.
 _hook_text = _widgets._hook_text
-SCALE = _widgets.SCALE
+SCALE = 1.0   # CustomTkinter's window scaling; App.__init__ replaces it once the window exists
 _FONT_CACHE = _widgets._FONT_CACHE
 measure = _widgets.measure
 display_text = _widgets.display_text
@@ -610,6 +752,7 @@ bind_click = _widgets.bind_click
 ask_yes_no = _widgets.ask_yes_no
 place_dialog = _widgets.place_dialog
 tree_heading = _widgets.tree_heading
+ModernSelect = _widgets.ModernSelect
 
 # ---------------------------------------------------------------------------
 # App
@@ -630,16 +773,19 @@ def failure_suffix(reason):
 
 class App(ctk.CTk):
     # (key, title string, width, numeric)
-    RESULT_COLUMNS = [("#0", "col_location", 210, False), ("country", "col_country", 120, False),
-                      ("route", "col_route", 118, False), ("status", "col_result", 120, False),
-                      ("time", "col_connect", 70, True), ("ping", "col_ping", 70, True),
-                      ("loss", "col_loss", 60, True)]
-    BEST_COLUMNS = [("#0", "col_location", 260, False), ("country", "col_country", 130, False),
-                    ("route", "col_route", 120, False), ("ping", "col_ping", 76, True),
-                    ("loss", "col_loss", 64, True), ("time", "col_connect", 80, True)]
-    STARRED_COLUMNS = [("#0", "col_location", 200, False), ("country", "col_country", 100, False),
-                       ("route", "col_route", 100, False), ("status", "col_result", 100, False),
-                       ("ping", "col_ping", 70, True), ("tested", "col_tested", 130, True)]
+    RESULT_COLUMNS = [("#0", "col_location", 174, False), ("country", "col_country", 115, False),
+                      ("route", "col_route", 112, False), ("status", "col_result", 110, False),
+                      ("time", "col_connect", 86, True), ("ping", "col_ping", 68, True),
+                      ("loss", "col_loss", 64, True), ("speed", "col_speed", 76, True),
+                      ("tested", "col_tested", 96, True)]
+    BEST_COLUMNS = [("#0", "col_location", 220, False), ("country", "col_country", 120, False),
+                    ("route", "col_route", 114, False), ("ping", "col_ping", 72, True),
+                    ("loss", "col_loss", 66, True), ("time", "col_connect", 88, True),
+                    ("speed", "col_speed", 76, True)]
+    STARRED_COLUMNS = [("#0", "col_location", 192, False), ("country", "col_country", 100, False),
+                       ("route", "col_route", 114, False), ("status", "col_result", 100, False),
+                       ("ping", "col_ping", 68, True), ("loss", "col_loss", 64, True),
+                       ("speed", "col_speed", 72, True), ("tested", "col_tested", 104, True)]
     SORT_KEYS = {
         "#0": lambda r: (r["city"].lower(), r["node"].lower()),
         "country": lambda r: r["country"].lower(),
@@ -648,8 +794,10 @@ class App(ctk.CTk):
         "time": lambda r: r["duration"] if r["status"] == "SUCCESS" else float("inf"),
         "ping": lambda r: r["ping"] if r["ping"] is not None else float("inf"),
         "loss": lambda r: r["loss"] if r["loss"] is not None else float("inf"),
+        "speed": lambda r: r["speed_mbps"] if r.get("speed_mbps") is not None else -1.0,
+        "tested": lambda r: r.get("tested_at") or "",
     }
-    PHASES = ["phase_disconnect", "phase_connect", "phase_settle", "phase_ping"]
+    PHASES = ["phase_disconnect", "phase_connect", "phase_settle", "phase_ping", "phase_speed"]
     VIEWS = ["Results", "Best routes", "Starred", "Log"]
     VIEW_KEYS = {"Results": "tab_results", "Best routes": "tab_best", "Starred": "tab_starred",
                  "Log": "tab_log"}
@@ -658,15 +806,27 @@ class App(ctk.CTk):
     def __init__(self):
         global SCALE
         self.config_data = ConfigManager.load_config()
-        # Before any widget exists: the palette is read when each one is built.
-        self.high_contrast = bool(self.config_data.get("high_contrast"))
-        apply_theme(self.high_contrast)
+        # Before any widget exists: the palette is read when each one is built. `theme` is the
+        # current key; `high_contrast` is the old boolean and still decides for configs written
+        # before themes existed.
+        saved_theme = self.config_data.get("theme") or self.config_data.get("high_contrast", False)
+        self.theme = _theme.resolve_theme(saved_theme)
+        apply_theme(self.theme)
+        ctk.set_appearance_mode("Light" if self.theme == "light" else "Dark")
         if not self.config_data.get("language"):
             self.config_data["language"] = i18n.detect_language()
         i18n.set_language(self.config_data["language"])
         _FONT_CACHE.clear()
 
         super().__init__()
+        self._deactivate_windows_window_header_manipulation = True
+        self._startup_welcome = (
+            not self.config_data.get("welcome_seen")
+            and not os.environ.get("PYTEST_CURRENT_TEST")
+            and "--smoke-test" not in sys.argv
+        )
+        if not os.environ.get("PYTEST_CURRENT_TEST") and "--smoke-test" not in sys.argv:
+            self.withdraw()
         init_fonts(self)
         try:
             self.scale = ctk.ScalingTracker.get_window_scaling(self)
@@ -688,9 +848,14 @@ class App(ctk.CTk):
         self.port_buttons = {}
         self.results = []
         self.sort_col = None
+        self.sort_desc = False
+        self.sort_specs = []
+        self.best_sort_col = None
+        self.best_sort_desc = False
+        self.best_sort_specs = []
         self.starred_sort_col = None
         self.starred_sort_desc = False
-        self.sort_desc = False
+        self.starred_sort_specs = []
         self.result_filter = "All"
         self.view = "Results"
         # Tables that were changed while hidden. Rebuilding a Treeview nobody is looking at costs
@@ -700,6 +865,13 @@ class App(ctk.CTk):
         self._search_after = None   # pending debounced search redraw
         self._ws_refreshing = False   # a status read is in flight
         self._firewall_on = None      # None = the CLI has not told us yet
+        self.parallel_workers = 1     # 1 = run locally, as before Docker existed
+        self._docker_probing = False
+        self._watchdog = None
+        self._active_route = None
+        self._last_ws_state = None
+        self._log_history = []
+        self._log_line_count = 0
         self.step = None
         self.run = None
         self.connected_to = None
@@ -740,11 +912,12 @@ class App(ctk.CTk):
         size, radius = max(10, int(14 * self.scale)), 4.0 * self.scale
         # DROPPED is a real status: the handshake worked and the tunnel died before a ping came
         # back. Without this key render_results raised KeyError and the table never drew.
-        self.dots = {"SUCCESS": make_dot(GOOD, size, radius), "FAILURE": make_dot(BAD, size, radius),
-                     "DROPPED": make_dot(WARN, size, radius),
-                     "INVALID_LOC": make_dot(WARN, size, radius), "CLI_STUCK": make_dot(BAD, size, radius),
+        self.dots = {"SUCCESS": make_dot(GOOD, size, radius), "FAILURE": make_dot(BAD_DOT, size, radius),
+                     "DROPPED": make_dot(WARN_DOT, size, radius),
+                     "INVALID_LOC": make_dot(WARN_DOT, size, radius), "CLI_STUCK": make_dot(BAD_DOT, size, radius),
+                     "UNTESTED": make_dot(DIM, size, radius),
                      "fast": make_dot(GOOD, size, radius),
-                     "medium": make_dot(WARN, size, radius), "slow": make_dot(BAD, size, radius)}
+                     "medium": make_dot(WARN_DOT, size, radius), "slow": make_dot(BAD_DOT, size, radius)}
 
         self.init_vars()
         # Opened before setup_ui(): the widgets report their own state while being built, and those
@@ -764,20 +937,47 @@ class App(ctk.CTk):
         self.apply_config_to_ui(self.last_settings)
         self.reload_results_table()
         self.refresh_cli_status()
-        # Delayed so the window is on screen first: the read is on a thread, but the CLI's cold
-        # start would still compete with the first paint.
-        self.refresh_windscribe_state(delay_ms=1200)
+        self._started_at = time.monotonic()
+        self._last_focus_sync = 0.0
+        self._coarse_isp = None
+        # Short delay so first paint lands cleanly; retries twice if cold CLI returns empty output.
+        self.refresh_windscribe_state(delay_ms=250, retries=2)
+        self.probe_docker_async()
         self.refresh_locations_info()
         self.restore_window()
         self.bind_shortcuts()
+        self.bind("<FocusIn>", lambda _e: self._on_app_focus_in(), add="+")
         self.apply_sidebar_state()
 
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.after(60, self._drain_ui_queue)
         self.after(1000, self._tick)
+        self._welcome_after = None
+        self._tint_self = lambda: tint_titlebar(self)
+        if not os.environ.get("PYTEST_CURRENT_TEST") and "--smoke-test" not in sys.argv:
+            self.update_idletasks()
+            self.deiconify()
+        tint_titlebar(self)
+        self.after(240, lambda: tint_titlebar(self))
+        if not os.environ.get("PYTEST_CURRENT_TEST") and "--smoke-test" not in sys.argv:
+            self.after(900, self._maybe_minimize_windscribe)
+        if self._startup_welcome:
+            self.open_welcome_dialog(startup=True)
 
     # ---------------- Windscribe state (never on the Tk thread) ----------------
-    def refresh_windscribe_state(self, delay_ms=0):
+    def _on_app_focus_in(self):
+        """Refreshes Windscribe connection state when returning to the window from outside."""
+        if os.environ.get("PYTEST_CURRENT_TEST") or self.worker_running():
+            return
+        now = time.monotonic()
+        if now - self.__dict__.get("_started_at", now) < 3.0:
+            return
+        if now - self.__dict__.get("_last_focus_sync", 0.0) < 5.0:
+            return
+        self._last_focus_sync = now
+        self.refresh_windscribe_state(delay_ms=100)
+
+    def refresh_windscribe_state(self, delay_ms=0, retries=0):
         """Reads status on a daemon thread and paints whatever came back.
 
         Every CLI call here is seconds of blocking on a cold engine. Doing it inline is what made
@@ -790,6 +990,8 @@ class App(ctk.CTk):
         if self.__dict__.get("_ws_refreshing"):
             return                      # one read in flight is enough
         self._ws_refreshing = True
+        if retries > 0:
+            self._ws_retry_left = retries
 
         def work():
             try:
@@ -799,6 +1001,9 @@ class App(ctk.CTk):
             self.post(self._apply_windscribe_state, state)
 
         def start():
+            if self.worker.running:
+                self._ws_refreshing = False
+                return
             threading.Thread(target=work, daemon=True).start()
 
         if delay_ms:
@@ -811,7 +1016,24 @@ class App(ctk.CTk):
         self._ws_refreshing = False
         if not hasattr(self, "btn_firewall"):
             return
+        conn_str = (state.get("connection") or "").strip()
+        conn_low = conn_str.lower()
+        unreadable = ("raw" in state and (not (state.get("raw") or "").strip() or not conn_str))
+        if unreadable:
+            left = self.__dict__.get("_ws_retry_left", 0)
+            if left > 0:
+                self._ws_retry_left = left - 1
+                self.refresh_windscribe_state(delay_ms=2000)
+                return
+        else:
+            self._ws_retry_left = 0
+
         connected = bool(state.get("connected"))
+        self._last_ws_state = dict(state)
+        transient_checking = (
+            not connected
+            and ("checking the connection" in conn_low or "reconnecting" in conn_low)
+        )
         firewall = state.get("firewall")
 
         if firewall is None:
@@ -822,14 +1044,50 @@ class App(ctk.CTk):
                 text_color=GOOD if firewall else TEXT_2)
         self._firewall_on = firewall
 
-        self.btn_rotate_ip.configure(state="normal" if connected else "disabled")
+        if not unreadable:
+            self.btn_rotate_ip.configure(state="normal" if connected else "disabled")
 
         parts = []
         if state.get("ip"):
             parts.append(t("vpn_ip", ip=state["ip"]))
         if state.get("data_usage"):
             parts.append(t("data_used", v=state["data_usage"]))
-        self.lbl_ws_state.configure(text="   ".join(parts) if parts else t("status_unknown"))
+        if parts or not unreadable:
+            self.lbl_ws_state.configure(text="   ".join(parts) if parts else t("status_unknown"))
+
+        # Sync the header connected pill when no test run owns the client, so opening the app
+        # while already connected shows immediately in the top bar without triggering recursion.
+        # Unreadable/incomplete CLI output or brief checking/reconnecting states must not clear Hero.
+        if not unreadable:
+            self._last_idle_sync = time.monotonic()
+        if not unreadable and not self.worker_running() and hasattr(self, "lbl_conn"):
+            prev_conn = self.__dict__.get("connected_to")
+            was_hero_conn = bool(self.__dict__.get("_hero_connected"))
+            if connected:
+                srv = (state.get("server") or "").strip()
+                proto = (state.get("protocol") or "").strip()
+                conn_text = f"{srv} · {proto}" if srv and proto else (srv or proto or state.get("ip") or t("connected_short"))
+                self.connected_to = conn_text
+                self.lbl_conn.configure(text=f"   ●  {t('connected_chip', x=conn_text)}   ")
+                self.lbl_conn.grid()
+                if "header_frame" in self.__dict__:
+                    self._layout_header()
+                if hasattr(self, "_update_tray_tooltip"):
+                    self._update_tray_tooltip(conn_text)
+            elif not transient_checking:
+                self.connected_to = None
+                self.lbl_conn.grid_remove()
+                if hasattr(self, "_update_tray_tooltip"):
+                    self._update_tray_tooltip(None)
+                if not unreadable and "connecting" not in conn_low and callable(getattr(self, "refresh_coarse_isp_async", None)):
+                    self.refresh_coarse_isp_async()
+            effective_conn = bool(connected or (transient_checking and self.__dict__.get("connected_to")))
+            if "rec_card" in self.__dict__ and (
+                prev_conn != self.__dict__.get("connected_to") or was_hero_conn != effective_conn
+            ):
+                self.render_hero()
+            if "connecting" in conn_low or "checking the connection" in conn_low:
+                self.refresh_windscribe_state(delay_ms=2500)
 
     def toggle_firewall(self):
         """Flips the firewall in a thread; the button only reports what came back."""
@@ -881,6 +1139,53 @@ class App(ctk.CTk):
         # The IP in the sidebar is now stale, so re-read it rather than guessing.
         self.after(1500, self.refresh_windscribe_state)
 
+    # ---------------- Docker workers (probed off the UI thread) ----------------
+    def on_workers_changed(self, value):
+        """A new worker count is just a setting; it is read when the next run starts."""
+        self.parallel_workers = clamp_workers(value)
+
+    def probe_docker_async(self):
+        """Asks docker_pool whether Docker is usable, on a thread, then paints the answer.
+
+        `docker info` blocks for seconds when the daemon is down or the CLI is missing, and on
+        startup that landed squarely on the Tk thread - a frozen window before the first paint.
+        """
+        if self.__dict__.get("_docker_probing"):
+            return
+        self._docker_probing = True
+
+        def work():
+            try:
+                ok, detail = docker_pool.docker_available()
+            except Exception as exc:
+                ok, detail = False, str(exc)
+            self.post(self._apply_docker_state, ok, detail)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _apply_docker_state(self, ok, detail):
+        """Runs on the Tk thread. Pins the picker to 1 when Docker cannot be used."""
+        self._docker_probing = False
+        self.docker_ready = bool(ok)
+        seg = getattr(self, "seg_workers", None)
+        lbl = getattr(self, "lbl_docker_status", None)
+        if ok:
+            if lbl is not None:
+                lbl.configure(text=t("docker_status_ready", v=detail), text_color=GOOD)
+            if seg is not None:
+                seg.configure(state="normal")
+            return
+        # Nothing to shard across, so do not let the number imply otherwise.
+        self.parallel_workers = 1
+        if seg is not None:
+            seg.set("1")
+            seg.configure(state="disabled")
+            if not getattr(seg, "_missing_tip_bound", False):
+                seg._missing_tip_bound = True
+                Tooltip(seg, t("docker_status_missing"))
+        if lbl is not None:
+            lbl.configure(text=t("docker_status_missing"), text_color=BAD)
+
     # ---------------- thread-safe UI bridge ----------------
     def post(self, fn, *args, **kwargs):
         """Called from the worker thread; the callable runs on the Tk main thread."""
@@ -919,46 +1224,18 @@ class App(ctk.CTk):
         return int(measure(font, text) / self.scale)
 
     def worker_running(self):
-        return hasattr(self, "worker") and self.worker.running
+        worker = self.__dict__.get("worker")
+        return bool(worker and worker.running)
 
     def scope_locations(self):
-        if self.selected_keys:
-            locs = [l for l in self.locations if loc_key(l) in self.selected_keys]
-        else:
-            locs = self.locations
-        # The sidebar filters live here, the one place the test count and the run both read from, so
-        # the header and the queue can never disagree about what is being tested.
-        if self.filter_favourites:
-            keys = self.starred_keys()
-            locs = [l for l in locs if loc_key(l) in keys]
-        return locs
+        return _scope_ops.scope_locations(self, sys.modules[__name__])
 
     @staticmethod
     def servers_in(n, countries):
-        if countries == 1:
-            return t("servers_in_one", n=num(n))
-        return t("servers_in", n=num(n), c=num(countries))
+        return _scope_ops.servers_in(sys.modules[__name__], n, countries)
 
     def scope_summary(self):
-        """(title, subtitle) describing the selected locations."""
-        if not self.selected_keys:
-            return t("all_servers"), self.servers_in(len(self.locations), len({l["country"] for l in self.locations}))
-        chosen = self.scope_locations()
-        names, covered = [], set()
-        for continent in sorted({l["continent"] for l in self.locations}):
-            group = [l for l in self.locations if l["continent"] == continent]
-            if all(loc_key(l) in self.selected_keys for l in group):
-                names.append(i18n.region_name(continent))
-                covered.update(l["country"] for l in group)
-        for country in sorted({l["country"] for l in chosen} - covered):
-            group = [l for l in self.locations if l["country"] == country]
-            if all(loc_key(l) in self.selected_keys for l in group):
-                names.append(country)
-            else:
-                names.extend(sorted({l["city"] for l in chosen if l["country"] == country}))
-        sep = "، " if i18n.RTL else ", "
-        title = sep.join(names[:2]) + (t("more", n=len(names) - 2) if len(names) > 2 else "")
-        return title, self.servers_in(len(chosen), len({l["country"] for l in chosen}))
+        return _scope_ops.scope_summary(self, sys.modules[__name__])
 
     # ---------------- layout ----------------
     def setup_ui(self):
@@ -974,14 +1251,55 @@ class App(ctk.CTk):
         style.theme_use("clam")
         row_h = int(32 * self.scale)
         for name, bg in (("AS", CARD), ("Pick", CARD)):
+            h_px = int(36 * self.scale) if name == "Pick" else row_h
             style.configure(f"{name}.Treeview", background=bg, fieldbackground=bg, foreground=TEXT, borderwidth=0,
-                            rowheight=row_h, font=sans(10), indent=int(18 * self.scale))
+                            rowheight=h_px, font=sans(10), indent=int(18 * self.scale))
             style.map(f"{name}.Treeview", background=[("selected", SELECTED)], foreground=[("selected", TEXT)])
             style.layout(f"{name}.Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
         style.configure("AS.Treeview.Heading", background=CARD, foreground=MUTED, relief="flat", borderwidth=0,
                         font=sans(9, True), padding=(8, 8))
         style.map("AS.Treeview.Heading", background=[("active", HOVER)], foreground=[("active", TEXT)])
         style.configure("Treeitem.indicator", foreground=MUTED)
+
+        # Crisp vector-style chevrons for LocationPicker instead of clam's jagged 1990s triangle.
+        try:
+            imgs = self.__dict__.get("_pick_ind_imgs")
+            if imgs is None:
+                im_empty = tk.PhotoImage(master=self, width=14, height=14)
+                im_closed = tk.PhotoImage(master=self, width=14, height=14)
+                im_open = tk.PhotoImage(master=self, width=14, height=14)
+                imgs = (im_empty, im_closed, im_open)
+                self._pick_ind_imgs = imgs
+            else:
+                im_empty, im_closed, im_open = imgs
+            im_closed.blank()
+            im_open.blank()
+            # 2px-thick 14x14 chevrons (`>` / `<` collapsed, `v` expanded).
+            for d in range(4):
+                x = (8 - d) if i18n.RTL else (5 + d)
+                for ox in (0, 1):
+                    px = max(0, min(13, x + (-ox if i18n.RTL else ox)))
+                    im_closed.put(MUTED, to=(px, 3 + d))
+                    im_closed.put(MUTED, to=(px, 10 - d))
+            for d in range(4):
+                for oy in (0, 1):
+                    im_open.put(ACCENT, to=(3 + d, 5 + d + oy))
+                    im_open.put(ACCENT, to=(10 - d, 5 + d + oy))
+            if "Pick.indicator" not in style.element_names():
+                style.element_create("Pick.indicator", "image", im_closed, ("user2", im_empty), ("user1", im_open), sticky="")
+            ind_side = "right" if i18n.RTL else "left"
+            txt_side = "right" if i18n.RTL else "left"
+            style.layout("Pick.Treeview.Item", [
+                ("Treeitem.padding", {"sticky": "nswe", "children": [
+                    ("Pick.indicator", {"side": ind_side, "sticky": ""}),
+                    ("Treeitem.image", {"side": txt_side, "sticky": ""}),
+                    ("Treeitem.focus", {"side": txt_side, "sticky": "", "children": [
+                        ("Treeitem.text", {"side": txt_side, "sticky": ""}),
+                    ]}),
+                ]}),
+            ])
+        except Exception:
+            pass
 
     def apply_window_icon(self):
         """Apply the bundled TunnelScout icon to the window titlebar and taskbar."""
@@ -1079,14 +1397,25 @@ class App(ctk.CTk):
         label(head, APP_NAME, 16, bold=True).grid(row=0, column=gcol(1, 3), sticky=a_start())
         # Clickable, and the only visible affordance: a whole button for something you use
         # once a release would be clutter next to the controls that get used every day.
-        self.lbl_version = label(head, t("tagline", v=APP_VERSION), 10, MUTED, cursor="hand2")
-        self.lbl_version.grid(row=1, column=gcol(1, 3), sticky=a_start())
+        ver_row = frame(head)
+        ver_row.grid(row=1, column=gcol(1, 3), sticky=a_start())
+        self.lbl_version = label(ver_row, t("tagline", v=APP_VERSION), 10, MUTED, cursor="hand2")
+        self.lbl_version.pack(side=start())
         self._version_text = t("tagline", v=APP_VERSION)
         bind_click([self.lbl_version], self.check_updates_manual)
         Tooltip(self.lbl_version, t("check_updates_tip"))
-        btn = icon_button(head, "menu" if i18n.RTL else "collapse", self.toggle_sidebar, size=30,
+        head_actions = frame(head)
+        head_actions.grid(row=0, column=gcol(2, 3), sticky=a_end())
+        self.btn_welcome = ctk.CTkButton(
+            head_actions, text="★", width=28, height=28, corner_radius=7, font=sans(12, True),
+            fg_color="transparent", hover_color=HOVER, border_width=0,
+            text_color=ACCENT, command=lambda: self.open_welcome_dialog(startup=False),
+        )
+        self.btn_welcome.pack(side=start(), padx=pads(0, 4))
+        Tooltip(self.btn_welcome, t("welcome_open_tip"))
+        btn = icon_button(head_actions, "menu" if i18n.RTL else "collapse", self.toggle_sidebar, size=28,
                           fg_color="transparent", border_color=SIDEBAR)
-        btn.grid(row=0, column=gcol(2, 3), rowspan=2)
+        btn.pack(side=start())
         Tooltip(btn, t("hide_panel_tip"))
         self.build_update_bar(head)
 
@@ -1100,11 +1429,12 @@ class App(ctk.CTk):
         caps(scroll, t("profile")).pack(fill="x", padx=px, pady=(16, 6))
         row = frame(scroll)
         row.pack(fill="x", padx=px)
-        self.combo_profiles = ctk.CTkComboBox(
-            row, values=list(self.saved_profiles.keys()), command=self.load_profile, height=36, state="readonly",
-            fg_color=INPUT, border_color=BORDER_2, button_color=INPUT, button_hover_color=HOVER,
-            dropdown_fg_color=INPUT, dropdown_hover_color=HOVER, dropdown_text_color=TEXT, font=sans(12),
-            dropdown_font=sans(12), justify=justify())
+        self.combo_profiles = ModernSelect(
+            row, values=list(self.saved_profiles.keys()), command=self.load_profile,
+            height=36, corner_radius=8, fg_color=INPUT, hover_color=HOVER,
+            border_width=1, border_color=BORDER_2, text_color=TEXT,
+            font=sans(12), dropdown_font=sans(12), empty_text=t("no_profiles"),
+            popup_min_width=210, prefer_up=False)
         self.combo_profiles.pack(side=start(), fill="x", expand=True)
         self.set_profile_placeholder()
         b = icon_button(row, "save", self.ask_profile_name, size=36, fg_color=INPUT)
@@ -1159,6 +1489,7 @@ class App(ctk.CTk):
         # --- Protocols ---
         ph = frame(scroll)
         ph.pack(fill="x", padx=px, pady=(20, 6))
+        self.proto_header = ph
         caps(ph, t("protocols")).pack(side=start())
         self.btn_smart_probe = ctk.CTkButton(
             ph, text=t("smart_probe"), width=10, height=22, fg_color="transparent", hover_color=HOVER,
@@ -1169,11 +1500,6 @@ class App(ctk.CTk):
         self.protocol_container = ctk.CTkFrame(scroll, fg_color=BORDER, corner_radius=10)
         self.protocol_container.pack(fill="x", padx=px)
         self.refresh_protocol_list()
-        self.btn_amneziawg = ctk.CTkButton(
-            scroll, text=t("awg_title"), anchor=a_start(), height=26, fg_color="transparent",
-            hover_color=HOVER, text_color=TEXT_2, font=sans(11), command=self.open_amneziawg_dialog)
-        self.btn_amneziawg.pack(fill="x", padx=px - 4, pady=(4, 0))
-        Tooltip(self.btn_amneziawg, t("awg_tip"))
 
         # --- Options ---
         caps(scroll, t("options")).pack(fill="x", padx=px, pady=(20, 4))
@@ -1182,7 +1508,13 @@ class App(ctk.CTk):
         self.sw_random_cities = self.make_switch(scroll, t("opt_shuffle"), t("opt_shuffle_tip"))
         self.sw_chaos = self.make_switch(scroll, t("opt_chaos"), t("opt_chaos_tip"))
         self.sw_stop_success = self.make_switch(scroll, t("opt_stop"), t("opt_stop_tip"))
-        self.sw_quality_check = self.make_switch(scroll, t("opt_quality"), t("opt_quality_tip"))
+        self.sw_quality_check = self.make_switch(scroll, t("opt_quality"), t("opt_quality_tip"),
+                                                 command=self.on_quality_toggle)
+        self.sw_tray = self.make_switch(scroll, t("opt_tray"), t("opt_tray_tip"))
+        self.sw_watchdog = self.make_switch(scroll, t("opt_watchdog"), t("opt_watchdog_tip"),
+                                            command=self.on_watchdog_toggle)
+        self.sw_min_windscribe = self.make_switch(scroll, t("opt_min_windscribe"), t("opt_min_windscribe_tip"),
+                                                 command=self.on_min_windscribe_toggle)
 
         self.btn_timing = ctk.CTkButton(scroll, text="", anchor=a_start(), height=30, fg_color="transparent",
                                         hover_color=HOVER, text_color=TEXT_2, font=sans(12),
@@ -1210,6 +1542,23 @@ class App(ctk.CTk):
             side=start(), padx=pads(6, 0))
         for e in (self.entry_ping_host, self.entry_ping_count, self.entry_timeout):
             e.bind("<KeyRelease>", lambda _e: self.update_timing_summary(), add="+")
+
+        # Tucked inside the collapsible advanced drawer so the default sidebar stays uncluttered.
+        pw = frame(self.timing_frame)
+        pw.pack(fill="x", padx=px, pady=(12, 0))
+        lbl_pw = label(pw, t("opt_parallel_workers"), 11, TEXT_2)
+        lbl_pw.pack(side=start(), pady=2)
+        self.seg_workers = ctk.CTkSegmentedButton(
+            pw, values=["1", "2", "3", "4"], command=self.on_workers_changed,
+            height=24, width=112, font=sans(11), fg_color=DEEP, selected_color=SEG_SELECTED,
+            selected_hover_color=SEG_HOVER, unselected_color=DEEP,
+            unselected_hover_color=HOVER, text_color=TEXT, corner_radius=8)
+        self.seg_workers.set("1")
+        self.seg_workers.pack(side=end())
+        Tooltip(lbl_pw, t("opt_parallel_tip"))
+
+        self.lbl_docker_status = label(self.timing_frame, "", 10, BAD)
+        self.lbl_docker_status.pack(anchor=a_start(), padx=px, pady=(2, 0))
         frame(scroll, height=16).pack()
 
         # --- Language + CLI status ---
@@ -1224,29 +1573,47 @@ class App(ctk.CTk):
         self.seg_lang.set(i18n.LANGUAGES[i18n.LANG])
         self.seg_lang.pack(fill="x")
 
-        # High contrast sits next to the language because it is the same kind of choice: a
-        # whole-window preference, applied by relaunching rather than recolouring live widgets.
-        # Its own row, because `side` is grid-managed: make_switch packs into its parent, so
-        # handing it `side` directly dropped the switch at (16, 2) on top of the header.
-        contrast_row = frame(side)
-        contrast_row.grid(row=3, column=0, sticky="ew", pady=(6, 0))
-        self.sw_contrast = self.make_switch(contrast_row, t("opt_contrast"), t("opt_contrast_tip"),
-                                            command=self.toggle_high_contrast)
-        if self.high_contrast:
-            self.sw_contrast.select()
+        # Theme sits next to the language as a compact single-line bar with a live swatch dot and
+        # RTL-safe packing, saving vertical space so Windscribe status and IP/Data stay visible.
+        theme_row = frame(side)
+        theme_row.configure(fg_color=DEEP, border_width=1, border_color=BORDER_2,
+                            corner_radius=8, height=34)
+        theme_row.grid(row=3, column=0, sticky="ew", padx=16, pady=(6, 0))
+        theme_row.pack_propagate(False)
+        swatches = {
+            t("theme_" + n): (
+                _theme.THEMES[n]["BG"] if n != "light" else "#FFFFFF",
+                _theme.THEMES[n]["WARN"] if n == "high_contrast" else (
+                    _theme.THEMES[n]["MUTED"] if n == "light" else _theme.THEMES[n]["ACCENT"]
+                ),
+            )
+            for n in _theme.THEME_ORDER
+        }
+        cur_fill, cur_ring = swatches[t("theme_" + self.theme)]
+        ctk.CTkFrame(theme_row, width=12, height=12, corner_radius=6, border_width=2,
+                     fg_color=cur_fill, border_color=cur_ring).pack(side=start(), padx=pads(10, 6))
+        label(theme_row, t("opt_theme"), 11, TEXT_2).pack(side=start(), padx=pads(0, 6))
+        self.theme_menu = ModernSelect(
+            theme_row, values=[t("theme_" + n) for n in _theme.THEME_ORDER],
+            command=self.change_theme, width=124, height=26, corner_radius=6,
+            fg_color=INPUT, hover_color=SEG_HOVER, border_width=0, text_color=TEXT,
+            font=sans(11), dropdown_font=sans(12), swatches=swatches,
+            popup_min_width=176, prefer_up=True)
+        self.theme_menu.set(t("theme_" + self.theme))
+        self.theme_menu.pack(side=end(), padx=pads(0, 4), pady=3)
 
-        self.cli_pill = ctk.CTkFrame(side, corner_radius=10, border_width=1, height=40)
-        self.cli_pill.grid(row=4, column=0, sticky="ew", padx=16, pady=(8, 16))
+        self.cli_pill = ctk.CTkFrame(side, corner_radius=10, border_width=1, height=34)
+        self.cli_pill.grid(row=4, column=0, sticky="ew", padx=16, pady=(6, 8))
         self.cli_dot = ctk.CTkLabel(self.cli_pill, text="●", font=sans(10))
-        self.cli_dot.pack(side=start(), padx=pads(12, 6), pady=8)
+        self.cli_dot.pack(side=start(), padx=pads(12, 6), pady=6)
         self.cli_text = label(self.cli_pill, "", 12)
-        self.cli_text.pack(side=start(), pady=8)
+        self.cli_text.pack(side=start(), pady=6)
         bind_click([self.cli_pill, self.cli_dot, self.cli_text], self.focus_cli_entry)
 
         # --- Windscribe control: firewall, IP rotation, and the two readings that answer
         # "is this actually working". Compact and packed, so the sidebar layout is unchanged. ---
         ctl = frame(side)
-        ctl.grid(row=5, column=0, sticky="ew", padx=16, pady=(0, 6))
+        ctl.grid(row=5, column=0, sticky="ew", padx=16, pady=(0, 5))
         self.btn_firewall = ctk.CTkButton(
             ctl, text=t("firewall_off"), height=28, corner_radius=8, font=sans(12),
             fg_color=DEEP, hover_color=HOVER, border_width=1, border_color=BORDER_2,
@@ -1262,7 +1629,7 @@ class App(ctk.CTk):
         self.btn_rotate_ip.configure(state="disabled")
 
         self.lbl_ws_state = label(side, "", 11, MUTED)
-        self.lbl_ws_state.grid(row=6, column=0, sticky=a_start(), padx=18, pady=(0, 12))
+        self.lbl_ws_state.grid(row=6, column=0, sticky=a_start(), padx=18, pady=(0, 8))
 
 
     def build_rail(self):
@@ -1274,20 +1641,48 @@ class App(ctk.CTk):
         inner = frame(rail)
         inner.pack(fill="y", expand=True, pady=18)
         self.draw_logo(inner).pack(pady=(0, 18))
-        for name, tip, cmd in (("menu", t("show_panel_tip"), self.toggle_sidebar),
-                               ("globe", t("locations_tip"), lambda: (self.toggle_sidebar(),
-                                                                     self.open_location_picker())),
-                               ("list", t("protocols"), self.toggle_sidebar),
-                               ("sliders", t("ping_timing"), lambda: (self.toggle_sidebar(),
-                                                                     self.toggle_timing(True)))):
+        self.rail_buttons = {}
+        for name, tip, cmd in (("menu", t("show_panel_tip"), lambda: self.toggle_sidebar()),
+                               ("globe", t("locations_tip"), lambda: self.open_location_picker()),
+                               ("list", t("protocols"), lambda: self.open_sidebar_section("protocols")),
+                               ("sliders", t("ping_timing"), lambda: self.open_sidebar_section("timing"))):
             b = icon_button(inner, name, cmd, size=44, icon_size=16, fg_color="transparent", border_color=SIDEBAR,
                             text_color=TEXT_2)
             b.pack(pady=3)
             Tooltip(b, tip)
+            self.rail_buttons[name] = b
         self.rail_dot = ctk.CTkLabel(rail, text="●", font=sans(12), cursor="hand2")
         self.rail_dot.pack(side="bottom", pady=18)
-        bind_click([self.rail_dot], lambda: (self.toggle_sidebar(), self.focus_cli_entry()))
+        bind_click([self.rail_dot], lambda: (self.open_sidebar_section(), self.focus_cli_entry()))
         rail.grid_remove()
+
+    def open_sidebar_section(self, target=None):
+        """Expands the sidebar drawer (if collapsed) and scrolls cleanly to a named section."""
+        mapped = bool(getattr(self, "winfo_ismapped", lambda: False)())
+        if mapped:
+            self._set_redraw(False)
+        try:
+            if not self.sidebar_open:
+                self.toggle_sidebar()
+            if target == "timing":
+                self.toggle_timing(True)
+                self.update_idletasks()
+                canvas = getattr(getattr(self, "sidebar_scroll", None), "_parent_canvas", None)
+                if canvas is not None:
+                    canvas.yview_moveto(1.0)
+            elif target == "protocols":
+                self.update_idletasks()
+                canvas = getattr(getattr(self, "sidebar_scroll", None), "_parent_canvas", None)
+                widget = getattr(self, "proto_header", None)
+                if canvas is not None and widget is not None:
+                    bbox = canvas.bbox("all")
+                    total = max(1, bbox[3] - bbox[1]) if bbox else 1
+                    canvas.yview_moveto(min(1.0, max(0, widget.winfo_y() - 10) / total))
+            if mapped:
+                self.update_idletasks()
+        finally:
+            if mapped:
+                self._set_redraw(True)
 
     def make_switch(self, parent, text, tip=None, command=None):
         row = frame(parent)
@@ -1297,6 +1692,9 @@ class App(ctk.CTk):
         sw = ctk.CTkSwitch(row, text="", width=40, switch_width=36, switch_height=20, progress_color=ACCENT,
                            button_color=TEXT, button_hover_color="#FFFFFF", fg_color=BORDER_2)
         sw.pack(side=end())
+        # The caption is a separate label, so greying the switch left it at full brightness.
+        # The run lock dims this one, which is the part the user actually reads.
+        sw.caption = lbl
         if command is None:
             bind_click([lbl], sw.toggle)
         else:
@@ -1399,10 +1797,12 @@ class App(ctk.CTk):
     def build_header(self, parent):
         h = frame(parent)
         h.grid(row=0, column=0, sticky="ew")
+        self.header_frame = h
         n = 6
-        h.grid_columnconfigure(gcol(0, n), weight=1)
+        h.grid_columnconfigure(gcol(0, n), weight=1, minsize=185)
         left = frame(h)
         left.grid(row=0, column=gcol(0, n), sticky=a_start())
+        self.header_left = left
         tr = frame(left)
         tr.pack(anchor=a_start())
         self.lbl_title = label(tr, t("ready"), 20, bold=True)
@@ -1413,76 +1813,157 @@ class App(ctk.CTk):
 
         self.lbl_conn = ctk.CTkLabel(h, text="", font=sans(11), fg_color=GOOD_SOFT, text_color=GOOD_TEXT,
                                      corner_radius=14, height=30)
-        self.lbl_conn.grid(row=0, column=gcol(1, n), padx=pads(8, 0))
+        self.lbl_conn.grid(row=0, column=gcol(1, n), padx=pads(6, 0))
         self.lbl_conn.grid_remove()
 
-        def width_for(*keys, minimum=108, font=sans(12)):
-            return max([minimum] + [self.text_width(t(k), font) + 36 for k in keys])
+        def width_for(*keys, minimum=94, font=sans(12)):
+            return max([minimum] + [self.text_width(t(k), font) + 28 for k in keys])
 
         self.btn_export = ghost_button(h, t("export_csv"), self.export_csv, width=width_for("export_csv"),
                                        height=40, corner_radius=9)
-        self.btn_export.grid(row=0, column=gcol(2, n), padx=pads(10, 0))
+        self.btn_export.grid(row=0, column=gcol(2, n), padx=pads(8, 0))
         Tooltip(self.btn_export, t("export_tip"))
         self.btn_disconnect = ghost_button(h, t("disconnect"), self.disconnect_vpn, width=width_for("disconnect"),
                                            height=40, corner_radius=9)
-        self.btn_disconnect.grid(row=0, column=gcol(3, n), padx=pads(8, 0))
+        self.btn_disconnect.grid(row=0, column=gcol(3, n), padx=pads(6, 0))
         Tooltip(self.btn_disconnect, t("disconnect_tip"))
-        main_width = max(176, self.text_width(t("start_n", n="0,000"), sans(13, True)) + 40)
+        main_width = max(154, self.text_width(t("start_n", n="0,000"), sans(13, True)) + 28)
         self.btn_start = primary_button(h, t("start"), self.start_job, width=main_width, height=40)
-        self.btn_start.grid(row=0, column=gcol(4, n), padx=pads(8, 0))
+        self.btn_start.grid(row=0, column=gcol(4, n), padx=pads(6, 0))
         Tooltip(self.btn_start, t("start_tip"))
         self.btn_stop = ctk.CTkButton(h, text=t("stop"), command=self.stop_job, width=main_width, height=40,
                                       corner_radius=9, fg_color=BAD_SOFT, hover_color=BAD_HOVER, border_width=1,
                                       border_color=BAD_LINE, text_color=BAD_TEXT, text_color_disabled="#8A5A5A",
                                       font=sans(13, True))
-        self.btn_stop.grid(row=0, column=gcol(4, n), padx=pads(8, 0))
+        self.btn_stop.grid(row=0, column=gcol(4, n), padx=pads(6, 0))
         self.btn_stop.grid_remove()
         # Green, not ghost: Quick Find is the action a non-technical user should reach for, and a
         # ghost button at the end of the row reads as the least important thing in the header.
         self.btn_quick = ctk.CTkButton(h, text=t("quick_find"), command=self.start_quick_find,
-                                       width=width_for("quick_find", minimum=124), height=40,
+                                       width=width_for("quick_find", minimum=106), height=40,
                                        corner_radius=9, fg_color=GOOD_SOFT, hover_color=GOOD_HOVER,
                                        border_width=1, border_color=GOOD, text_color=GOOD_TEXT,
                                        font=sans(13, True))
-        self.btn_quick.grid(row=0, column=gcol(5, n), padx=pads(8, 0))
+        self.btn_quick.grid(row=0, column=gcol(5, n), padx=pads(6, 0))
         Tooltip(self.btn_quick, t("quick_find_tip"))
+        h.bind("<Configure>", lambda _e: self._layout_header(), add="+")
+
+    def _layout_header(self):
+        """Moves the Connected pill to a second header row on narrow windows so Quick Find never clips."""
+        h = self.__dict__.get("header_frame")
+        conn = self.__dict__.get("lbl_conn")
+        if h is None or conn is None or not self.__dict__.get("connected_to"):
+            return
+        try:
+            hw = h.winfo_width()
+            if hw < 120:
+                return
+            btns_w = sum(
+                w.winfo_reqwidth() + 10
+                for k in ("btn_export", "btn_disconnect", "btn_start", "btn_quick")
+                if (w := self.__dict__.get(k)) is not None
+            )
+            left_w = max(self.header_left.winfo_reqwidth(), 195)
+            conn_w = conn.winfo_reqwidth() + 18
+            wrap = hw < (left_w + conn_w + btns_w + 48)
+            target_row = 1 if wrap else 0
+            cur_row = int(conn.grid_info().get("row", 0))
+            if cur_row == target_row and conn.winfo_manager() == "grid":
+                return
+            if wrap:
+                conn.grid(row=1, column=0, columnspan=6, sticky=a_start(), padx=0, pady=(6, 0))
+            else:
+                conn.grid(row=0, column=gcol(1, 6), columnspan=1, sticky="", padx=pads(6, 0), pady=0)
+        except tk.TclError:
+            pass
 
     def build_live_card(self, parent):
         c = card(parent)
         c.grid_columnconfigure(0, weight=1)
         top = frame(c)
-        top.grid(row=0, column=0, sticky="ew", padx=22, pady=(18, 0))
-        top.grid_columnconfigure(gcol(0, 2), weight=1)
-        info = frame(top)
-        info.grid(row=0, column=gcol(0, 2), sticky=a_start())
-        self.lbl_caption = caps(info, "")
-        self.lbl_caption.pack(anchor=a_start())
-        self.lbl_target = label(info, "", 24, bold=True)
-        self.lbl_target.pack(anchor=a_start(), pady=(2, 0))
-        sub = frame(info)
-        sub.pack(anchor=a_start(), pady=(2, 0))
-        self.lbl_target_sub = label(sub, "", 12, TEXT_2)
-        self.lbl_target_sub.pack(side=start())
-        self.lbl_route = chip(sub)
+        pad_corner_live = max(14, int(round(12 * getattr(self, "scale", 1.0))) + 2)
+        top.grid(row=0, column=0, sticky="ew", padx=pad_corner_live, pady=(8, 0))
+        top.grid_columnconfigure(0, weight=1)
+        self.live_top = top
+        self.live_canvas = tk.Canvas(top, bg=CARD, height=96, bd=0, highlightthickness=0)
+        self.live_canvas.grid(row=0, column=0, sticky="ew")
+        if hasattr(top, "_canvas"):
+            tk.Misc.lift(self.live_canvas, top._canvas)
+        self.live_canvas.bind("<Configure>", lambda _e: self._redraw_live_top(), add="+")
 
-        ping_box = frame(top)
-        ping_box.grid(row=0, column=gcol(1, 2), sticky="n" + a_end())
-        pr = frame(ping_box)
-        pr.pack(anchor=a_end())
-        # Numbers read left to right in every language, so the value/unit pair keeps its order.
-        self.lbl_ping = label(pr, "–", font=mono(40, True))
-        self.lbl_ping.pack(side="left")
-        label(pr, t("ms"), 13, MUTED).pack(side="left", padx=(4, 0), pady=(16, 0))
-        self.lbl_ping_detail = label(ping_box, " ", font=mono(11), text_color=MUTED)
-        self.lbl_ping_detail.pack(anchor=a_end())
+        self._live_state = {
+            "caption": ("", MUTED),
+            "target": "",
+            "sub": "",
+            "route": "",
+            "route_visible": False,
+            "ping": ("–", TEXT),
+            "ping_detail": " ",
+            "flag_wide": None,
+            "flag_small": None,
+        }
+        app_ref = self
+
+        class _LiveProxy:
+            def __init__(self, key, is_pair=False, pack_tracks=False):
+                self._key = key
+                self._is_pair = is_pair
+                self._pack_tracks = pack_tracks
+
+            def configure(self, **kw):
+                st = app_ref._live_state
+                if self._is_pair:
+                    txt, col = st[self._key]
+                    st[self._key] = (kw.get("text", txt), kw.get("text_color", col))
+                elif "image" in kw:
+                    st[self._key] = kw["image"]
+                elif "text" in kw:
+                    st[self._key] = kw["text"]
+                app_ref._redraw_live_top()
+
+            def pack(self, *_a, **_kw):
+                if self._pack_tracks:
+                    app_ref._live_state["route_visible"] = True
+                    app_ref._redraw_live_top()
+
+            def pack_forget(self):
+                if self._pack_tracks:
+                    app_ref._live_state["route_visible"] = False
+                    app_ref._redraw_live_top()
+
+            def cget(self, opt):
+                st = app_ref._live_state
+                if self._is_pair:
+                    val = st[self._key]
+                    return val[0] if opt == "text" else (val[1] if opt == "text_color" else "")
+                if opt == "image":
+                    return st.get(self._key) or ""
+                if opt == "text":
+                    return st.get(self._key, "")
+                return ""
+
+            def winfo_manager(self):
+                return "canvas" if app_ref._live_state.get(self._key) is not None else ""
+
+        self.lbl_target_flag_bg = _LiveProxy("flag_wide")
+        self.lbl_target_flag = _LiveProxy("flag_small")
+        self.lbl_caption = _LiveProxy("caption", is_pair=True)
+        self.lbl_target = _LiveProxy("target")
+        self.lbl_target_sub = _LiveProxy("sub")
+        self.lbl_route = _LiveProxy("route", pack_tracks=True)
+        self.lbl_ping = _LiveProxy("ping", is_pair=True)
+        self.lbl_ping_detail = _LiveProxy("ping_detail")
 
         steps = frame(c)
         steps.grid(row=1, column=0, sticky="ew", padx=22, pady=(16, 0))
-        steps.grid_columnconfigure((0, 1, 2, 3), weight=1, uniform="steps")
+        n_steps = len(self.PHASES)
+        steps.grid_columnconfigure(tuple(range(n_steps)), weight=1, uniform="steps")
+        self.live_steps_grid = steps
+        self.phase_frames = []
         self.phase_widgets = []
         for i, key in enumerate(self.PHASES):
             f = frame(steps)
-            f.grid(row=0, column=gcol(i, 4), sticky="ew", padx=pads(0 if i == 0 else 8, 0))
+            f.grid(row=0, column=gcol(i, n_steps), sticky="ew", padx=pads(0 if i == 0 else 8, 0))
             bar = Bar(f, BORDER_2, BORDER_2, height=4, corner_radius=2)
             bar.pack(fill="x")
             row = frame(f)
@@ -1491,6 +1972,7 @@ class App(ctk.CTk):
             name_lbl.pack(side=start())
             time_lbl = label(row, "", font=mono(11), text_color=MUTED)
             time_lbl.pack(side=end())
+            self.phase_frames.append(f)
             self.phase_widgets.append((bar, name_lbl, time_lbl))
 
         divider(c).grid(row=2, column=0, sticky="ew", padx=22, pady=(16, 14))
@@ -1506,39 +1988,462 @@ class App(ctk.CTk):
 
     def build_rec_card(self, parent):
         c = card(parent, fg_color=REC_BG, border_color=REC_LINE, corner_radius=16)
-        c.grid_columnconfigure(gcol(0, 3), weight=1)
+        c.grid_columnconfigure(gcol(0, 4), weight=1)
+        c.grid_columnconfigure(gcol(1, 4), weight=0)
+        c.grid_columnconfigure(gcol(2, 4), weight=0)
         c.grid_columnconfigure(gcol(3, 4), weight=0)
-        info = frame(c, fg_color=REC_BG)
-        info.grid(row=0, column=gcol(0, 3), sticky=a_start(), padx=24, pady=22)
-        caps(info, t("best_route_caption"), ACCENT).pack(anchor=a_start())
-        self.lbl_rec_name = label(info, "", 26, bold=True)
-        self.lbl_rec_name.pack(anchor=a_start(), pady=(4, 0))
-        sub = frame(info, fg_color=REC_BG)
-        sub.pack(anchor=a_start(), pady=(4, 0))
-        self.lbl_rec_country = label(sub, "", 12, TEXT_2)
-        self.lbl_rec_country.pack(side=start())
-        self.lbl_rec_route = chip(sub)
-        self.lbl_rec_route.pack(side=start(), padx=pads(8, 0))
-        stats = frame(c, fg_color=REC_BG)
-        stats.grid(row=0, column=gcol(1, 3), padx=pads(0, 28))
-        self.rec_stats = {}
-        for i, (key, text) in enumerate((("ping", "ping"), ("loss", "loss"), ("time", "connect_time"))):
-            f = frame(stats, fg_color=REC_BG)
-            f.grid(row=0, column=gcol(i, 3), padx=pads(0 if i == 0 else 28, 0))
-            label(f, t(text), 11, MUTED).pack(anchor=a_start())
-            v = label(f, "", font=mono(22, True))
-            v.pack(anchor=a_start())
-            self.rec_stats[key] = v
-        self.btn_rec_connect = primary_button(c, t("connect_btn"), lambda: self.connect_result(self.best_result()),
-                                              width=max(130, self.text_width(t("connect_btn"), sans(13, True)) + 40),
-                                              height=46)
-        self.btn_rec_connect.grid(row=0, column=gcol(2, 3), padx=pads(0, 24))
-        self.btn_rec_star = ctk.CTkButton(c, text=t("star_btn"), command=lambda: self.toggle_favourite(self.best_result()),
-                                          height=46, width=max(150, self.text_width(t("starred_btn"), sans(12, True)) + 44),
-                                          corner_radius=9, border_width=1, font=sans(12, True))
-        self.btn_rec_star.grid(row=0, column=gcol(3, 4), padx=pads(0, 24))
+        c.grid_rowconfigure(0, weight=1)
+
+        self._hero_route = None
+        self._hero_connected = False
+        self._hero_state = {
+            "connected": False,
+            "name": "",
+            "country": "",
+            "route": "",
+            "flag_wide": None,
+            "flag_small": None,
+            "stats": {k: ("–", TEXT) for k in ("ping", "loss", "time", "speed")},
+        }
+
+        self.rec_canvas = tk.Canvas(c, bg=REC_BG, bd=0, highlightthickness=0, height=114)
+        pad_corner_rec = max(18, int(round(16 * getattr(self, "scale", 1.0))) + 2)
+        self.rec_canvas.grid(row=0, column=0, columnspan=4, sticky="nsew", padx=pad_corner_rec, pady=3)
+        if hasattr(c, "_canvas"):
+            # Must stay ABOVE CTkFrame's internal rounded _canvas (never tk.Misc.lower!)
+            # while remaining below the Connect and Star buttons.
+            tk.Misc.lift(self.rec_canvas, c._canvas)
+        self.rec_canvas.bind("<Configure>", lambda _e: self._redraw_rec_hero(), add="+")
+
+        app_ref = self
+
+        class _HeroTextProxy:
+            def __init__(self, key, default_color):
+                self._key = key
+                self._color = default_color
+
+            def configure(self, **kw):
+                if "text" in kw:
+                    if self._key in app_ref._hero_state["stats"]:
+                        val, col = app_ref._hero_state["stats"][self._key]
+                        app_ref._hero_state["stats"][self._key] = (
+                            kw["text"], kw.get("text_color", col),
+                        )
+                    else:
+                        app_ref._hero_state[self._key] = kw["text"]
+                elif "text_color" in kw and self._key in app_ref._hero_state["stats"]:
+                    val, _ = app_ref._hero_state["stats"][self._key]
+                    app_ref._hero_state["stats"][self._key] = (val, kw["text_color"])
+                app_ref._redraw_rec_hero()
+
+            def cget(self, opt):
+                if opt == "text":
+                    if self._key in app_ref._hero_state["stats"]:
+                        return app_ref._hero_state["stats"][self._key][0]
+                    return app_ref._hero_state.get(self._key, "")
+                if opt == "text_color":
+                    if self._key in app_ref._hero_state["stats"]:
+                        return app_ref._hero_state["stats"][self._key][1]
+                    return self._color
+                return ""
+
+        class _HeroImageProxy:
+            def __init__(self, field):
+                self._field = field
+
+            def configure(self, **kw):
+                if "image" in kw:
+                    app_ref._hero_state[self._field] = kw["image"]
+                    app_ref._redraw_rec_hero()
+
+            def cget(self, opt):
+                if opt == "image":
+                    return app_ref._hero_state.get(self._field) or ""
+                return ""
+
+            def winfo_manager(self):
+                return "canvas" if app_ref._hero_state.get(self._field) is not None else ""
+
+        self.lbl_rec_name = _HeroTextProxy("name", TEXT)
+        self.lbl_rec_country = _HeroTextProxy("country", TEXT_2)
+        self.lbl_rec_route = _HeroTextProxy("route", CHIP_TEXT)
+        self.lbl_rec_flag = _HeroImageProxy("flag_small")
+        self.lbl_rec_flag_bg = _HeroImageProxy("flag_wide")
+        self.rec_stats = {
+            k: _HeroTextProxy(k, TEXT) for k in ("ping", "loss", "time", "speed")
+        }
+
+        btn_w = max(
+            112,
+            self.text_width(t("connect_btn"), sans(12, True)) + 28,
+            self.text_width(t("disconnect"), sans(12, True)) + 28,
+        )
+        self.btn_rec_connect = primary_button(
+            c, t("connect_btn"), self._on_hero_primary_action, width=btn_w, height=44
+        )
+        self.btn_rec_connect.grid(row=0, column=gcol(2, 4), padx=pads(0, 8), pady=35)
+        self.btn_rec_star = ctk.CTkButton(
+            c, text=t("star_btn"),
+            command=lambda: self.toggle_favourite(self.__dict__.get("_hero_route") or self.best_result()),
+            height=44, width=max(122, self.text_width(t("starred_btn"), sans(12, True)) + 28),
+            corner_radius=9, border_width=1, font=sans(12, True),
+        )
+        self.btn_rec_star.grid(row=0, column=gcol(3, 4), padx=pads(0, 16), pady=35)
+        self.btn_rec_connect.bind("<Configure>", lambda _e: self._redraw_rec_hero(), add="+")
+        tk.Misc.lift(self.btn_rec_connect)
+        tk.Misc.lift(self.btn_rec_star)
         self.style_star_button(False)
         return c
+
+    def _on_hero_primary_action(self):
+        if self.__dict__.get("_hero_connected"):
+            self.disconnect_vpn()
+        else:
+            self.connect_result(self.__dict__.get("_hero_route") or self.best_result())
+
+    def set_hero_mode(self, connected):
+        """Switches Hero card between Windscribe-style blue connected mode and best-route mode."""
+        connected = bool(connected)
+        self._hero_connected = connected
+        if "_hero_state" in self.__dict__:
+            self._hero_state["connected"] = connected
+        bg = CONN_BG if connected else REC_BG
+        border = CONN_LINE if connected else REC_LINE
+        if "rec_card" in self.__dict__:
+            try:
+                self.rec_card.configure(fg_color=bg, border_color=border)
+            except (tk.TclError, AttributeError):
+                pass
+        if "btn_rec_connect" in self.__dict__:
+            try:
+                if connected:
+                    self.btn_rec_connect.configure(
+                        text=t("disconnect"),
+                        fg_color=ACCENT_SOFT, hover_color=HOVER, bg_color=bg,
+                        border_width=1, border_color=CONN_LINE, text_color=TEXT,
+                    )
+                else:
+                    self.btn_rec_connect.configure(
+                        text=t("connect_btn"),
+                        fg_color=ACCENT, hover_color=ACCENT_HOVER, bg_color=bg,
+                        border_width=0, text_color=ON_ACCENT,
+                    )
+            except (tk.TclError, AttributeError):
+                pass
+        if "btn_rec_star" in self.__dict__:
+            try:
+                self.btn_rec_star.configure(bg_color=bg)
+            except (tk.TclError, AttributeError):
+                pass
+        self._redraw_rec_hero()
+
+    def _redraw_live_top(self):
+        """Paints the live test/connect header canvas seamlessly over the wide background flag."""
+        canvas = self.__dict__.get("live_canvas")
+        st = self.__dict__.get("_live_state")
+        if canvas is None or st is None:
+            return
+        try:
+            w = canvas.winfo_width()
+            h = canvas.winfo_height()
+        except tk.TclError:
+            return
+        if w < 100:
+            w = 900
+        if h < 60:
+            h = 98
+        try:
+            canvas.configure(bg=CARD)
+            canvas.delete("all")
+        except tk.TclError:
+            return
+
+        rtl = bool(i18n.RTL)
+        wide = st.get("flag_wide")
+        if wide is not None:
+            try:
+                if rtl:
+                    # Anchor it to the panel edge, not 150 px past it: the image already fades to
+                    # nothing on both sides, so the RTL layout is the LTR one mirrored instead of
+                    # a flag clipped by the card boundary.
+                    canvas.create_image(w, h // 2, image=wide, anchor="e")
+                else:
+                    canvas.create_image(0, h // 2, image=wide, anchor="w")
+            except tk.TclError:
+                pass
+
+        pad_x = 12
+        anchor = "e" if rtl else "w"
+        x_start = (w - pad_x) if rtl else pad_x
+        cap_txt, cap_col = st["caption"]
+        canvas.create_text(x_start, 16, text=vis(cap_txt), anchor=anchor, fill=cap_col, font=sans(10, True))
+        canvas.create_text(x_start, 46, text=vis(st.get("target", "")), anchor=anchor, fill=TEXT, font=sans(22, True))
+
+        sub_y = 78
+        cur_x = x_start
+        badge = st.get("flag_small")
+        if badge is not None:
+            try:
+                img_id = canvas.create_image(cur_x, sub_y, image=badge, anchor=anchor)
+                bx1, _, bx2, _ = canvas.bbox(img_id) or (cur_x, 0, cur_x + 20, 0)
+                cur_x = (bx1 - 8) if rtl else (bx2 + 8)
+            except tk.TclError:
+                pass
+        sub_txt = vis(st.get("sub", ""))
+        if sub_txt:
+            st_id = canvas.create_text(cur_x, sub_y, text=sub_txt, anchor=anchor, fill=TEXT_2, font=sans(12))
+            sx1, _, sx2, _ = canvas.bbox(st_id) or (cur_x, 0, cur_x + 60, 0)
+            cur_x = (sx1 - 10) if rtl else (sx2 + 10)
+        route_txt = (st.get("route") or "").strip()
+        if st.get("route_visible") and route_txt:
+            pt_id = canvas.create_text(0, -200, text=f" {route_txt} ", anchor="center", fill=CHIP_TEXT, font=mono(11))
+            tx1, ty1, tx2, ty2 = canvas.bbox(pt_id) or (0, 0, 70, 16)
+            rw, rh = (tx2 - tx1) + 12, max(22, (ty2 - ty1) + 6)
+            px0, px1 = (cur_x - rw, cur_x) if rtl else (cur_x, cur_x + rw)
+            rect_id = canvas.create_rectangle(px0, sub_y - rh // 2, px1, sub_y + rh // 2, fill=CHIP, outline="")
+            canvas.coords(pt_id, (px0 + px1) // 2, sub_y)
+            canvas.tag_raise(pt_id, rect_id)
+
+        ping_txt, ping_col = st["ping"]
+        rx = pad_x if rtl else (w - pad_x)
+        ms_id = canvas.create_text(rx, 46, text=t("ms"), anchor="e", fill=MUTED, font=sans(13))
+        mx1, _, mx2, _ = canvas.bbox(ms_id) or (rx - 24, 0, rx, 0)
+        pv_x = (mx1 - 6)
+        if rtl:
+            # In RTL, ping sits at the left end while number+ms still reads left-to-right.
+            pv_id = canvas.create_text(pad_x, 38, text=ping_txt, anchor="w", fill=ping_col, font=mono(36, True))
+            px1, _, px2, _ = canvas.bbox(pv_id) or (pad_x, 0, pad_x + 40, 0)
+            canvas.coords(ms_id, px2 + 6, 48)
+            canvas.itemconfigure(ms_id, anchor="w")
+        else:
+            canvas.create_text(pv_x, 38, text=ping_txt, anchor="e", fill=ping_col, font=mono(36, True))
+        det_txt = (st.get("ping_detail") or "").strip()
+        if det_txt:
+            canvas.create_text(rx, 78, text=det_txt, anchor="w" if rtl else "e", fill=MUTED, font=mono(11))
+
+    @staticmethod
+    def _paint_top_aura(canvas, w, span_h, top_hex, base_hex, strength, rtl=False):
+        """Paints a band-free horizontal glow from the start edge into *base_hex*."""
+        if span_h <= 4 or strength <= 0:
+            return
+        try:
+            r1, g1, b1 = int(top_hex[1:3], 16), int(top_hex[3:5], 16), int(top_hex[5:7], 16)
+            r0, g0, b0 = int(base_hex[1:3], 16), int(base_hex[3:5], 16), int(base_hex[5:7], 16)
+        except (ValueError, IndexError, TypeError):
+            return
+        # Soften intensity on light cards so blue/pink borders never darken into visible stripes.
+        if (0.299 * r0 + 0.587 * g0 + 0.114 * b0) > 128:
+            strength *= 0.45
+        steps = 64
+        glow_w = max(80, int(w * 0.78))
+        for ix in range(steps):
+            dx0 = (glow_w * ix) // steps
+            dx1 = (glow_w * (ix + 1)) // steps
+            if dx1 <= dx0:
+                continue
+            th = 1.0 - (ix / steps)
+            eased = (th * th) * strength
+            col = (
+                f"#{int(round(r0 + (r1 - r0) * eased)):02X}"
+                f"{int(round(g0 + (g1 - g0) * eased)):02X}"
+                f"{int(round(b0 + (b1 - b0) * eased)):02X}"
+            )
+            x0, x1 = (w - dx1, w - dx0) if rtl else (dx0, dx1)
+            canvas.create_rectangle(x0, 0, x1, span_h, fill=col, outline="")
+
+    def _redraw_rec_hero(self):
+        """Paints the Hero background flag, Windscribe connected accent, title, and stats cleanly."""
+        canvas = self.__dict__.get("rec_canvas")
+        state = self.__dict__.get("_hero_state")
+        if canvas is None or state is None:
+            return
+        try:
+            w = canvas.winfo_width()
+            h = canvas.winfo_height()
+        except tk.TclError:
+            return
+        if w < 100:
+            w = 900
+        if h < 80:
+            h = 118
+
+        connected = bool(state.get("connected"))
+        bg = CONN_BG if connected else REC_BG
+        try:
+            canvas.configure(bg=bg)
+            canvas.delete("all")
+        except tk.TclError:
+            return
+        rtl = bool(i18n.RTL)
+        if connected:
+            self._paint_top_aura(canvas, w, h, CONN_LINE, CONN_BG, 0.24, rtl=rtl)
+        else:
+            self._paint_top_aura(canvas, w, h, REC_LINE, REC_BG, 0.12, rtl=rtl)
+        if connected:
+            # Windscribe-inspired blue glow bar and subtle header highlight when connected.
+            bar_x0, bar_x1 = (w - 4, w) if rtl else (0, 4)
+            canvas.create_rectangle(bar_x0, 10, bar_x1, h - 10, fill=CONN_LINE, outline="")
+
+        wide = state.get("flag_wide")
+        if wide is not None:
+            try:
+                if rtl:
+                    # Anchor it to the panel edge, not 150 px past it: the image already fades to
+                    # nothing on both sides, so the RTL layout is the LTR one mirrored instead of
+                    # a flag clipped by the card boundary.
+                    canvas.create_image(w, h // 2, image=wide, anchor="e")
+                else:
+                    canvas.create_image(0, h // 2, image=wide, anchor="w")
+            except tk.TclError:
+                pass
+
+        pad_x = 10
+        anchor = "e" if rtl else "w"
+        x_start = (w - pad_x) if rtl else pad_x
+        cap_key = "connected_route_caption" if connected else "best_route_caption"
+        cap_color = GOOD if connected else ACCENT
+        cap_id = canvas.create_text(
+            x_start, 18, text=vis(t(cap_key).upper()), anchor=anchor,
+            fill=cap_color, font=sans(10, True),
+        )
+        name_raw = state.get("name", "")
+        name_id = canvas.create_text(
+            x_start, 50, text=vis(name_raw), anchor=anchor,
+            fill=TEXT, font=sans(22, True),
+        )
+
+        # Inline mini flag + country + route chip on the bottom sub-line (exact bbox spacing).
+        sub_y = 92
+        cur_x = x_start
+        sub_items = [cap_id]
+        badge = state.get("flag_small")
+        if badge is not None:
+            try:
+                img_id = canvas.create_image(cur_x, sub_y, image=badge, anchor=anchor)
+                bx1, _, bx2, _ = canvas.bbox(img_id) or (cur_x, 0, cur_x + 20, 0)
+                cur_x = (bx1 - 8) if rtl else (bx2 + 8)
+                sub_items.append(img_id)
+            except tk.TclError:
+                pass
+        country_txt = vis(state.get("country", ""))
+        if country_txt:
+            ct_id = canvas.create_text(cur_x, sub_y, text=country_txt, anchor=anchor, fill=TEXT_2, font=sans(12))
+            cx1, _, cx2, _ = canvas.bbox(ct_id) or (cur_x, 0, cur_x + 60, 0)
+            cur_x = (cx1 - 10) if rtl else (cx2 + 10)
+            sub_items.append(ct_id)
+        route_txt = (state.get("route") or "").strip()
+        if route_txt:
+            pill_txt = f" {route_txt} "
+            pt_id = canvas.create_text(0, -200, text=pill_txt, anchor="center", fill=CHIP_TEXT, font=mono(11))
+            tx1, ty1, tx2, ty2 = canvas.bbox(pt_id) or (0, 0, 70, 16)
+            rw = (tx2 - tx1) + 12
+            rh = max(22, (ty2 - ty1) + 6)
+            px0, px1 = (cur_x - rw, cur_x) if rtl else (cur_x, cur_x + rw)
+            rect_id = canvas.create_rectangle(px0, sub_y - rh // 2, px1, sub_y + rh // 2, fill=CHIP, outline="")
+            canvas.coords(pt_id, (px0 + px1) // 2, sub_y)
+            canvas.tag_raise(pt_id, rect_id)
+            sub_items.append(rect_id)
+
+        def _edge_of(item_ids):
+            boxes = [canvas.bbox(i) for i in item_ids]
+            boxes = [b for b in boxes if b]
+            if not boxes:
+                return x_start
+            return min(b[0] for b in boxes) if rtl else max(b[2] for b in boxes)
+
+        sub_edge = _edge_of(sub_items)
+        full_info_edge = _edge_of(sub_items + [name_id])
+
+        # Determine exact laid-out button boundary so telemetry stats never collide with buttons.
+        reserve = int(280 * getattr(self, "scale", 1.0))
+        if rtl:
+            stats_bound = reserve
+            if "btn_rec_connect" in self.__dict__:
+                try:
+                    bw = self.btn_rec_connect.winfo_width()
+                    bx = self.btn_rec_connect.winfo_x()
+                    if bw > 20 and w - (bx + bw) < w - 100:
+                        stats_bound = max(18, (bx + bw) - canvas.winfo_x() + 20)
+                except tk.TclError:
+                    pass
+        else:
+            stats_bound = max(440, w - reserve)
+            if "btn_rec_connect" in self.__dict__:
+                try:
+                    bx = self.btn_rec_connect.winfo_x()
+                    bw = self.btn_rec_connect.winfo_width()
+                    if bw > 20 and bx > 100:
+                        stats_bound = min(w - 18, (bx - canvas.winfo_x()) - 20)
+                except tk.TclError:
+                    pass
+
+        sw_q = self.__dict__.get("sw_quality_check")
+        show_speed = bool(sw_q.get()) if sw_q is not None else True
+        cols = [("ping", "ping"), ("loss", "loss"), ("time", "connect_time")]
+        if show_speed:
+            cols.append(("speed", "col_speed"))
+        chosen = None
+        for val_sz, lbl_sz, gap in ((18, 11, 22), (16, 10, 16), (14, 10, 12), (12, 9, 8)):
+            measured = []
+            for key, title_key in cols:
+                lbl_txt = vis(t(title_key))
+                val_txt, val_col = state["stats"].get(key, ("–", TEXT))
+                lid = canvas.create_text(0, -200, text=lbl_txt, anchor="w", fill=MUTED, font=sans(lbl_sz))
+                vid = canvas.create_text(0, -240, text=val_txt, anchor="w", fill=val_col, font=mono(val_sz, True))
+                lb = canvas.bbox(lid) or (0, 0, 36, 14)
+                vb = canvas.bbox(vid) or (0, 0, 54, 20)
+                measured.append((lid, vid, max(lb[2] - lb[0], vb[2] - vb[0])))
+            total_w = sum(cw for _, _, cw in measured) + gap * (len(measured) - 1)
+            room = (sub_edge - 16 - stats_bound) if rtl else (stats_bound - (full_info_edge + 16))
+            if total_w <= room:
+                chosen = (measured, gap, total_w)
+                break
+            for lid, vid, _ in measured:
+                canvas.delete(lid)
+                canvas.delete(vid)
+
+        if chosen is None:
+            # Narrow window / extra-long route name fallback: keep stats clear of buttons and trim title cleanly.
+            val_sz, lbl_sz, gap = (12, 9, 6)
+            measured = []
+            for key, title_key in cols:
+                lbl_txt = vis(t(title_key))
+                val_txt, val_col = state["stats"].get(key, ("–", TEXT))
+                lid = canvas.create_text(0, -200, text=lbl_txt, anchor="w", fill=MUTED, font=sans(lbl_sz))
+                vid = canvas.create_text(0, -240, text=val_txt, anchor="w", fill=val_col, font=mono(val_sz, True))
+                lb = canvas.bbox(lid) or (0, 0, 36, 14)
+                vb = canvas.bbox(vid) or (0, 0, 54, 20)
+                measured.append((lid, vid, max(lb[2] - lb[0], vb[2] - vb[0])))
+            total_w = sum(cw for _, _, cw in measured) + gap * (len(measured) - 1)
+            chosen = (measured, gap, total_w)
+
+        measured, gap, total_stats_w = chosen
+        if rtl:
+            cur = stats_bound + total_stats_w
+            stats_near_edge = cur
+            for lid, vid, cw in measured:
+                canvas.coords(lid, cur, 38)
+                canvas.coords(vid, cur, 64)
+                canvas.itemconfigure(lid, anchor="e")
+                canvas.itemconfigure(vid, anchor="e")
+                cur -= cw + gap
+            # Truncate title only if its left edge reaches stats_near_edge
+            nb = canvas.bbox(name_id)
+            while nb and nb[0] < stats_near_edge + 14 and len(name_raw) > 8:
+                name_raw = name_raw[:-2] + "…"
+                canvas.itemconfigure(name_id, text=vis(name_raw))
+                nb = canvas.bbox(name_id)
+        else:
+            cur = stats_bound - total_stats_w
+            nb = canvas.bbox(name_id)
+            while nb and nb[2] > cur - 14 and len(name_raw) > 8:
+                name_raw = name_raw[:-2] + "…"
+                canvas.itemconfigure(name_id, text=vis(name_raw))
+                nb = canvas.bbox(name_id)
+            for lid, vid, cw in measured:
+                canvas.coords(lid, cur, 38)
+                canvas.coords(vid, cur, 64)
+                cur += cw + gap
 
     def style_star_button(self, starred):
         """Ghost while unstarred, amber once starred.
@@ -1576,39 +2481,46 @@ class App(ctk.CTk):
     def build_results_card(self, parent):
         c = card(parent)
         c.grid_columnconfigure(0, weight=1)
-        c.grid_rowconfigure(2, weight=1)
+        c.grid_rowconfigure(3, weight=1)
 
         tb = frame(c, fg_color=CARD)
+        self.results_tab_bar = tb
         tb.grid(row=0, column=0, sticky="ew", padx=12, pady=10)
+        tb.bind("<Configure>", lambda _e: self._on_tab_bar_resize())
         tabs = [t(self.VIEW_KEYS[v]) for v in self.VIEWS]
         self.seg_view = ctk.CTkSegmentedButton(
             tb, values=tabs[::-1] if i18n.RTL else tabs, command=self.on_view_clicked, height=30, font=sans(12),
             fg_color=DEEP, selected_color=SEG_SELECTED, selected_hover_color=SEG_HOVER, unselected_color=DEEP,
             unselected_hover_color=HOVER, text_color=TEXT, corner_radius=8)
         self.seg_view.pack(side=start())
-        self.results_tools = frame(tb, fg_color=CARD)
+        self.results_tools = frame(c, fg_color=CARD)
         self.entry_search = entry(self.results_tools, height=30, width=90, fg_color=DEEP,
                                   placeholder_text=t("search_results"))
         self.entry_search.pack(side=start(), fill="x", expand=True)
         self.entry_search.bind("<KeyRelease>", lambda _e: self.schedule_search())
         Tooltip(self.entry_search, t("search_tip"))
         self.filter_buttons = {}
+        res_req_w = 110
         for name, key in self.FILTER_KEYS.items():
+            bw = self.text_width(f"{t(key)}  0000", sans(11)) + 22
+            res_req_w += bw + 6
             b = ctk.CTkButton(self.results_tools, text=t(key), height=28, corner_radius=14, border_width=1,
-                              width=self.text_width(f"{t(key)}  0000", sans(11)) + 22,
-                              font=sans(11), hover_color=HOVER, command=lambda n=name: self.set_result_filter(n))
+                              width=bw, font=sans(11), hover_color=HOVER, command=lambda n=name: self.set_result_filter(n))
             b.pack(side=start(), padx=pads(6, 0))
             self.filter_buttons[name] = b
-        self.log_tools = frame(tb, fg_color=CARD)
-        ghost_button(self.log_tools, t("copy"), self.copy_log, width=self.text_width(t("copy"), sans(12)) + 28,
-                     height=28).pack(side=end())
-        ghost_button(self.log_tools, t("clear"), self.clear_logs, width=self.text_width(t("clear"), sans(12)) + 28,
-                     height=28).pack(side=end(), padx=pads(0, 6))
-        ghost_button(self.log_tools, t("support_report"), self.export_support_report,
-                     width=self.text_width(t("support_report"), sans(12)) + 28,
-                     height=28).pack(side=start())
 
-        self.best_tools = frame(tb, fg_color=CARD)
+        w_copy = self.text_width(t("copy"), sans(12)) + 28
+        w_clear = self.text_width(t("clear"), sans(12)) + 28
+        w_sr = self.text_width(t("support_report"), sans(12)) + 28
+        self.log_tools = frame(c, fg_color=CARD)
+        ghost_button(self.log_tools, t("copy"), self.copy_log, width=w_copy,
+                     height=30).pack(side=end())
+        ghost_button(self.log_tools, t("clear"), self.clear_logs, width=w_clear,
+                     height=30).pack(side=end(), padx=pads(0, 6))
+        ghost_button(self.log_tools, t("support_report"), self.export_support_report,
+                     width=w_sr, height=30).pack(side=start())
+
+        self.best_tools = frame(c, fg_color=CARD)
         self.sw_best_country = ctk.CTkSwitch(
             self.best_tools, text=t("best_per_country"), font=sans(12), text_color=TEXT_2,
             switch_width=34, switch_height=18, width=34, progress_color=ACCENT,
@@ -1618,29 +2530,49 @@ class App(ctk.CTk):
         if self.best_per_country:
             self.sw_best_country.select()
 
-        # Starred tab toolbar: re-test the saved routes, or move them between machines.
-        self.starred_tools = frame(tb, fg_color=CARD)
+        w_nf = self.text_width(t("next_faster"), sans(12)) + 30
+        self.btn_next_faster = ctk.CTkButton(
+            self.best_tools, text=t("next_faster"), command=self.switch_faster_route,
+            width=w_nf, height=30,
+            corner_radius=8, fg_color=ACCENT_SOFT, hover_color=HOVER, border_width=1,
+            border_color=ACCENT_LINE, text_color=TEXT, font=sans(12, True))
+        self.btn_next_faster.pack(side=start(), padx=pads(6, 0))
+        Tooltip(self.btn_next_faster, t("next_faster_tip"))
+
+        w_ts = self.text_width(t("test_starred"), sans(12)) + 28
+        w_cb = self.text_width(t("connect_best"), sans(12)) + 28
+        w_ex = self.text_width(t("export_starred"), sans(12)) + 26
+        w_im = self.text_width(t("import_starred"), sans(12)) + 26
+        self.starred_tools = frame(c, fg_color=CARD)
         ghost_button(self.starred_tools, t("test_starred"), self.test_starred_routes,
-                     width=self.text_width(t("test_starred"), sans(12)) + 30, height=28).pack(side=start())
+                     width=w_ts, height=30).pack(side=start())
         # Connect to the best proven starred route rather than testing the whole list: the same
         # "just get me online" job Quick Find does, aimed at what this user already trusts.
         self.btn_connect_best = ctk.CTkButton(
             self.starred_tools, text=t("connect_best"), command=self.connect_best_starred,
-            width=self.text_width(t("connect_best"), sans(12)) + 30, height=28,
+            width=w_cb, height=30,
             corner_radius=8, fg_color=GOOD_SOFT, hover_color=GOOD_HOVER, border_width=1,
             border_color=GOOD, text_color=GOOD_TEXT, font=sans(12, True))
         self.btn_connect_best.pack(side=start(), padx=pads(8, 0))
         Tooltip(self.btn_connect_best, t("connect_best_tip"))
         ghost_button(self.starred_tools, t("export_starred"), self.export_starred,
-                     width=self.text_width(t("export_starred"), sans(12)) + 28,
-                     height=28).pack(side=end(), padx=pads(0, 6))
+                     width=w_ex, height=30).pack(side=end(), padx=pads(0, 6))
         ghost_button(self.starred_tools, t("import_starred"), self.import_starred,
-                     width=self.text_width(t("import_starred"), sans(12)) + 28,
-                     height=28).pack(side=end())
+                     width=w_im, height=30).pack(side=end())
 
-        divider(c).grid(row=1, column=0, sticky="ew")
+        self._view_toolbars = {
+            "Results": (self.results_tools, res_req_w),
+            "Best routes": (self.best_tools, self.text_width(t("best_per_country"), sans(12)) + 52 + w_nf + 16),
+            "Starred": (self.starred_tools, w_ts + w_cb + w_ex + w_im + 24),
+            "Log": (self.log_tools, w_copy + w_clear + w_sr + 20),
+        }
+        for _bar, _w in self._view_toolbars.values():
+            _bar.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 8))
+            _bar.grid_remove()
+
+        divider(c).grid(row=2, column=0, sticky="ew")
         body = frame(c, fg_color=CARD)
-        body.grid(row=2, column=0, sticky="nsew", padx=pads(6, 4), pady=(2, 8))
+        body.grid(row=3, column=0, sticky="nsew", padx=pads(6, 4), pady=(2, 8))
         body.grid_columnconfigure(0, weight=1)
         body.grid_rowconfigure(0, weight=1)
 
@@ -1654,6 +2586,8 @@ class App(ctk.CTk):
 
         bf = frame(body, fg_color=CARD)
         self.best_tree = self.make_tree(bf, self.BEST_COLUMNS)
+        for key, *_ in self.BEST_COLUMNS:
+            self.best_tree.heading(self.tree_key(key), command=lambda k=key: self.on_best_sort(k))
         self.views["Best routes"] = bf
 
         sf = frame(body, fg_color=CARD)
@@ -1678,8 +2612,16 @@ class App(ctk.CTk):
         self.log_box.tag_config("HEADER", foreground=ACCENT, font=mono(10, True))
         self.views["Log"] = lf
 
-        for tree in (self.tree, self.best_tree, self.starred_tree):
-            tree.bind("<Double-1>", lambda _e, tr=tree: self.connect_selected(tr))
+        for tree, sort_fn in ((self.tree, self.on_sort), (self.best_tree, self.on_best_sort),
+                              (self.starred_tree, self.on_starred_sort)):
+            # Plain single/double/triple clicks on headings sort immediately on press (matching
+            # Shift+Click) so rapid clicks never get swallowed by Treeview's DoubleClick binding.
+            for seq in ("<Button-1>", "<Triple-Button-1>"):
+                tree.bind(seq, lambda e, tr=tree, cb=sort_fn: self._on_heading_click(e, tr, cb), add="+")
+            for seq in ("<Shift-Button-1>", "<Shift-Double-Button-1>", "<Shift-Triple-Button-1>"):
+                tree.bind(seq, lambda e, tr=tree, cb=sort_fn: self._on_heading_click(e, tr, cb, add=True))
+            tree.bind("<Double-1>", lambda e, tr=tree, cb=sort_fn: self._on_heading_click(e, tr, cb)
+                      if tr.identify_region(e.x, e.y) == "heading" else self.connect_selected(tr))
             tree.bind("<Button-3>", lambda e, tr=tree: self.show_row_menu(e, tr))
             if platform.system() == "Darwin":
                 tree.bind("<Button-2>", lambda e, tr=tree: self.show_row_menu(e, tr))
@@ -1771,6 +2713,7 @@ class App(ctk.CTk):
     def build_insights(self, parent):
         works = card(parent)
         works.pack(fill="x")
+        self.works_card = works
         label(works, t("works_title"), 14, bold=True).pack(anchor=a_start(), fill="x", padx=16, pady=(14, 0))
         label(works, t("works_sub"), 11, MUTED).pack(anchor=a_start(), fill="x", padx=16)
         self.works_rows = frame(works, fg_color=CARD)
@@ -1793,18 +2736,7 @@ class App(ctk.CTk):
                 f.grid(row=0, column=0, sticky="nsew")
             else:
                 f.grid_remove()
-        self.results_tools.pack_forget()
-        self.best_tools.pack_forget()
-        self.log_tools.pack_forget()
-        self.starred_tools.pack_forget()
-        if name == "Results":
-            self.results_tools.pack(side=start(), fill="x", expand=True, padx=pads(10, 0))
-        elif name == "Best routes":
-            self.best_tools.pack(side=start(), fill="x", expand=True, padx=pads(10, 0))
-        elif name == "Log":
-            self.log_tools.pack(side=start(), fill="x", expand=True, padx=pads(10, 0))
-        elif name == "Starred":
-            self.starred_tools.pack(side=start(), fill="x", expand=True, padx=pads(10, 0))
+        self._layout_view_toolbar(name)
 
         # Draw the table being opened if something changed while it was hidden. Starred also
         # redraws on every switch: its rows carry live pings, and the tab is small.
@@ -1814,6 +2746,42 @@ class App(ctk.CTk):
         if name in self.VIEW_RENDERERS and (name in dirty or name == "Starred"):
             getattr(self, self.VIEW_RENDERERS[name])()
             dirty.discard(name)
+
+    def _on_tab_bar_resize(self):
+        view = self.__dict__.get("view")
+        if view in self.__dict__.get("_view_toolbars", ()):
+            self._layout_view_toolbar(view)
+
+    def _layout_view_toolbar(self, name=None):
+        tb = self.__dict__.get("results_tab_bar")
+        seg = self.__dict__.get("seg_view")
+        toolbars = self.__dict__.get("_view_toolbars")
+        if tb is None or seg is None or not toolbars:
+            return
+        name = name or self.__dict__.get("view")
+        for key, (bar, _w) in toolbars.items():
+            if key != name:
+                bar.pack_forget()
+                bar.grid_remove()
+        spec = toolbars.get(name)
+        if spec is None:
+            return
+        bar, req_w = spec
+        avail = tb.winfo_width()
+        if avail <= 1:
+            avail = max(0, tb.master.winfo_width() - 24)
+        seg_w = max(0, seg.winfo_reqwidth(), seg.winfo_width())
+        want_inline = True if avail <= 1 else (avail >= seg_w + req_w + 12)
+        state = (name, want_inline)
+        if self.__dict__.get("_toolbar_layout_state") == state and bar.winfo_manager():
+            return
+        self._toolbar_layout_state = state
+        if want_inline:
+            bar.grid_remove()
+            bar.pack(in_=tb, side=start(), fill="x", expand=True, padx=pads(10, 0))
+        else:
+            bar.pack_forget()
+            bar.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 8))
 
     def set_result_filter(self, name):
         self.result_filter = name
@@ -1829,38 +2797,7 @@ class App(ctk.CTk):
 
     # ---------------- toasts ----------------
     def toast(self, msg, kind="info", action=None, action_text=None, ms=4000):
-        if self._toast is not None:
-            try:
-                self._toast.destroy()
-            except tk.TclError:
-                pass
-        color = {"info": ACCENT, "success": GOOD, "error": BAD, "warn": WARN}.get(kind, ACCENT)
-        toast = ctk.CTkFrame(self, fg_color=INPUT, corner_radius=10, border_width=1, border_color=BORDER_2)
-        ctk.CTkFrame(toast, fg_color=color, width=4, height=1, corner_radius=2).pack(
-            side=start(), fill="y", padx=pads(10, 0), pady=10)
-        label(toast, msg, 12, wraplength=360).pack(side=start(), padx=12, pady=10)
-
-        def close():
-            try:
-                toast.destroy()
-            except tk.TclError:
-                pass
-
-        if action:
-            ghost_button(toast, action_text, lambda: (action(), close()),
-                         width=max(90, self.text_width(action_text, sans(12)) + 28), height=28,
-                         fg_color=INPUT).pack(side=start(), padx=pads(0, 10))
-        if i18n.RTL:
-            toast.place(relx=0.0, rely=1.0, x=24, y=-24, anchor="sw")
-        else:
-            toast.place(relx=1.0, rely=1.0, x=-24, y=-24, anchor="se")
-        toast.lift()
-        toast.bind("<Button-1>", lambda _e: close())
-        self._toast = toast
-        # ms=0 (or None) means 'stay until replaced or clicked', which is what a persistent
-        # update banner needs. after(0, ...) would close it before it was ever drawn.
-        if ms:
-            self.after(int(ms), close)
+        _window_ops.toast(self, sys.modules[__name__], msg, kind=kind, action=action, action_text=action_text, ms=ms)
 
     # ---------------- header / hero ----------------
     def render_header(self):
@@ -1896,23 +2833,54 @@ class App(ctk.CTk):
         else:
             self.lbl_badge.pack_forget()
 
-    def render_hero(self):
-        if self.worker_running():
-            self.show_hero("live")
+    def country_iso(self, country):
+        """Resolves a Windscribe country/region label to its 2-letter lowercase ISO code."""
+        if not country:
+            return ""
+        key = country.strip().lower()
+        for loc in self.__dict__.get("locations") or ():
+            if (loc.get("country") or "").strip().lower() == key and loc.get("country_code"):
+                return str(loc["country_code"]).strip().lower()
+        return _COUNTRY_ISO.get(key, "")
+
+    def get_flag_image(self, country, small=False):
+        """Loads and caches a Tk PhotoImage country flag (wide faded backdrop or small badge)."""
+        iso = self.country_iso(country)
+        if not iso:
+            return None
+        cache = self.__dict__.setdefault("_flag_cache", {})
+        ckey = (iso, bool(small))
+        if ckey in cache:
+            return cache[ckey]
+        path = os.path.join(_flag_dir(), f"{iso}_s.png" if small else f"{iso}.png")
+        img = None
+        if os.path.isfile(path):
+            try:
+                img = tk.PhotoImage(master=self, file=path)
+            except tk.TclError:
+                img = None
+        if img is not None:
+            cache[ckey] = img
+        return img
+
+    def set_hero_flag(self, kind, country=None):
+        """Applies or clears the subtle Hero background flag and inline badge for *kind* ('rec'|'live')."""
+        d = self.__dict__
+        wide = self.get_flag_image(country, small=False) if country else None
+        badge = self.get_flag_image(country, small=True) if country else None
+        if kind == "rec":
+            if "_hero_state" in d:
+                d["_hero_state"]["flag_wide"] = wide
+                d["_hero_state"]["flag_small"] = badge
+                self._redraw_rec_hero()
             return
-        best = self.best_result()
-        if best:
-            self.lbl_rec_name.configure(text=loc_name(best["city"], best["node"]))
-            self.lbl_rec_country.configure(text=best["country"])
-            self.lbl_rec_route.configure(text=f" {best['proto']}:{best['port']} ")
-            self.rec_stats["ping"].configure(text=f"{best['ping']:.0f} {t('ms')}", text_color=ping_color(best["ping"]))
-            self.rec_stats["loss"].configure(text=f"{best['loss']:.0f}%" if best["loss"] is not None else "–")
-            self.rec_stats["time"].configure(text=t("secs", v=f"{best['duration']:.1f}"))
-            self.style_star_button(self.is_starred(best))
-            self.show_hero("rec")
-        else:
-            self.reset_live_idle()
-            self.show_hero("live")
+        if "_live_state" in d:
+            d["_live_state"]["flag_wide"] = wide
+            d["_live_state"]["flag_small"] = badge
+            self._redraw_live_top()
+
+    def render_hero(self):
+        _live_ops.render_hero(self, sys.modules[__name__])
 
     def reset_live_idle(self):
         title, sub = self.scope_summary()
@@ -1920,6 +2888,7 @@ class App(ctk.CTk):
         self.lbl_target.configure(text=title)
         self.lbl_target_sub.configure(text=sub)
         self.lbl_route.pack_forget()
+        self.set_hero_flag("live", None)
         self.lbl_ping.configure(text="–", text_color=TEXT)
         self.lbl_ping_detail.configure(text=" ")
         self.reset_phases()
@@ -1929,67 +2898,22 @@ class App(ctk.CTk):
         self.lbl_prog_right.configure(text=t("press_start"))
 
     def set_target(self, caption_key, city, node, country, route):
-        self.lbl_caption.configure(text=t(caption_key).upper(), text_color=ACCENT)
-        self.lbl_target.configure(text=loc_name(city, node))
-        self.lbl_target_sub.configure(text=country)
-        self.lbl_route.configure(text=f" {route} ")
-        self.lbl_route.pack(side=start(), padx=pads(8, 0))
-        self.lbl_ping.configure(text="–", text_color=TEXT)
-        self.lbl_ping_detail.configure(text=" ")
-        self.reset_phases()
+        _live_ops.set_target(self, sys.modules[__name__], caption_key, city, node, country, route)
 
     def reset_phases(self):
-        for bar, name_lbl, time_lbl in self.phase_widgets:
-            bar.show(0, BORDER_2)
-            name_lbl.configure(text_color=MUTED, font=sans(12))
-            time_lbl.configure(text="")
+        _live_ops.reset_phases(self, sys.modules[__name__])
 
-    def set_phase(self, idx, state, secs=None):
-        bar, name_lbl, time_lbl = self.phase_widgets[idx]
-        if state == "active":
-            bar.busy(ACCENT)
-            name_lbl.configure(text_color=TEXT, font=sans(12, True))
-            time_lbl.configure(text="…", text_color=ACCENT)
-            return
-        bar.show(1, {"done": GOOD, "fail": BAD}.get(state, BORDER_2))
-        name_lbl.configure(text_color=TEXT_2, font=sans(12))
-        if state == "skip":
-            time_lbl.configure(text=t("skipped"), text_color=MUTED)
-        elif state == "fail" and secs is None:
-            time_lbl.configure(text=t("failed_lc"), text_color=BAD)
-        else:
-            time_lbl.configure(text=t("secs", v=f"{secs:.1f}") if secs is not None else "",
-                               text_color=BAD if state == "fail" else MUTED)
+    def set_phase(self, idx, state, secs=None, label_text=None):
+        _live_ops.set_phase(self, sys.modules[__name__], idx, state, secs=secs, label_text=label_text)
 
     def begin_test(self, i, total, executed, city, node, country, route):
-        self.step = (i, total, executed, time.time())
-        if self.run:
-            self.run.update(current=i, total=total)
-        self.set_target("cap_testing", city, node, country, route)
-        self.progress_bar.show((i - 1) / total)
-        self.lbl_prog_left.configure(text=t("test_progress", i=num(i), total=num(total),
-                                            pct=int((i - 1) / total * 100)))
-        self.title(f"{APP_NAME}  ·  {i}/{total}")
+        _live_ops.begin_test(self, sys.modules[__name__], i, total, executed, city, node, country, route)
 
     def set_ping(self, result):
-        if result:
-            self.lbl_ping.configure(text=f"{result['avg']:.0f}", text_color=ping_color(result["avg"]))
-            self.lbl_ping_detail.configure(text=t("ping_detail", a=f"{result['min']:.0f}", b=f"{result['max']:.0f}",
-                                                  c=f"{result['loss']:.0f}"))
-        else:
-            self.lbl_ping.configure(text="–", text_color=BAD)
-            self.lbl_ping_detail.configure(text=t("no_reply"))
+        _live_ops.set_ping(self, sys.modules[__name__], result)
 
     def set_connected(self, text):
-        self.connected_to = text
-        if text:
-            self.lbl_conn.configure(text=f"   ●  {t('connected_chip', x=text)}   ")
-            self.lbl_conn.grid()
-        else:
-            self.lbl_conn.grid_remove()
-        # The IP, the firewall and the data reading all change at exactly this moment, and the
-        # rotate-IP button is only useful while connected. One read here covers all three.
-        self.refresh_windscribe_state()
+        _live_ops.set_connected(self, sys.modules[__name__], text)
 
     def _tick(self):
         run = self.run
@@ -2007,58 +2931,30 @@ class App(ctk.CTk):
                     text = t("estimating", elapsed=elapsed)
             self.lbl_prog_right.configure(text=text)
         self._maybe_verify_connection()
-        self.after(1000, self._tick)
+        hidden = False
+        try:
+            hidden = self.state() in ("withdrawn", "iconic")
+        except Exception:
+            pass
+        if (
+            not self.worker_running()
+            and not hidden
+            and not os.environ.get("PYTEST_CURRENT_TEST")
+            and (time.monotonic() - self.__dict__.get("_last_idle_sync", 0.0)) >= 8.0
+        ):
+            self._last_idle_sync = time.monotonic()
+            self.refresh_windscribe_state(delay_ms=0)
+
+        cadence_ms = 3000 if (hidden and not self.worker_running()) else 1000
+        self.after(cadence_ms, self._tick)
 
     CONNECTION_CHECK_SECONDS = 15
 
     def _maybe_verify_connection(self):
-        """Clears the Connected pill when Windscribe has dropped the tunnel behind our back.
-
-        The pill used to be set once and believed for ever: a tunnel killed by the client, the
-        network or a laptop sleep still showed Connected hours later. This asks the CLI on a slow
-        timer, on a daemon thread, and only while nothing else is using the client - a status
-        call during a run would fight the worker for it.
-        """
-        if not self.connected_to or self.worker_running():
-            return
-        if self.__dict__.get("_conn_check_busy"):
-            return                      # the previous probe has not answered yet
-        now = time.time()
-        last = self.__dict__.get("_conn_check_at", 0)
-        if now - last < self.CONNECTION_CHECK_SECONDS:
-            return
-        self._conn_check_at = now
-        self._conn_check_busy = True
-
-        def probe():
-            # probe_status, not run_cli: the latter shares the worker's output file and its
-            # hang counter, so a slow poll would both corrupt a run's log and count towards
-            # HUNG_TIMEOUT_STREAK. A stub without it falls back to the old call.
-            probe_fn = getattr(self.worker, "probe_status", None)
-            if probe_fn is not None:
-                out = probe_fn(timeout=6)
-            else:
-                out = ""
-                try:
-                    _, out = self.worker.run_cli(["status"], timeout=8)
-                except Exception:
-                    out = ""
-            self.post(self._connection_check_done, out)
-
-        threading.Thread(target=probe, daemon=True).start()
+        _live_ops.maybe_verify_connection(self, sys.modules[__name__])
 
     def _connection_check_done(self, out):
-        """The CLI answered (or did not). Runs on the Tk thread."""
-        self._conn_check_busy = False
-        if self.worker_running():
-            # A run started while the probe was in flight. Its answer describes the state before
-            # that run and would now be wrong - the run owns the client and the pill.
-            return
-        if not out or not self.connected_to:
-            return                      # no answer is not evidence of a drop
-        if WindscribeWorker.is_disconnected_output(out):
-            self.set_connected(None)
-            self.log_message("Windscribe reports the tunnel is down; clearing the indicator.", "WARN")
+        _live_ops.connection_check_done(self, sys.modules[__name__], out)
 
     # ---------------- updates ----------------
     UPDATE_CHECK_DELAY = 3000          # ms after launch; the window comes first
@@ -2094,53 +2990,12 @@ class App(ctk.CTk):
             self._check_updates(manual=True)
 
     def _check_updates(self, manual=False, retry_after_connect=True):
-        """Asks GitHub for the newest release. Silent unless `manual`.
-
-        `retry_after_connect` exists because of this app's own audience: on a censored network
-        api.github.com is unreachable until the VPN is up, so a failed quiet check is not an
-        error - it just has to be tried again once a tunnel works.
-        """
-        if self.__dict__.get("_update_check_busy"):
-            return
-        self._update_check_busy = True
-        if manual:
-            self.toast(t("update_checking"), "info", ms=2500)
-
-        def work():
-            release, reason = _updater.check(APP_VERSION)
-            self.post(self._update_checked, release, reason, manual, retry_after_connect)
-
-        threading.Thread(target=work, daemon=True).start()
+        _update_ops.check_updates(self, sys.modules[__name__], manual=manual,
+                                  retry_after_connect=retry_after_connect)
 
     def _update_checked(self, release, reason, manual, retry_after_connect):
-        """Runs on the Tk thread."""
-        self._update_check_busy = False
-        if release is None:
-            # A quiet check that fails is not news; it will be retried after a connection.
-            if reason == "unreachable" and retry_after_connect:
-                self.__dict__["_update_retry_pending"] = True
-            self._set_version_indicator()          # nothing to offer: restore the plain version
-            self.hide_update_pill()
-            if manual:
-                self.toast(t("update_uptodate", v=APP_VERSION) if reason in ("same", "older")
-                           else t("update_unreachable"),
-                           "success" if reason in ("same", "older") else "warn", ms=4200)
-            return
-        self.__dict__["_update_retry_pending"] = False
-        self._pending_release = release
-        version = release.get("tag_name", "")
-        self._set_version_indicator(f"v{APP_VERSION} → {version}", ACCENT)
-
-        if not _updater.can_self_update():
-            # A source run cannot replace itself; offer the page instead of downloading 14 MB
-            # the user would then have to unpack by hand.
-            self.show_update_pill(t("update_pill_version", v=version), "release")
-            return
-
-        # Start it without being asked. The user's decision point is the restart, not the
-        # download - and a toast here would interrupt a test run to announce a byte count.
-        self.show_update_pill(t("update_pill_downloading", v=version), "downloading")
-        self.download_update(quiet=True)
+        _update_ops.update_checked(self, sys.modules[__name__], release, reason,
+                                   manual, retry_after_connect)
 
     def on_tunnel_connected(self):
         """A quiet check that could not reach GitHub gets one more try once a VPN is up."""
@@ -2150,167 +3005,43 @@ class App(ctk.CTk):
         self._check_updates(manual=False, retry_after_connect=False)
 
     def download_update(self, quiet=False):
-        """Stages the archive in the background; the pill becomes "restart to update".
-
-        `quiet` is the automatic pass: it says nothing on success and nothing on failure, because
-        the pill already shows where things stand. A user who clicked is owed an explanation, so
-        quiet=False keeps the toasts.
-        """
-        release = self.__dict__.get("_pending_release")
-        if not release:
-            return
-        if self.__dict__.get("_update_downloading"):
-            return
-        self._update_downloading = True
-        if not quiet:
-            self.toast(t("update_downloading"), "info", ms=4000)
-
-        def work():
-            ok = self._stage_release(release)
-            self.post(self._update_staged, ok, release, quiet)
-
-        threading.Thread(target=work, daemon=True).start()
+        _update_ops.download_update(self, sys.modules[__name__], quiet=quiet)
 
     def _stage_release(self, release):
-        """Downloads and unpacks on a worker thread. Never touches user data."""
-        name = _updater.asset_name()
-        if not name:
-            return False
-        asset = next((a for a in release.get("assets") or [] if a.get("name") == name), None)
-        if not asset:
-            return False
-        blob_url = asset.get("browser_download_url")
-        if not blob_url:
-            return False
-        fd, path = tempfile.mkstemp(prefix="ts_release_", suffix=".zip")
-        os.close(fd)
-        try:
-            if not _updater.download_asset(blob_url, path):
-                return False
-            staged, got = _updater.stage(zip_path=path)
-            self.__dict__["_staged_update"] = staged
-            self.__dict__["_staged_names"] = got
-            return bool(staged)
-        finally:
-            try:
-                os.remove(path)
-            except OSError:
-                pass
+        return _update_ops.stage_release(self, sys.modules[__name__], release)
 
     def _update_staged(self, ok, release, quiet=False):
-        """Runs on the Tk thread once staging has finished."""
-        self._update_downloading = False
-        version = release.get("tag_name", "")
-        if not ok:
-            # The pill is the retry: one click asks again, and that click is not quiet.
-            self.show_update_pill(t("update_pill_version", v=version), "retry")
-            if not quiet:
-                self.toast(t("update_download_failed"), "error", ms=6000)
-            return
-        if not _updater.can_self_update():
-            # Running from source: replacing main.py's folder is not this button's business.
-            self.show_update_pill(t("update_pill_version", v=version), "release")
-            return
-        self._set_version_indicator(f"v{APP_VERSION} → {version}", GOOD)
-        self.show_update_pill(t("restart_to_update_pill"), "ready")
-        self.toast(t("update_ready", v=version), "success",
-                   action=self.restart_to_update, action_text=t("restart_to_update"), ms=0)
+        _update_ops.update_staged(self, sys.modules[__name__], ok, release, quiet=quiet)
 
     def restart_to_update(self):
-        """Saves settings and hands over to the detached swap script."""
-        staged = self.__dict__.get("_staged_update")
-        if not staged:
-            return
-        if self.worker_running():
-            # The script waits for this PID; killing a run to install an update is not a trade the
-            # user asked for, and the banner stays up so the click is not lost.
-            self.toast(t("update_busy"), "warn", ms=5000)
-            return
-        try:
-            _updater.close_other_instances()
-        except Exception:
-            pass
-        script = _updater.stage_windows_swap(staged)
-        if not script or not _updater.launch_swap(script):
-            self.toast(t("update_download_failed"), "error", ms=6000)
-            return
-        self._updating = True
-        self.on_close()
+        _update_ops.restart_to_update(self, sys.modules[__name__])
 
     # ---------------- results ----------------
-    def add_result_row(self, city, node, country, proto, port, status, duration, ping, loss, reason=""):
-        """Records a finished test, replacing the earlier row for the same route.
+    @staticmethod
+    def _lookup_result_index(app, city, node, country, proto, port):
+        return _results_ops.lookup_result_index(app, city, node, country, proto, port)
 
-        The database already keys on (location, city, country, protocol, port) and uses INSERT OR
-        REPLACE, but the in-memory list did not: re-testing a starred route left the old row beside
-        the new one, so Results showed the same route twice with two different verdicts.
-        """
-        node = node or ""
-        fresh = {"city": city, "node": node, "country": country, "proto": proto, "port": port,
-                 "status": status, "duration": duration or 0, "ping": ping, "loss": loss,
-                 "reason": reason or ""}
-        for i, r in enumerate(self.results):
-            if (r["city"] == city and r["node"] == node and r["country"] == country
-                    and r["proto"] == proto and r["port"] == port):
-                self.results[i] = dict(fresh, id=r["id"])
-                break
-        else:
-            self.results.append(dict(fresh, id=len(self.results)))
-        self.render_data()
-        self.apply_live_starred(city, node, country, proto, port, status, ping)
+    @staticmethod
+    def _schedule_or_render(app):
+        _results_ops.schedule_or_render(app)
+
+    def add_result_row(self, city, node, country, proto, port, status, duration, ping, loss, reason="", speed_mbps=None):
+        _results_ops.add_result_row(self, sys.modules[__name__], city, node, country, proto, port,
+                                    status, duration, ping, loss, reason=reason, speed_mbps=speed_mbps)
 
     def set_result_reason(self, city, node, country, proto, port, reason):
-        """Attaches a failure reason key to a recorded row and refreshes Results."""
-        node = node or ""
-        for r in self.results:
-            if (r["city"] == city and r["node"] == node and r["country"] == country
-                    and r["proto"] == proto and r["port"] == port):
-                r["reason"] = reason or ""
-                self._refresh_view("Results")
-                return
+        _results_ops.set_result_reason(self, city, node, country, proto, port, reason)
 
-    def apply_live_starred(self, city, node, country, proto, port, status, ping):
-        """Updates a starred route the moment its test returns, so the Starred tab shows progress.
+    def set_result_speed(self, city, node, country, proto, port, speed_mbps):
+        _results_ops.set_result_speed(self, sys.modules[__name__], city, node, country, proto, port, speed_mbps)
 
-        A failure clears the ping: showing "179 ms" next to "Timed out" is a contradiction the user
-        reads as a bug. The old ping is history, and history is not what the row is for.
-        """
-        if not self.starred:
-            return
-        key = f"{country}|{city}|{node or ''}|{proto}:{port}"
-        for entry in self.starred:
-            if route_key(entry) == key:
-                entry["status"] = status
-                entry["ping"] = int(round(ping)) if (status == "SUCCESS" and ping is not None) else None
-                entry["tested_at"] = now_iso()
-                self._starred_dirty = True
-                if self.view == "Starred":
-                    self.render_starred()
-                return
+    def apply_live_starred(self, city, node, country, proto, port, status, ping, speed_mbps=None, loss=None):
+        _results_ops.apply_live_starred(self, sys.modules[__name__], city, node, country, proto, port,
+                                        status, ping, speed_mbps=speed_mbps, loss=loss)
 
     def reload_results_table(self):
-        self.results = []
-        db_mgr = self.worker.db
-        if hasattr(db_mgr, "fetch_extras"):
-            extras = db_mgr.fetch_extras()
-            reasons = {k: v.get("reason", "") for k, v in extras.items()}
-        else:
-            extras = {}
-            reasons = db_mgr.fetch_reasons() if hasattr(db_mgr, "fetch_reasons") else {}
-        for city, node, country, proto, port, status, duration, ping, loss in db_mgr.fetch_results():
-            node_s = node or ""
-            key = (city, node_s, country, proto, port)
-            extra = extras.get(key, {})
-            self.results.append({"id": len(self.results), "city": city, "node": node_s, "country": country,
-                                 "proto": proto, "port": port, "status": status, "duration": duration or 0,
-                                 "ping": ping, "loss": loss,
-                                 "reason": reasons.get(key, ""),
-                                 "net_fp": extra.get("net_fp", ""),
-                                 "speed_mbps": extra.get("speed_mbps")})
-        self.render_data()
+        _results_ops.reload_results_table(self)
 
-    #: view name -> the method that draws it. Only tables are lazy; stats and insights are a
-    #: handful of labels and stay up to date regardless of which tab is open.
     VIEW_RENDERERS = {
         "Results": "render_results",
         "Best routes": "render_best",
@@ -2318,169 +3049,61 @@ class App(ctk.CTk):
     }
 
     def _refresh_view(self, name):
-        """Draws `name` if it is on screen, otherwise marks it for the next visit.
+        _results_ops.refresh_view(self, name)
 
-        `view` is read through __dict__ on purpose: a test stub subclassing App without building a
-        window has no `view`, and plain attribute access would fall through to Tk's __getattr__,
-        which recurses on a widget that was never initialised.
-        """
-        view = self.__dict__.get("view")
-        if name == view:
-            getattr(self, self.VIEW_RENDERERS[name])()
-            self.__dict__.setdefault("_dirty_views", set()).discard(name)
-        else:
-            self.__dict__.setdefault("_dirty_views", set()).add(name)
+    RENDER_COALESCE_MS = 180
+
+    def schedule_render(self):
+        _results_ops.schedule_render(self, sys.modules[__name__])
+
+    def _flush_render(self):
+        _results_ops.flush_render(self)
 
     def render_data(self):
-        """Refreshes the shared panels and whichever table is actually visible.
-
-        The hidden tables are marked dirty instead of rebuilt. `set_view` draws a dirty table when
-        the user switches to it, so the cost lands on the switch rather than on every finished
-        route - and a route finishing never pays for three Treeviews nobody can see.
-        """
-        view = self.__dict__.get("view")
-        dirty = self.__dict__.setdefault("_dirty_views", set())
-        for name, method in self.VIEW_RENDERERS.items():
-            if name == view:
-                getattr(self, method)()
-                dirty.discard(name)
-            else:
-                dirty.add(name)
-        self.render_stats()
-        self.render_insights()
-        if not self.worker_running():
-            self.render_hero()
+        _results_ops.render_data(self)
 
     def star_selected(self, tree):
-        """Star every selected row, or unstar all of them if they are already starred.
-        This used to toggle row by row, so a mixed selection (some starred, some not) flipped every
-        entry: the starred ones lost their star and the others gained one. One action, one direction:
-        if any row is unstarred the whole selection is starred, otherwise it is cleared.
-        """
-        sel = tree.selection()
-        if tree is getattr(self, "starred_tree", None):
-            picked = [self.starred[int(i)] for i in sel if i.isdigit() and int(i) < len(self.starred)]
-        else:
-            picked = [self.results[int(i)] for i in sel if i.isdigit() and int(i) < len(self.results)]
-        if not picked:
-            return
-        routes = [route_from_result(r) for r in picked]
-        routes = [r for r in routes if r]     # a row that names no route has no key to compare
-        if not routes:
-            return
-        keys = {route_key(r) for r in routes}
-        all_starred = all(any(route_key(s) == k for s in self.starred) for k in keys)
-        for r in picked:
-            route = route_from_result(r)
-            if not route:
-                continue
-            key = route_key(route)
-            is_on = any(route_key(s) == key for s in self.starred)
-            if all_starred and is_on:
-                self.starred = [s for s in self.starred if route_key(s) != key]
-            elif not all_starred and not is_on:
-                self.starred.append(route)
-        self.forget_client_favourites()
-        self.save_all_config()
-        if not self.worker_running():
-            self.update_scope_preview()
-        self.render_hero()
-        # The user acted on the starred list itself, so its table is redrawn now rather
-        # than waiting for a switch - that is the feedback the click is supposed to give.
-        self.render_results()
-        self.render_starred()
+        _results_ops.star_selected(self, sys.modules[__name__], tree)
 
     def unstar_selected(self, tree):
-        """Unstars every selected row (Delete in the Starred tab, or the row menu)."""
-        if tree is getattr(self, "starred_tree", None):
-            picked = [self.starred[int(iid)] for iid in tree.selection()
-                      if iid.isdigit() and int(iid) < len(self.starred)]
-        else:
-            picked = []
-            for iid in tree.selection():
-                r = self.results[int(iid)] if iid.isdigit() and int(iid) < len(self.results) else None
-                route = route_from_result(r) if r else None
-                if route:
-                    key = route_key(route)
-                    picked.extend(s for s in self.starred if route_key(s) == key)
-        if not picked:
-            return
-        gone = {route_key(r) for r in picked}
-        self.starred = [s for s in self.starred if route_key(s) not in gone]
-        self.forget_client_favourites()
-        self.save_all_config()
-        if not self.worker_running():
-            self.update_scope_preview()
-        self.render_hero()
-        self._refresh_view("Results")
-        self._refresh_view("Starred")
+        _results_ops.unstar_selected(self, sys.modules[__name__], tree)
 
     def forget_client_favourites(self):
-        """Drop from client_favs any server with no starred route left.
-        client_favs is what the favourites filter reads and what survives a restart, so a server that
-        lost its last starred route must leave it too. Without this the server stayed in the filter and
-        came back as a protocol-less entry on the next start - a favourite the user had already removed,
-        with no way to tell it apart from one added in the client.
-        """
-        still = {f"{s['country']}|{s['city']}|{s['node']}" for s in self.starred
-                 if s.get("country") and s.get("node")}
-        self.client_favs = {k for k in self.client_favs if k in still}
+        _results_ops.forget_client_favourites(self)
 
     SEARCH_DELAY_MS = 120    # long enough to swallow a burst of keys, short enough to feel live
 
     def schedule_search(self):
-        """Redraws the Results table soon, not now.
-
-        Every keystroke used to rebuild the whole Treeview: on a 5,000-route run that is a visible
-        stutter while typing. The redraw is coalesced so a burst of keys costs one render. Calls to
-        render_results() itself are untouched - only typing goes through here.
-        """
-        pending = self.__dict__.get("_search_after")
-        if pending is not None:
-            try:
-                self.after_cancel(pending)
-            except (tk.TclError, AttributeError):
-                pass
-        self._search_after = self.after(self.SEARCH_DELAY_MS, self._run_scheduled_search)
+        _results_ops.schedule_search(self)
 
     def _run_scheduled_search(self):
-        self._search_after = None
-        self.render_results()
+        _results_ops.run_scheduled_search(self)
+
+    def visible_results(self):
+        return _results_ops.visible_results(self)
+
+    def toggle_network_filter(self):
+        _results_ops.toggle_network_filter(self, sys.modules[__name__])
 
     def best_routes(self):
-        return diag.rank_best_routes(self.results, per_country=self.__dict__.get("best_per_country", False))
+        return _results_ops.best_routes(self, sys.modules[__name__])
 
     def toggle_best_per_country(self):
-        self.best_per_country = bool(self.sw_best_country.get())
-        self.save_all_config()
-        # The switch lives on this tab, so the table is redrawn now: the user is watching it.
-        self.render_best()
+        _results_ops.toggle_best_per_country(self)
 
     def best_result(self):
-        rows = diag.rank_best_routes(self.results, per_country=False)
-        return rows[0] if rows else None
+        return _results_ops.best_result(self, sys.modules[__name__])
 
     @staticmethod
     def status_label(status):
-        key = f"status_{status}"
-        return t(key) if key in i18n.STRINGS else status
+        return _results_ops.status_label(sys.modules[__name__], status)
 
     @classmethod
     def status_text(cls, r):
-        """The Status column: one clean word, nothing else.
-
-        The failure reason used to be appended here ("Timed out · Handshake blocked"), which made
-        the widest column in the table wrap and pushed the ping and loss columns out of view. The
-        reason is still diagnosed and stored - it goes to the log, the database, the CSV and the
-        support report - but the table shows the verdict only.
-        """
-        return cls.status_label(r["status"])
+        return _results_ops.status_text(cls, r)
 
     def result_values(self, r):
-        return (r["country"], f"{r['proto']}:{r['port']}", self.status_text(r),
-                t("secs", v=f"{r['duration']:.1f}") if r["status"] == "SUCCESS" else "–",
-                f"{r['ping']:.0f} {t('ms')}" if r["ping"] is not None else "–",
-                f"{r['loss']:.0f}%" if r["loss"] is not None else "–")
+        return _results_ops.result_values(self, sys.modules[__name__], r)
 
     # ---------------- tables and the row menu: implemented in views.py ----------------
     # Thin forwarders on purpose. Tests bind these onto stubs (`show_row_menu = main.App.show_row_menu`),
@@ -2494,32 +3117,31 @@ class App(ctk.CTk):
         _views.render_starred(self)
 
     def starred_sort_key(self, r):
-        col = self.starred_sort_col
-        if col == "#0":
-            return (r["city"].lower(), r["node"].lower())
-        if col == "country":
-            return r["country"].lower()
-        if col == "route":
-            return (r["proto"] or "", int(r["port"] or 0))
-        if col == "status":
-            return r.get("status") or ""
-        return r["ping"] if r.get("ping") is not None else float("inf")
-    def on_starred_sort(self, col):
-        """Same three-state cycle as the Results table: ascending, descending, newest first."""
-        if self.starred_sort_col == col:
-            if self.starred_sort_desc:
-                self.starred_sort_col, self.starred_sort_desc = None, False
-            else:
-                self.starred_sort_desc = True
-        else:
-            self.starred_sort_col, self.starred_sort_desc = col, False
-        for key, text, _, _ in self.STARRED_COLUMNS:
-            arrow = ("  ↓" if self.starred_sort_desc else "  ↑") if key == self.starred_sort_col else ""
-            title = vis(t(text))
-            self.starred_tree.heading(self.tree_key(key),
-                                      text=(arrow.strip() + "  " + title) if arrow and i18n.RTL
-                                      else title + arrow)
-        self.render_starred()
+        """The sort key for one Starred column; views owns the branch table."""
+        return _views.starred_sort_key(self.starred_sort_col, r)
+
+    def _on_heading_click(self, event, tree, sort_fn, add=False):
+        """Triggers heading sort immediately on click press regardless of click speed."""
+        if tree.identify_region(event.x, event.y) != "heading":
+            return None
+        col_id = tree.identify_column(event.x)
+        if not col_id:
+            return "break"
+        col = "#0" if col_id == "#0" else tree.column(col_id, "id")
+        if col:
+            shift_held = bool(add or (getattr(event, "state", 0) & 0x1))
+            sort_fn(col, add=shift_held)
+        return "break"
+
+    def _on_heading_shift_click(self, event, tree, sort_fn):
+        """Appends or toggles a secondary sort column in one Shift+Left-Click on any header."""
+        return self._on_heading_click(event, tree, sort_fn, add=True)
+
+    def on_starred_sort(self, col, add=False):
+        _views.on_starred_sort(self, col, add=bool(add))
+
+    def on_best_sort(self, col, add=False):
+        _views.on_best_sort(self, col, add=bool(add))
 
     def render_best(self):
         _views.render_best(self)
@@ -2605,8 +3227,8 @@ class App(ctk.CTk):
             tree.selection_set(tuple(rows))
         return "break"
 
-    def on_sort(self, col):
-        _views.on_sort(self, col)
+    def on_sort(self, col, add=False):
+        _views.on_sort(self, col, add=bool(add))
 
     def build_row_menu(self, connect_label, connect_ok, test_label, star_label):
         _views.build_row_menu(self, connect_label, connect_ok, test_label, star_label)
@@ -2618,15 +3240,29 @@ class App(ctk.CTk):
         _views.copy_selected(self, what)
 
     # ---------------- log (kept in English: it is technical output, handy for bug reports) ----------------
+    MAX_LOG_LINES = 2000
+    LOG_TRIM_BATCH = 200
+
     def log_message(self, msg, tag="INFO"):
         ts = datetime.datetime.now().strftime("%H:%M:%S  ")
+        lines_added = max(1, str(msg).count("\n") + 1)
+        count = self.__dict__.get("_log_line_count", 0) + lines_added
         self.log_box.configure(state="normal")
         self.log_box.insert("end", ts, "TS")
         self.log_box.insert("end", msg + "\n", tag)
+        if count > self.MAX_LOG_LINES + self.LOG_TRIM_BATCH:
+            trim = min(count - self.MAX_LOG_LINES, self.LOG_TRIM_BATCH)
+            self.log_box.delete("1.0", f"{trim + 1}.0")
+            count -= trim
+        self._log_line_count = count
+        hist = self.__dict__.setdefault("_log_history", [])
+        hist.append((ts, str(msg), tag))
+        if len(hist) > self.MAX_LOG_LINES:
+            del hist[:-self.MAX_LOG_LINES]
         self.log_box.see("end")
         self.log_box.configure(state="disabled")
-        # Also keep it on disk: the widget is the only copy otherwise, and it is lost whenever the
-        # window is rebuilt (language change restarts the app) - which loses the evidence for a run.
+        # Also keep full history on disk: the widget is bounded for weak-PC memory, while the log
+        # file preserves every line of a multi-thousand-route sweep.
         if self.log_file is not None:
             try:
                 self.log_file.write(f"{datetime.datetime.now():%Y-%m-%d %H:%M:%S}  [{tag}] {msg}\n")
@@ -2638,6 +3274,8 @@ class App(ctk.CTk):
         self.log_box.configure(state="normal")
         self.log_box.delete("1.0", "end")
         self.log_box.configure(state="disabled")
+        self._log_line_count = 0
+        self._log_history = []
 
     def copy_log(self):
         self.clipboard_clear()
@@ -2646,6 +3284,178 @@ class App(ctk.CTk):
 
     def export_support_report(self):
         _dialogs.export_support_report(self)
+
+    def _set_redraw(self, enabled):
+        """Suspends/resumes Win32 HWND painting so live UI rebuilds and drawer toggles flip atomically."""
+        if not IS_WINDOWS or not hasattr(ctypes, "windll"):
+            return
+        try:
+            hwnd = int(self.winfo_id())
+            if not hwnd:
+                return
+            user32 = ctypes.windll.user32
+            if not enabled:
+                depth = self.__dict__.get("_redraw_depth", 0)
+                self.__dict__["_redraw_depth"] = depth + 1
+                if depth == 0:
+                    user32.SendMessageW(hwnd, 0x000B, 0, 0)
+                return
+            depth = max(0, self.__dict__.get("_redraw_depth", 1) - 1)
+            self.__dict__["_redraw_depth"] = depth
+            if depth == 0:
+                user32.SendMessageW(hwnd, 0x000B, 1, 0)
+                # RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW (never erase outer frame!)
+                user32.RedrawWindow(hwnd, None, None, 0x0001 | 0x0080 | 0x0100)
+        except Exception:
+            pass
+
+    def _rebuild_ui(self):
+        """Rebuilds window widgets in-place on theme or language changes without relaunching."""
+        if "sidebar" not in self.__dict__ or not hasattr(self, "winfo_children"):
+            return
+        self._end_quick_find()
+        for attr in ("_render_after", "_search_after"):
+            aid = self.__dict__.get(attr)
+            if aid is not None:
+                try:
+                    self.after_cancel(aid)
+                except (tk.TclError, AttributeError):
+                    pass
+                self.__dict__[attr] = None
+        reopen_welcome = self.__dict__.pop("_reopen_welcome", None)
+        old_welcome = self.__dict__.get("_welcome_dialog") if isinstance(reopen_welcome, dict) else None
+        keep_overlay = self.__dict__.get("_welcome_overlay") if isinstance(reopen_welcome, dict) else None
+        for dlg_attr in ("_picker", "_welcome_dialog", "_welcome_overlay", "_tour_dialog"):
+            if isinstance(reopen_welcome, dict) and dlg_attr in ("_welcome_dialog", "_welcome_overlay"):
+                continue
+            dlg = self.__dict__.get(dlg_attr)
+            if dlg is not None:
+                try:
+                    ub = getattr(dlg, "_unbind_parent", None)
+                    if callable(ub):
+                        ub()
+                    dlg.destroy()
+                except Exception:
+                    pass
+                self.__dict__[dlg_attr] = None
+
+        saved_settings = self.gather_config_data() if "entry_timeout" in self.__dict__ else dict(self.last_settings)
+        if "entry_cli" in self.__dict__:
+            self.config_data["cli_path"] = self.entry_cli.get().strip()
+        self.config_data["last_settings"] = saved_settings
+        self.config_data["sidebar_open"] = self.sidebar_open
+        self.config_data["theme"] = self.theme
+        self.config_data["high_contrast"] = self.theme == "high_contrast"
+        self.config_data["language"] = i18n.LANG
+        ConfigManager.save_config(self.config_data)
+
+        prev_view = self.__dict__.get("view", "Results")
+        prev_search = self.entry_search.get() if "entry_search" in self.__dict__ else ""
+        prev_profile = self.__dict__.get("current_profile_name", "Manual")
+        prev_conn = self.__dict__.get("connected_to")
+        prev_ws = self.__dict__.get("_last_ws_state")
+        prev_timing = bool(self.__dict__.get("timing_open", False))
+        prev_docker_ok = self.__dict__.get("docker_ready")
+        log_hist = list(self.__dict__.get("_log_history", ()))
+
+        apply_theme(self.theme)
+        self._set_redraw(False)
+        try:
+            _FONT_CACHE.clear()
+            init_fonts(self)
+            self.configure(fg_color=BG)
+
+            self._toast = None
+            self._insight_rows = {}
+            self._dirty_views = set()
+            self._last_filter_sig = None
+            self._logo_photos = []
+            self._flag_cache = {}
+            self.protocol_vars = {}
+            self.port_vars = {}
+            self.port_buttons = {}
+            self.proto_checks = {}
+
+            for child in list(self.winfo_children()):
+                if child is old_welcome or child is keep_overlay:
+                    continue
+                try:
+                    child.destroy()
+                except Exception:
+                    pass
+            # Flip Light/Dark appearance only after old widgets are gone so CustomTkinter's
+            # tracker never repaints 150 dying widgets mid-transition.
+            ctk.set_appearance_mode("Light" if self.theme == "light" else "Dark")
+
+            size, radius = max(10, int(14 * self.scale)), 4.0 * self.scale
+            self.dots = {
+                "SUCCESS": make_dot(GOOD, size, radius), "FAILURE": make_dot(BAD_DOT, size, radius),
+                "DROPPED": make_dot(WARN_DOT, size, radius), "INVALID_LOC": make_dot(WARN_DOT, size, radius),
+                "CLI_STUCK": make_dot(BAD_DOT, size, radius), "UNTESTED": make_dot(DIM, size, radius),
+                "fast": make_dot(GOOD, size, radius), "medium": make_dot(WARN_DOT, size, radius),
+                "slow": make_dot(BAD_DOT, size, radius),
+            }
+            for col in (0, 1):
+                self.grid_columnconfigure(col, minsize=0, weight=0)
+            for attr in ("btn_start", "btn_stop", "lbl_scope_tests", "lbl_scope_title", "lbl_scope_sub",
+                         "lbl_scope_math", "live_card", "live_canvas", "rec_card", "rec_canvas",
+                         "lbl_conn", "tree", "best_tree", "starred_tree", "log_box", "sidebar", "rail"):
+                self.__dict__.pop(attr, None)
+
+            self.init_vars()
+            self.setup_ui()
+            self.apply_config_to_ui(saved_settings)
+            self.current_profile_name = prev_profile
+            if prev_profile and prev_profile != "Manual" and prev_profile in self.saved_profiles:
+                self.combo_profiles.set(prev_profile)
+            if prev_timing:
+                self.toggle_timing(True)
+            if prev_search:
+                self.entry_search.insert(0, prev_search)
+            if log_hist:
+                self.log_box.configure(state="normal")
+                for ts, msg, tag in log_hist:
+                    self.log_box.insert("end", ts, "TS")
+                    self.log_box.insert("end", msg + "\n", tag)
+                self._log_line_count = len(log_hist)
+                self.log_box.see("end")
+                self.log_box.configure(state="disabled")
+            self.set_view(prev_view)
+            self.render_data()
+            self.refresh_cli_status()
+            if prev_ws:
+                self._apply_windscribe_state(prev_ws)
+            if prev_conn is not None:
+                self.set_connected(prev_conn)
+            if prev_docker_ok is not None:
+                self._apply_docker_state(bool(prev_docker_ok), "")
+            self.refresh_locations_info()
+            self.apply_sidebar_state()
+            self.reset_live_idle()
+            self.update_idletasks()
+            tint_titlebar(self)
+            self.after(240, lambda: tint_titlebar(self))
+        finally:
+            self._set_redraw(True)
+        if isinstance(reopen_welcome, dict):
+            self._welcome_dialog = None
+            nd = self.open_welcome_dialog(
+                startup=bool(reopen_welcome.get("startup", False)),
+                _reuse_overlay=keep_overlay,
+            )
+            if nd is not None:
+                nd._dont_show_var.set(bool(reopen_welcome.get("dont_show", False)))
+                nd._show_slide(int(reopen_welcome.get("slide", 0)))
+                try:
+                    nd.update_idletasks()
+                    nd.lift()
+                except Exception:
+                    pass
+            if old_welcome is not None and old_welcome is not nd:
+                try:
+                    old_welcome.destroy()
+                except Exception:
+                    pass
 
     def change_language(self, shown):
         code = next((c for c, name in i18n.LANGUAGES.items() if name == shown), "en")
@@ -2656,504 +3466,120 @@ class App(ctk.CTk):
             self.toast(t("lang_busy"), "warn")
             return
         self.config_data["language"] = code
-        self.relaunch = True
-        self.on_close()
+        i18n.set_language(code)
+        self._rebuild_ui()
 
-    def toggle_high_contrast(self):
-        """Save the palette choice and relaunch, exactly like changing the language.
-
-        Refusing while a run is in progress is the important half: a relaunch would kill it.
-        """
-        wanted = bool(self.sw_contrast.get())
-        if wanted == self.high_contrast:
+    def change_theme(self, shown):
+        """Apply the chosen palette immediately in-place, refusing only mid-run."""
+        name = next((n for n in _theme.THEME_ORDER if t("theme_" + n) == shown), "dark")
+        if name == self.theme:
             return
         if self.worker.running:
-            self.sw_contrast.select() if self.high_contrast else self.sw_contrast.deselect()
+            self.theme_menu.set(t("theme_" + self.theme))
             self.toast(t("lang_busy"), "warn")
             return
-        self.config_data["high_contrast"] = wanted
-        self.high_contrast = wanted
-        self.relaunch = True
-        self.on_close()
+        self.config_data["theme"] = name
+        # Kept in step for anything still written by an older build, and for the config the
+        # tests read.
+        self.config_data["high_contrast"] = name == "high_contrast"
+        self.theme = name
+        apply_theme(name)
+        self._rebuild_ui()
 
     # ---------------- scope ----------------
     def open_location_picker(self):
         _dialogs.open_location_picker(self)
 
     def refresh_locations_info(self):
-        """The missing-list hint and the 'last updated' tooltip in the sidebar."""
-        updated = LocationManager.last_updated()
-        self.tip_update_list.text = t("update_tip") + "\n" + (
-            t("current_list", d=updated.strftime("%Y-%m-%d %H:%M")) if updated else t("no_list_yet"))
-        if self.locations:
-            self.lbl_no_locations.pack_forget()
-        else:
-            self.lbl_no_locations.pack(fill="x", padx=16, pady=(6, 0), after=self.locations_hint_anchor)
+        return _scope_ops.refresh_locations_info(self, sys.modules[__name__])
 
     def update_locations(self):
-        if getattr(self, "_updating_locations", False):
-            return
-        self._updating_locations = True
-        buttons = [self.btn_update_list]
-        if self._picker is not None and self._picker.winfo_exists():
-            buttons.append(self._picker.btn_update)
-        for b in buttons:
-            b.configure(state="disabled", text=t("updating"))
-
-        def work():
-            try:
-                LocationManager.download()
-                self.post(self.locations_updated, None)
-            except Exception as e:
-                self.post(self.locations_updated, str(e) or e.__class__.__name__)
-
-        threading.Thread(target=work, daemon=True).start()
+        _starred_ops.update_locations(self, sys.modules[__name__])
 
     def locations_updated(self, error):
-        self._updating_locations = False
-        self.btn_update_list.configure(state="normal", text=t("update_list"))
-        picker = self._picker if self._picker is not None and self._picker.winfo_exists() else None
-        if picker:
-            picker.btn_update.configure(state="normal", text=t("update_list"))
-        if error:
-            self.log_message(f"Server list update failed: {error}", "FAILURE")
-            self.toast(t("update_failed", e=error), "error", ms=7000)
-            return
-
-        old_keys = self.all_keys
-        self.locations = LocationManager.load_locations()
-        self.all_keys = {loc_key(l) for l in self.locations}
-        added, removed = len(self.all_keys - old_keys), len(old_keys - self.all_keys)
-        had_selection = bool(self.selected_keys)
-        self.selected_keys &= self.all_keys
-        if picker:
-            picker.set_locations(self.locations)
-        self.refresh_locations_info()
-        self.update_scope_preview(user_change=True)
-        self.save_all_config()
-
-        countries = len({l["country"] for l in self.locations})
-        msg = t("list_updated", n=num(len(self.locations)), c=num(countries))
-        changes = [x for x in (t("changes_new", n=added) if added else "",
-                               t("changes_removed", n=removed) if removed else "") if x]
-        sep = "، " if i18n.RTL else ", "
-        msg += f" ({sep.join(changes)})." if changes and old_keys else "."
-        if had_selection and not self.selected_keys:
-            msg += t("selection_gone")
-        self.log_message(f"Server list updated: {len(self.locations)} servers, {added} new, {removed} removed.",
-                         "SUCCESS")
-        self.toast(msg, "success", ms=6000)
+        _starred_ops.locations_updated(self, sys.modules[__name__], error)
 
     def on_locations_chosen(self, keys):
-        # An empty set from the picker means the user unticked everything, and turning that into a
-        # 199-server sweep is the opposite of what they asked for. Checked before the intersect,
-        # because a set of keys that all fail to match would otherwise arrive here as empty too.
-        if not keys or not (set(keys) & self.all_keys):
-            self.toast(t("picker_needs_one"), "warn", ms=3200)
-            return
-        keys = set(keys) & self.all_keys
-        self.selected_keys = set() if keys == self.all_keys else keys
-        self.update_scope_preview(user_change=True)
-        self.save_all_config()
+        return _scope_ops.on_locations_chosen(self, sys.modules[__name__], keys)
 
     def test_count(self):
-        """The scope as configured, before "Skip already tested" takes anything out of it."""
-        return len(self.scope_locations()) * sum(len(p) for p in self.get_plan().values())
+        return _scope_ops.test_count(self)
 
     def pending_test_count(self):
-        """What a run would actually execute right now.
-
-        With "Skip already tested" on, the number on the Start button has to be the number of
-        tests that will run, not the size of the selection - otherwise the button promises 7,128
-        tests and the run does 40. The already-tested set comes back in one query; the loop is
-        over the scope, not over the database.
-        """
-        if not self.sw_resume.get():
-            return self.test_count()
-        db = getattr(self, "db", None) or getattr(getattr(self, "worker", None), "db", None)
-        tested_keys = getattr(db, "tested_route_keys", None)
-        if tested_keys is None:
-            return self.test_count()        # a stub, or a database older than this method
-        try:
-            tested = tested_keys()
-        except Exception:
-            return self.test_count()
-        plan = self.get_plan()
-        remaining = 0
-        for loc in self.scope_locations():
-            for proto, ports in plan.items():
-                for port in ports:
-                    if (loc.get("location", ""), loc["city"], loc["country"],
-                            proto, int(port)) not in tested:
-                        remaining += 1
-        return remaining
+        return _scope_ops.pending_test_count(self)
 
     def on_resume_toggle(self):
-        """Toggling "Skip already tested" changes what Start will run, so say so at once."""
-        self.update_scope_preview(user_change=True)
-        self.save_all_config()
+        return _scope_ops.on_resume_toggle(self)
 
     def set_sidebar_filters(self):
-        """Applies the two sidebar switches to the test scope and saves them."""
-        self.filter_favourites = bool(self.sw_sidebar_fav.get())
-        if self.filter_favourites and not self.starred:
-            # Turning it on with nothing starred hides every server and the count reads zero with no
-            # explanation. Say where the favourites come from instead.
-            self.toast(t("favourites_empty_tip"), "warn", ms=3200)
-        self.update_scope_preview(user_change=True)
-        self.save_all_config()
+        return _scope_ops.set_sidebar_filters(self, sys.modules[__name__])
 
     def toggle_favourite(self, result):
-        """Stars or unstars a route (server + proto:port) and saves it.
-
-        Any route can be starred, including one that failed this time: the user may want to keep it
-        and re-test it later with Test Starred.
-        """
-        route = route_from_result(result)
-        if not route:
-            return
-        key = route_key(route)
-        starred_now = any(route_key(r) == key for r in self.starred)
-        name = f"{loc_name(route['city'], route['node'])} · {route['proto']}:{route['port']}"
-        if starred_now:
-            self.starred = [r for r in self.starred if route_key(r) != key]
-            self.toast(t("favourite_removed", name=name), "info", ms=2400)
-        else:
-            self.starred.append(route)
-            self.toast(t("favourite_added", name=name), "success", ms=2400)
-        self.forget_client_favourites()
-        self.save_all_config()
-        # A run in progress keeps its queue; the filter only affects the next build.
-        if not self.worker_running():
-            self.update_scope_preview()
-        self.render_hero()
-        # The user acted on the starred list itself, so its table is redrawn now rather
-        # than waiting for a switch - that is the feedback the click is supposed to give.
-        self.render_results()
-        self.render_starred()
+        _starred_ops.toggle_favourite(self, sys.modules[__name__], result)
 
     def is_starred(self, result):
-        route = route_from_result(result)
-        return bool(route) and any(route_key(r) == route_key(route) for r in self.starred)
+        return _scope_ops.is_starred(self, sys.modules[__name__], result)
 
     def test_selected_routes(self, tree):
-        """Run exactly the routes the user selected in Results or Starred.
-
-        The picker is not the only place a scope comes from: a Shift-click on five rows is the user
-        saying "these five", and until now the only actions on those rows were Connect, Star and Copy.
-        The routes go straight to start_job, which already accepts an explicit list and refuses to
-        re-expand it into locations x plan.
-        """
-        rows = []
-        for iid in tree.selection():
-            row = self.result_at(tree, iid)
-            # A synced client favourite has no protocol yet, so it names a server but not a route -
-            # exactly what the starred-run path refuses with a message of its own.
-            if row and row.get("proto") and row.get("port"):
-                rows.append(row)
-        if not rows:
-            self.toast(t("nothing_to_test"), "warn", ms=3600)
-            return
-        if self.worker.running:
-            self.toast(t("wait_run"), "warn")
-            return
-        self.start_job(routes=[{"city": r["city"], "node": r.get("node", ""), "country": r["country"],
-                                "proto": r["proto"], "port": int(r["port"])} for r in rows])
+        _starred_ops.test_selected_routes(self, sys.modules[__name__], tree)
 
     def test_starred_routes(self):
-        """Quick health check: test only the saved routes, and refresh their pings from the results."""
-        # Give every routeless entry a route first, not only when nothing else is testable. A synced
-        # client favourite has no protocol until we give it one, and gating this on `not routes` meant
-        # that as soon as one starred route existed the newly synced favourites were silently skipped.
-        plan = self.get_plan()
-        routeless = [r for r in self.starred if not (r.get("proto") and r.get("port"))]
-        if routeless and plan:
-            proto = next(iter(plan))
-            port = plan[proto][0]
-            for r in routeless:
-                r["proto"], r["port"] = proto, port
-            self.save_all_config()
-        routes = self.valid_starred()
-        if not routes:
-            self.toast(t("nothing_to_test"), "warn", ms=3600)
-            return
-        self.reload_results_table()
-        # start_job also sets this when the run covers a starred route, but it is set here too because
-        # this method is the one place that knows the whole list is starred: the flag has to be true
-        # even when start_job is stubbed out or a route list came pre-filled.
-        self._testing_starred = True
-        self.start_job(routes=routes)
-        # Only claim a starred run is in progress if the run actually started: start_job returns early
-        # for a missing CLI or a bad timeout, and a flag left set would make the end of some later run
-        # save the starred list for no reason.
-        self._testing_starred = self.worker.running
+        _starred_ops.test_starred_routes(self, sys.modules[__name__])
 
     def connect_best_starred(self):
-        """Connect to the best starred route instead of testing them all.
-
-        Three tiers, because each one answers a different question. Results first: they are this
-        session's live measurements. Then starred entries that succeeded before, ranked by the ping
-        saved in config.json - the only evidence left after "Start fresh" clears the results table,
-        and without this the order would collapse to however the user happened to star them.
-        Finally the untested and previously failed ones, so a stale entry still gets a chance
-        rather than being excluded outright.
-        """
-        if self.worker.running:
-            return
-        starred = self.valid_starred()
-        if not starred:
-            self.toast(t("favourite_no_route"), "warn", ms=4200)
-            return
-
-        def rkey(row):
-            return (row.get("city", ""), row.get("node", ""), row.get("proto", ""),
-                    int(row.get("port") or 0))
-
-        by_route = {rkey(r): r for r in starred}
-        ordered, used = [], set()
-
-        def take(row):
-            key = rkey(row)
-            if key in by_route and key not in used:
-                used.add(key)
-                ordered.append(by_route[key])
-
-        for row in diag.rank_best_routes(self.results):
-            take(row)
-        for row in diag.rank_best_routes(starred):
-            take(row)
-        for r in starred:
-            take(r)
-
-        routes = [{"city": r.get("city", ""), "node": r.get("node", ""),
-                   "country": r.get("country", ""), "proto": r["proto"], "port": int(r["port"]),
-                   "is_free": bool(r.get("is_free"))} for r in ordered]
-        if not routes:
-            self.toast(t("nothing_to_test"), "warn", ms=3600)
-            return
-
-        self.reload_results_table()
-        self._testing_starred = True
-        # The order IS the feature here. chaos_mode would shuffle the ranked starred routes and
-        # spend the run on a slow one, which is the opposite of "connect to the best".
-        self.start_job(routes=routes, force_stop_on_success=True,
-                       overrides={"chaos_mode": False})
-        self._testing_starred = self.worker.running
+        _starred_ops.connect_best_starred(self, sys.modules[__name__])
 
     def sync_starred_pings(self):
-        """Persists any Starred updates recorded during a sweep or single route connection."""
-        testing = self.__dict__.get("_testing_starred", False)
-        dirty = self.__dict__.get("_starred_dirty", False)
-        if not (testing or dirty):
-            return
-        self._testing_starred = False
-        self._starred_dirty = False
-        if self.starred:
-            self.save_all_config()
-            self._refresh_view("Starred")
+        return _scope_ops.sync_starred_pings(self)
 
     def export_starred(self):
-        """Writes the starred routes to a JSON file the user picks."""
-        if not self.starred:
-            self.toast(t("nothing_to_test"), "warn", ms=3000)
-            return
-        path = filedialog.asksaveasfilename(
-            parent=self, title=t("export_starred"), defaultextension=".json",
-            initialfile="starred-routes.json", filetypes=[("JSON", "*.json"), ("All files", "*.*")])
-        if not path:
-            return
-        try:
-            with open(path, "w", encoding="utf-8") as f:
-                json.dump({"starred_routes": self.starred}, f, ensure_ascii=False, indent=2)
-        except OSError as e:
-            self.toast(t("import_failed", e=str(e)), "error", ms=3600)
-            return
-        self.toast(t("starred_exported", n=num(len(self.starred)), f=os.path.basename(path)),
-                   "success", ms=3000)
+        _starred_ops.export_starred(self, sys.modules[__name__])
 
     def import_starred(self):
-        """Adds routes from a JSON file, ignoring ones already starred."""
-        path = filedialog.askopenfilename(
-            parent=self, title=t("import_starred"),
-            filetypes=[("JSON", "*.json"), ("All files", "*.*")])
-        if not path:
-            return
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                raw = json.load(f)
-        except (OSError, ValueError) as e:
-            self.toast(t("import_failed", e=str(e)), "error", ms=3600)
-            return
-        if isinstance(raw, dict):
-            raw = raw.get("starred_routes") or []
-        incoming = normalise_starred(raw)
-        have = {route_key(r) for r in self.starred}
-        added = [r for r in incoming if route_key(r) not in have]
-        if added:
-            self.starred.extend(added)
-            self.save_all_config()
-            self.update_scope_preview()
-            self._refresh_view("Starred")
-            self._refresh_view("Results")
-        self.toast(t("starred_imported", n=num(len(added))), "success", ms=3000)
+        _starred_ops.import_starred(self, sys.modules[__name__])
 
     def starred_keys(self):
-        """The loc_keys the "favourites only" filter accepts: client favourites AND starred routes.
-
-        A starred route proves the server works, so it belongs in the location filter too; the client
-        favourites are servers the user marked without this app ever testing them.
-        """
-        keys = set(self.client_favs)
-        keys |= {f"{r['country']}|{r['city']}|{r['node']}" for r in self.starred}
-        return keys
+        return _scope_ops.starred_keys(self)
 
     def valid_starred(self):
-        """The starred entries that can actually be tested: a server and a protocol:port."""
-        return [r for r in self.starred if r.get("proto") and r.get("port")]
+        return _scope_ops.valid_starred(self)
 
     def update_scope_preview(self, user_change=False):
-        if not hasattr(self, "btn_start") or not hasattr(self, "lbl_scope_tests"):
-            return
-        title, sub = self.scope_summary()
-        servers = len(self.scope_locations())
-        routes = sum(len(p) for p in self.get_plan().values())
-        tests = servers * routes
-        self.lbl_scope_title.configure(text=trunc(title, 30))
-        self.lbl_scope_sub.configure(text=sub)
-        self.lbl_scope_math.configure(text=t("scope_math", s=num(servers), r=num(routes)))
-        # The headline number follows "Skip already tested": it is what Start will run.
-        tests = self.pending_test_count()
-        self.lbl_scope_tests.configure(text=t("tests_n", n=num(tests)))
-        if self.worker_running():
-            return
-        if user_change:
-            self.run = None
-        self.btn_start.configure(text=t("start_n", n=num(tests)) if tests else t("start"))
-        self.render_header()
-        if self.live_card.winfo_ismapped() or not self.best_result():
-            self.render_hero()
+        return _scope_ops.update_scope_preview(self, sys.modules[__name__], user_change)
 
     # ---------------- protocols / priority ----------------
     def refresh_protocol_list(self):
-        for w in self.protocol_container.winfo_children():
-            w.destroy()
-        self.port_buttons = {}
-        last = len(self.priority_order) - 1
-        for i, proto in enumerate(self.priority_order):
-            row = ctk.CTkFrame(self.protocol_container, fg_color=ROW, corner_radius=9 if i in (0, last) else 0)
-            row.pack(fill="x", padx=1, pady=(1 if i == 0 else 0, 1))
-            ctk.CTkCheckBox(row, text=PROTO_NAMES[proto], variable=self.protocol_vars[proto], font=sans(12, True),
-                            text_color=TEXT, checkbox_width=17, checkbox_height=17, border_width=2, corner_radius=4,
-                            fg_color=ACCENT, hover_color=ACCENT_HOVER, border_color=DIM,
-                            checkmark_color=ON_ACCENT, width=100).pack(side=start(), padx=pads(10, 4), pady=8)
-            down = icon_button(row, "down", lambda p=proto: self.move(p, 1), size=24, icon_size=10,
-                               fg_color="transparent", border_color=ROW, text_color=MUTED,
-                               state="normal" if i < last else "disabled")
-            down.pack(side=end(), padx=pads(0, 6))
-            up = icon_button(row, "up", lambda p=proto: self.move(p, -1), size=24, icon_size=10,
-                             fg_color="transparent", border_color=ROW, text_color=MUTED,
-                             state="normal" if i > 0 else "disabled")
-            up.pack(side=end())
-            btn = ghost_button(row, "", lambda p=proto: self.open_port_dialog(p), width=60, height=24,
-                               font=mono(10), fg_color="transparent", corner_radius=6)
-            btn.pack(side=end(), padx=pads(0, 4))
-            Tooltip(btn, t("ports_tip"))
-            self.port_buttons[proto] = btn
-            self.update_summary(proto)
-        self.update_scope_preview()
+        _protocol_ops.refresh_protocol_list(self, sys.modules[__name__])
 
     def move(self, proto, delta):
-        idx = self.priority_order.index(proto)
-        new = idx + delta
-        if 0 <= new < len(self.priority_order):
-            self.priority_order[idx], self.priority_order[new] = self.priority_order[new], self.priority_order[idx]
-            self.refresh_protocol_list()
+        _protocol_ops.move(self, proto, delta)
 
     def open_port_dialog(self, proto):
         _dialogs.open_port_dialog(self, proto)
 
     def update_summary(self, proto):
-        active = [p for p, v in self.port_vars[proto].items() if v.get()]
-        total = len(self.port_vars[proto])
-        if not active:
-            txt = t("ports_none")
-        elif len(active) == total and total > 2:
-            txt = t("ports_all", n=total)
-        elif len(active) <= 2:
-            txt = ", ".join(str(p) for p in active)
-        else:
-            txt = t("ports_some", a=len(active), b=total)
-        btn = self.port_buttons.get(proto)
-        if btn is not None:
-            btn.configure(text=txt, text_color=TEXT_2 if active else WARN)
+        _protocol_ops.update_summary(self, sys.modules[__name__], proto)
 
-    # ---------------- sidebar ----------------
     def toggle_sidebar(self):
-        self.sidebar_open = not self.sidebar_open
-        self.apply_sidebar_state()
+        _protocol_ops.toggle_sidebar(self)
 
     def apply_sidebar_state(self):
-        if self.sidebar_open:
-            self.rail.grid_remove()
-            self.sidebar.grid()
-        else:
-            self.sidebar.grid_remove()
-            self.rail.grid()
+        _protocol_ops.apply_sidebar_state(self)
 
     def toggle_timing(self, force_open=None):
-        self.timing_open = (not self.timing_open) if force_open is None else force_open
-        if self.timing_open:
-            self.timing_frame.pack(fill="x", after=self.btn_timing)
-        else:
-            self.timing_frame.pack_forget()
-        self.update_timing_summary()
+        _protocol_ops.toggle_timing(self, force_open)
 
     def update_timing_summary(self):
-        arrow = "▾" if self.timing_open else ("◂" if i18n.RTL else "▸")
-        summary = t("timing_summary", host=self.entry_ping_host.get().strip() or "?",
-                    count=self.entry_ping_count.get().strip(), timeout=self.entry_timeout.get().strip())
-        self.btn_timing.configure(text=f"{arrow}   {summary}")
+        _protocol_ops.update_timing_summary(self, sys.modules[__name__])
 
-    # ---------------- CLI ----------------
     def refresh_cli_status(self):
-        path = resolve_cli(self.entry_cli.get())
-        if path:
-            self.cli_pill.configure(fg_color=GOOD_SOFT, border_color=GOOD_LINE)
-            self.cli_dot.configure(text_color=GOOD)
-            self.cli_text.configure(text=t("cli_ready"), text_color=GOOD_TEXT)
-            self.rail_dot.configure(text_color=GOOD)
-            if hasattr(self, "worker") and not self.worker.running:
-                self.worker.cli_cmd = path
-        else:
-            self.cli_pill.configure(fg_color=BAD_SOFT, border_color=BAD_LINE)
-            self.cli_dot.configure(text_color=BAD)
-            self.cli_text.configure(text=t("cli_missing"), text_color=BAD_TEXT)
-            self.rail_dot.configure(text_color=BAD)
-        return path
+        return _config_ops.refresh_cli_status(self, sys.modules[__name__])
 
     def focus_cli_entry(self):
-        if resolve_cli(self.entry_cli.get()):
-            return
-        if not self.sidebar_open:
-            self.toggle_sidebar()
-        self.toggle_timing(True)
-        try:
-            self.sidebar_scroll._parent_canvas.yview_moveto(1.0)
-        except Exception:
-            pass
-        self.entry_cli.focus_set()
-        self.entry_cli.configure(border_color=BAD)
-        self.toast(t("set_cli_path"), "warn")
+        _config_ops.focus_cli_entry(self, sys.modules[__name__])
 
     def browse_cli(self):
-        types = [("windscribe-cli", "windscribe-cli.exe"), (vis(t("all_files")), "*.*")] if IS_WINDOWS \
-            else [(vis(t("all_files")), "*")]
-        path = filedialog.askopenfilename(title=vis(t("locate_cli")), filetypes=types)
-        if path:
-            self.set_entry(self.entry_cli, os.path.normpath(path))
-            self.entry_cli.configure(border_color=BORDER_2)
-            if self.refresh_cli_status():
-                self.toast(t("cli_found"), "success", ms=2200)
+        _config_ops.browse_cli(self, sys.modules[__name__])
 
     # ---------------- config / profiles ----------------
     @staticmethod
@@ -3162,14 +3588,14 @@ class App(ctk.CTk):
         widget.insert(0, str(value))
 
     def set_profile_placeholder(self):
-        self.combo_profiles.set(vis(t("choose_profile") if self.saved_profiles else t("no_profiles")))
+        self.combo_profiles.set(t("choose_profile") if self.saved_profiles else t("no_profiles"))
 
     def apply_config_to_ui(self, s):
         # The picker reads the saved filters out of last_settings, so keep it in step with whatever
         # settings were just applied (startup, or a loaded profile).
         self.last_settings = s
         self.set_entry(self.entry_timeout, s.get("timeout", "25"))
-        self.set_entry(self.entry_settle, s.get("settle", "2"))
+        self.set_entry(self.entry_settle, s.get("settle", "1"))
         self.set_entry(self.entry_ping_host, s.get("ping_host", "1.1.1.1"))
         self.set_entry(self.entry_ping_count, s.get("ping_count", "5"))
         self.update_timing_summary()
@@ -3177,6 +3603,13 @@ class App(ctk.CTk):
         for attr, key in SWITCH_SETTINGS:
             sw = getattr(self, attr)
             sw.select() if s.get(key, False) else sw.deselect()
+        # The worker count is a segmented picker, not a switch, so it is restored by hand.
+        self.parallel_workers = clamp_workers(s.get("parallel_workers", 1))
+        # __dict__, not hasattr: on a Tk subclass a missing attribute falls through to
+        # Widget.__getattr__ and recurses until the stack runs out.
+        seg = self.__dict__.get("seg_workers")
+        if seg is not None:
+            seg.set(str(self.parallel_workers))
 
         keys = set(s.get("selected") or [])
         if not keys:
@@ -3205,150 +3638,133 @@ class App(ctk.CTk):
         if hasattr(self, "sw_best_country"):
             self.sw_best_country.select() if self.best_per_country else self.sw_best_country.deselect()
         self.refresh_protocol_list()
+        if callable(getattr(type(self), "_sync_quality_ui", None)):
+            self._sync_quality_ui()
 
     def gather_config_data(self):
-        data = {
-            "timeout": self.entry_timeout.get().strip(),
-            "settle": self.entry_settle.get().strip(),
-            "ping_host": self.entry_ping_host.get().strip(),
-            "ping_count": self.entry_ping_count.get().strip(),
-            "selected": sorted(self.selected_keys),
-            # These two are owned by the location picker; read from the live filters when it is open.
-            "show_favourites": self._picker_flag("show_favourites"),
-            "starred_routes": self.starred,
-            "client_favourites": sorted(self.client_favs),
-            "filter_favourites": self.filter_favourites,
-            "best_per_country": self.__dict__.get("best_per_country", False),
-            "priority_order": list(self.priority_order),
-            "protocols": {},
-        }
-        for proto, p_var in self.protocol_vars.items():
-            data["protocols"][proto] = {
-                "enabled": bool(p_var.get()),
-                "ports": {str(p): bool(v.get()) for p, v in self.port_vars[proto].items()},
-            }
-        for attr, key in SWITCH_SETTINGS:
-            data[key] = bool(getattr(self, attr).get())
-        return data
+        return _config_ops.gather_config_data(self, sys.modules[__name__])
 
     def _picker_flag(self, key):
-        """A filter tick owned by the location picker, or the saved value when it is closed."""
-        picker = self._picker
-        if picker is not None and picker.winfo_exists():
-            return bool(picker.var_fav.get())
-        return bool(self.last_settings.get(key, False))
+        return _config_ops.picker_flag(self, key)
 
     def save_all_config(self):
-        self.config_data["last_settings"] = self.gather_config_data()
-        # last_settings is what the location picker reads its filters and favourites back from, so it
-        # has to follow the save. Without this the dialog reopened with an empty favourites list and
-        # the user had to re-sync from the client after every close.
-        self.last_settings = self.config_data["last_settings"]
-        self.config_data["cli_path"] = self.entry_cli.get().strip()
-        self.config_data["sidebar_open"] = self.sidebar_open
-        ConfigManager.save_config(self.config_data)
+        _config_ops.save_all_config(self, sys.modules[__name__])
 
     def ask_profile_name(self):
         _dialogs.ask_profile_name(self)
 
-    def open_amneziawg_dialog(self):
-        _dialogs.open_amneziawg_dialog(self)
+    def open_welcome_dialog(self, startup=False, _reuse_overlay=None):
+        return _dialogs.open_welcome_dialog(self, startup=startup, _reuse_overlay=_reuse_overlay)
+
+    def start_interactive_tour(self):
+        return _dialogs.start_interactive_tour(self)
+
+    def refresh_coarse_isp_async(self):
+        """Cache coarse pre-VPN country & ISP once obtained while confirmed disconnected."""
+        ws = self.__dict__.get("_last_ws_state")
+        cached = self.__dict__.get("_coarse_isp")
+        now = time.monotonic()
+        if (
+            not isinstance(ws, dict)
+            or ws.get("connected")
+            or (isinstance(cached, dict) and any(cached.values()))
+            or (now - self.__dict__.get("_coarse_isp_at", -1e9)) < 30.0
+            or not self.config_data.get("diagnostics_opt_in")
+            or os.environ.get("PYTEST_CURRENT_TEST")
+        ):
+            return
+        self._coarse_isp_at = now
+
+        def work():
+            try:
+                info = _net.fetch_coarse_isp_info(timeout=3.0)
+                if not isinstance(info, dict) or not any(info.values()):
+                    return
+                if not isinstance(self.__dict__.get("_last_ws_state"), dict) or not self._last_ws_state.get("connected"):
+                    self.post(lambda i=info: setattr(self, "_coarse_isp", i))
+            except Exception:
+                pass
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def send_telemetry_async(self, event="session", extra=None):
+        """Post stripped telemetry JSON to TELEMETRY_URL only when opted in and endpoint is set."""
+        url = (TELEMETRY_URL or "").strip()
+        if (
+            not url
+            or not self.config_data.get("diagnostics_opt_in")
+            or os.environ.get("PYTEST_CURRENT_TEST")
+        ):
+            return False
+        if (
+            event == "run_finished"
+            and isinstance(extra, dict)
+            and extra.get("ok", 0) == 0
+            and extra.get("fail", 0) == 0
+        ):
+            return False
+        isp = self.__dict__.get("_coarse_isp") or {}
+        payload = diag.build_telemetry_payload(
+            APP_NAME,
+            APP_VERSION,
+            LOG_FILE,
+            event=event,
+            isp_info=isp,
+            extra=extra,
+            client_id=self.config_data.get("install_id", ""),
+        )
+
+        def work():
+            try:
+                body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                req = urllib.request.Request(
+                    url,
+                    data=body,
+                    headers={"Content-Type": "application/json", "User-Agent": f"{APP_NAME}/{APP_VERSION}"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=6):
+                    pass
+            except Exception:
+                pass
+
+        threading.Thread(target=work, daemon=True).start()
+        return True
+
+    def report_callback_exception(self, exc, val, tb):
+        if issubclass(exc, tk.TclError) and "bad window path name" in str(val):
+            return
+        super().report_callback_exception(exc, val, tb)
+        try:
+            if callable(self.__dict__.get("send_telemetry_async")) or hasattr(type(self), "send_telemetry_async"):
+                self.send_telemetry_async("tk_error", extra={"error": diag.sanitize_report_text(f"{exc.__name__}: {val}")})
+        except Exception:
+            pass
 
     def save_profile(self, name):
-        self.saved_profiles[name] = self.gather_config_data()
-        self.config_data["saved_profiles"] = self.saved_profiles
-        self.save_all_config()
-        self.combo_profiles.configure(values=list(self.saved_profiles.keys()))
-        self.combo_profiles.set(name)
-        self.current_profile_name = name
-        self.log_message(f"Saved profile: {name}", "INFO")
-        self.toast(t("profile_saved", n=name), "success")
+        _config_ops.save_profile(self, sys.modules[__name__], name)
 
     def load_profile(self, choice=None):
-        name = choice or self.combo_profiles.get()
-        if name in self.saved_profiles:
-            self.apply_config_to_ui(self.saved_profiles[name])
-            self.current_profile_name = name
-            self.log_message(f"Loaded profile: {name}", "INFO")
-            self.toast(t("profile_loaded", n=name), "info", ms=2200)
+        _config_ops.load_profile(self, sys.modules[__name__], choice=choice)
 
     def delete_profile(self):
-        name = self.combo_profiles.get()
-        if name not in self.saved_profiles:
-            self.toast(t("choose_to_delete"), "warn")
-            return
-        if not ask_yes_no(self, t("delete_profile"), t("delete_profile_q", n=name)):
-            return
-        del self.saved_profiles[name]
-        self.config_data["saved_profiles"] = self.saved_profiles
-        ConfigManager.save_config(self.config_data)
-        self.combo_profiles.configure(values=list(self.saved_profiles.keys()))
-        self.set_profile_placeholder()
-        self.current_profile_name = "Manual"
-        self.log_message(f"Deleted profile: {name}", "WARN")
-        self.toast(t("profile_deleted", n=name), "info")
+        _config_ops.delete_profile(self, sys.modules[__name__])
 
     # ---------------- job control ----------------
     def get_plan(self):
-        plan = {}
-        for proto in self.priority_order:
-            if self.protocol_vars[proto].get():
-                ports = [p for p, v in self.port_vars[proto].items() if v.get()]
-                if ports:
-                    plan[proto] = ports
-        return plan
+        return _job_ops.get_plan(self)
 
     def read_run_settings(self):
-        """timeout / settle / ping_count from the sidebar, clamped, or None when a field is invalid.
-
-        One reader for every run entry point: start_job and connect_result each carried their own
-        copies of these three reads, with different fallbacks for the same field.
-        """
-        timeout = self.read_number(self.entry_timeout, "name_timeout", 3, 300)
-        if timeout is None:
-            return None
-        settle = self.read_number(self.entry_settle, "name_settle", 0, 60)
-        if settle is None:
-            return None
-        ping_count = self.read_number(self.entry_ping_count, "name_pings", 1, 20)
-        if ping_count is None:
-            return None
-        return timeout, settle, ping_count
+        return _job_ops.read_run_settings(self)
 
     def read_number(self, widget, name_key, minimum, maximum):
-        try:
-            value = int(widget.get().strip())
-            if not minimum <= value <= maximum:
-                raise ValueError
-            return value
-        except ValueError:
-            self.flag_invalid(widget, t("must_be_number", name=t(name_key), a=minimum, b=maximum))
-            return None
+        return _job_ops.read_number(self, sys.modules[__name__], widget, name_key, minimum, maximum)
 
     def flag_invalid(self, widget, msg):
-        if not self.sidebar_open:
-            self.toggle_sidebar()
-        self.toggle_timing(True)
-        widget.configure(border_color=BAD)
-        widget.focus_set()
-        self.toast(msg, "error")
+        return _job_ops.flag_invalid(self, sys.modules[__name__], widget, msg)
 
     def set_running_ui(self, running, stoppable=True):
-        if running:
-            self.btn_start.grid_remove()
-            self.btn_stop.grid()
-            self.btn_stop.configure(state="normal" if stoppable else "disabled", text=t("stop"))
-        else:
-            self.btn_stop.grid_remove()
-            self.btn_start.grid()
-            self.update_scope_preview()
-        self.btn_disconnect.configure(state="disabled" if running else "normal")
-        if hasattr(self, "btn_smart_probe"):
-            self.btn_smart_probe.configure(state="disabled" if running else "normal")
-        if hasattr(self, "btn_quick"):
-            self.btn_quick.configure(state="disabled" if running else "normal")
-        if hasattr(self, "btn_connect_best"):
-            self.btn_connect_best.configure(state="disabled" if running else "normal")
+        return _job_ops.set_running_ui(self, sys.modules[__name__], running, stoppable)
 
     # ---------------- Quick Find (v1.2) ----------------
     def _end_quick_find(self):
@@ -3382,6 +3798,9 @@ class App(ctk.CTk):
         # not cancel the run it is in the middle of setting up.
         if not (overrides or {}).get("keep_quick_find"):
             self._end_quick_find()
+        disarm = getattr(type(self), "_disarm_watchdog", None)
+        if disarm is not None:
+            disarm(self)
         if probe_candidates is None:
             self._probing_routes = None
         starred_run = routes is not None
@@ -3462,6 +3881,9 @@ class App(ctk.CTk):
             return
 
         self.save_all_config()
+        min_ws = getattr(type(self), "_maybe_minimize_windscribe", None)
+        if callable(min_ws):
+            min_ws(self)
         if not skip_prompt and not starred_run and not resume and not unreadable:
             self.worker.db.clear_db()
         # A starred run never clears the database: it is a health check, and the rows it writes replace
@@ -3495,8 +3917,10 @@ class App(ctk.CTk):
             "random_cities": (bool(o["random_cities"]) if "random_cities" in o
                              else bool(self.sw_random_cities.get())),
             "quick_find": bool(o.get("quick_find")),
-            "quality_check": bool(o.get("quality_check", False)),
+            "quality_check": (bool(o["quality_check"]) if "quality_check" in o
+                              else bool(getattr(self, "sw_quality_check", None) and self.sw_quality_check.get())),
             "min_speed_mbps": float(o.get("min_speed_mbps", 0.5)),
+            "parallel_workers": int(o.get("parallel_workers", getattr(self, "last_settings", {}).get("parallel_workers", 1))),
             "chaos_mode": (bool(o["chaos_mode"]) if "chaos_mode" in o
                            else bool(self.sw_chaos.get())),
             # The switch is honoured for a starred run too. It was forced off with the argument that a
@@ -3527,15 +3951,13 @@ class App(ctk.CTk):
         return True
 
     def view_after_start(self):
-        """The tab to show when a run begins: the Starred tab if the user is watching it."""
-        return "Starred" if self.view == "Starred" else "Results"
+        return _job_ops.view_after_start(self)
+
+    def set_settings_locked(self, locked):
+        return _job_ops.set_settings_locked(self, sys.modules[__name__], locked)
 
     def stop_job(self):
-        if not self.worker.running:
-            return
-        self.worker.stop()
-        self.btn_stop.configure(state="disabled", text=t("stopping"))
-        self.lbl_caption.configure(text=t("cap_stopping").upper(), text_color=WARN)
+        return _job_ops.stop_job(self, sys.modules[__name__])
 
     def job_finished(self, kept_connection, ok, fail):
         stopped = self.worker.stop_event.is_set()
@@ -3546,6 +3968,12 @@ class App(ctk.CTk):
             self.run.update(finished=datetime.datetime.now(), stopped=stopped, kept=kept_connection)
         self.title(APP_NAME)
         self.set_running_ui(False)
+        pending_render = self.__dict__.pop("_render_after", None)
+        if pending_render is not None:
+            try:
+                self.after_cancel(pending_render)
+            except Exception:
+                pass
         self.render_header()
         self.render_data()
         # These routes have verdicts now, so with "Skip already tested" on there is less to do.
@@ -3554,7 +3982,8 @@ class App(ctk.CTk):
         self.sync_starred_pings()
         probed = self.__dict__.get("_probing_routes")
         self._probing_routes = None
-        if self.__dict__.get("_quick_find") is not None:
+        was_quick_find = self.__dict__.get("_quick_find") is not None
+        if was_quick_find:
             # Quick Find finished (it has no chain): report the free-account case, then drop it.
             invalid = sum(1 for r in self.results if r.get("status") == "INVALID_LOC")
             connected = sum(1 for r in self.results if r.get("status") == "SUCCESS")
@@ -3566,60 +3995,52 @@ class App(ctk.CTk):
         if probed:
             self.apply_probe_results(probed, stopped=stopped)
         if kept_connection:
+            matched_route = None
+            for r in reversed(self.results):
+                if r.get("status") == "SUCCESS" and f"{loc_name(r['city'], r['node'])} · {r['proto']}:{r['port']}" == kept_connection:
+                    matched_route = dict(r)
+                    break
+            if matched_route is not None:
+                self._active_route = matched_route
             self.set_connected(kept_connection)
+            if matched_route is not None:
+                arm = getattr(type(self), "_arm_watchdog", None)
+                if arm is not None:
+                    arm(self, matched_route)
             self.log_message("Job finished (connection kept).", "HEADER")
             self.toast(t("connected_to", x=kept_connection), "success")
             self.refresh_locations_quietly()   # a live tunnel is the only reliable moment to fetch
+            refresh_ws = getattr(type(self), "refresh_windscribe_state", None) or self.__dict__.get("refresh_windscribe_state")
+            if callable(refresh_ws):
+                self.refresh_windscribe_state(delay_ms=400)
+            min_ws = getattr(type(self), "_maybe_minimize_windscribe", None)
+            if callable(min_ws):
+                min_ws(self)
         else:
             self.log_message("Job finished.", "HEADER")
             if not stopped and self.results:
                 self.toast(t("finished_toast", ok=num(ok), fail=num(fail)), "success",
                            action=lambda: self.set_view("Best routes"), action_text=t("tab_best"), ms=7000)
         self.bell()
+        send_tel = getattr(type(self), "send_telemetry_async", None)
+        if callable(send_tel):
+            send_tel(
+                self,
+                "quick_find" if was_quick_find else "run_finished",
+                extra={"ok": int(ok or 0), "fail": int(fail or 0), "kept": bool(kept_connection)},
+            )
 
     def connect_selected(self, tree):
-        """Connect to the row the user right-clicked.
+        _connection_ops.connect_selected(self, tree)
 
-        The entry reads "Connect (one route at a time)" when several rows are selected, so that is
-        what it has to do: connect to the one under the cursor, not refuse and not pick a row at
-        random. selected_result() resolves the focus row, which right-click and double-click both
-        set. Double-click comes through here too, so the behaviour is the same either way.
-        """
-        self.connect_result(self.selected_result(tree))
+    def switch_faster_route(self):
+        _connection_ops.switch_faster_route(self, sys.modules[__name__])
 
     def connect_result(self, r):
-        if not r:
-            return
-        if not r.get("proto") or not r.get("port"):
-            # An old plain-location favourite: it names a server but not the route that worked.
-            self.toast(t("favourite_no_route"), "warn", ms=3200)
-            return
-        if self.worker.running:
-            self.toast(t("wait_run"), "warn")
-            return
-        # A deliberate single-route Connect ends any Quick Find chain: the user has taken over.
-        self._end_quick_find()
-        cli = self.refresh_cli_status()
-        if not cli:
-            self.focus_cli_entry()
-            return
-        settings = self.read_run_settings()
-        if settings is None:
-            return                       # the bad field is already flagged in the sidebar
-        timeout, settle, ping_count = settings
-        host = self.entry_ping_host.get().strip() or "1.1.1.1"
-        if not self.worker.connect_to(r, timeout, host, settle, ping_count):
-            return                       # already testing something; keep the current state
-        self.set_connected(None)
-        self.set_running_ui(True)
-        self.show_hero("live")
-        self.set_target("cap_connecting", r["city"], r["node"], r["country"], f"{r['proto']}:{r['port']}")
-        self.progress_bar.show(0)
-        self.lbl_prog_left.configure(text=t("manual_connection"))
-        self.lbl_prog_right.configure(text="")
+        _connection_ops.connect_result(self, sys.modules[__name__], r)
 
     def manual_connect_finished(self, r, connected, ping_res=None, duration=0.0,
-                                status_str=None, reason="", attempted=True):
+                                status_str=None, reason="", attempted=True, speed_mbps=None):
         self.set_running_ui(False)
         route = f"{r['proto']}:{r['port']}"
         where = loc_name(r["city"], r["node"])
@@ -3633,158 +4054,154 @@ class App(ctk.CTk):
                 profile = self.__dict__.get("current_profile_name") or "Manual"
                 try:
                     db.record_result(r.get("node", ""), r["city"], r["country"], r["proto"], int(r["port"]),
-                                     status_val, duration, ping_avg, loss, profile, reason=reason)
+                                     status_val, duration, ping_avg, loss, profile, reason=reason,
+                                     speed_mbps=speed_mbps)
                 except TypeError:
-                    db.record_result(r.get("node", ""), r["city"], r["country"], r["proto"], int(r["port"]),
-                                     status_val, duration, ping_avg, loss, profile)
+                    try:
+                        db.record_result(r.get("node", ""), r["city"], r["country"], r["proto"], int(r["port"]),
+                                         status_val, duration, ping_avg, loss, profile, reason=reason,
+                                         speed_mbps=speed_mbps)
+                    except TypeError:
+                        try:
+                            db.record_result(r.get("node", ""), r["city"], r["country"], r["proto"], int(r["port"]),
+                                             status_val, duration, ping_avg, loss, profile, reason=reason)
+                        except TypeError:
+                            db.record_result(r.get("node", ""), r["city"], r["country"], r["proto"], int(r["port"]),
+                                             status_val, duration, ping_avg, loss, profile)
             self.add_result_row(r["city"], r.get("node", ""), r["country"], r["proto"], int(r["port"]),
-                                status_val, duration, ping_avg, loss)
+                                status_val, duration, ping_avg, loss, speed_mbps=speed_mbps)
             if reason and getattr(self, "set_result_reason", None):
                 self.set_result_reason(r["city"], r.get("node", ""), r["country"], r["proto"],
                                        int(r["port"]), reason)
+            if speed_mbps is not None and getattr(self, "set_result_speed", None):
+                self.set_result_speed(r["city"], r.get("node", ""), r["country"], r["proto"],
+                                      int(r["port"]), speed_mbps)
             if self.__dict__.get("_starred_dirty"):
                 self.sync_starred_pings()
             # That route now has a verdict, so the Start button's count is stale by one.
             self.update_scope_preview()
         if connected:
+            active_data = dict(r)
+            if speed_mbps is not None:
+                active_data["speed_mbps"] = speed_mbps
+            self._active_route = active_data
             self.set_connected(f"{where} · {route}")
             self.on_tunnel_connected()
+            arm = getattr(type(self), "_arm_watchdog", None)
+            if arm is not None:
+                arm(self, active_data)
             self.toast(t("connected_via", w=where, r=route), "success")
             self.refresh_locations_quietly()
+            refresh_ws = getattr(type(self), "refresh_windscribe_state", None) or self.__dict__.get("refresh_windscribe_state")
+            if callable(refresh_ws):
+                self.refresh_windscribe_state(delay_ms=400)
+            min_ws = getattr(type(self), "_maybe_minimize_windscribe", None)
+            if callable(min_ws):
+                min_ws(self)
         else:
             self.toast(t("could_not_connect", w=where, r=route), "error")
+            resume_wd = getattr(type(self), "_resume_watchdog_after_failed_failover", None)
+            if callable(resume_wd):
+                cancelled = bool(status_str == "CANCELLED" or getattr(self.__dict__.get("worker"), "stop_requested", False))
+                resume_wd(self, r, cancelled=cancelled)
         self.render_hero()
 
+    def on_watchdog_toggle(self):
+        _connection_ops.on_watchdog_toggle(self)
+
+    def on_min_windscribe_toggle(self):
+        self._maybe_minimize_windscribe()
+
+    def _maybe_minimize_windscribe(self):
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            return
+        sw = self.__dict__.get("sw_min_windscribe")
+        if sw is None or not sw.get():
+            return
+        w = self.__dict__.get("worker")
+        fn = getattr(w, "minimize_windscribe_gui", None)
+        if callable(fn):
+            threading.Thread(target=fn, daemon=True).start()
+
+    def _sync_quality_ui(self):
+        """Shows or hides Speed telemetry in both Hero and live phase bars to match Quality check."""
+        sw_q = self.__dict__.get("sw_quality_check")
+        show_speed = bool(sw_q.get()) if sw_q is not None else True
+        steps = self.__dict__.get("live_steps_grid")
+        frames = self.__dict__.get("phase_frames")
+        if steps is not None and frames and len(frames) >= 5:
+            col = gcol(4, len(self.PHASES))
+            try:
+                if show_speed:
+                    steps.grid_columnconfigure(col, weight=1, uniform="steps")
+                    frames[4].grid()
+                else:
+                    frames[4].grid_remove()
+                    steps.grid_columnconfigure(col, weight=0, uniform="")
+            except tk.TclError:
+                pass
+        if "rec_card" in self.__dict__:
+            self._redraw_rec_hero()
+
+    def on_quality_toggle(self):
+        """Updates Hero and live phase columns immediately when Quality check is toggled."""
+        self._sync_quality_ui()
+
+    def _arm_watchdog(self, route):
+        _connection_ops.arm_watchdog(self, sys.modules[__name__], route)
+
+    def _resume_watchdog_after_failed_failover(self, failed_route, cancelled=False):
+        return _connection_ops.resume_watchdog_after_failed_failover(
+            self, sys.modules[__name__], failed_route, cancelled=cancelled
+        )
+
+    def _disarm_watchdog(self):
+        _connection_ops.disarm_watchdog(self)
+
     def disconnect_vpn(self):
-        if self.worker.running:
-            return
-        cli = self.refresh_cli_status()
-        if not cli:
-            self.focus_cli_entry()
-            return
-        self.worker.cli_cmd = cli
-        if not self.worker.disconnect():
-            return
-        self.set_running_ui(True, stoppable=False)
-        self.btn_stop.configure(text=t("disconnecting"))
+        _connection_ops.disconnect_vpn(self, sys.modules[__name__])
 
     def disconnect_finished(self, done):
-        self.set_running_ui(False)
-        if done:
-            self.set_connected(None)
-        self.toast(t("disconnected") if done else t("could_not_disconnect"), "info" if done else "error", ms=2200)
+        _connection_ops.disconnect_finished(self, sys.modules[__name__], done)
 
     def refresh_locations_quietly(self):
-        """Re-downloads the server list in the background, only when it is missing or a day old.
-
-        The list is normally fetched while the user is online but the VPN is not, which is exactly the
-        state where api.windscribe.com is blocked. A tunnel that is up is the one moment the download
-        reliably works, so the refresh rides on it. Failures are swallowed on purpose: this is
-        housekeeping, and an error toast over a working connection would be noise.
-        """
-        stamp = LocationManager.last_updated()
-        if stamp is not None and (datetime.datetime.now() - stamp) < datetime.timedelta(days=1):
-            return
-
-        def work():
-            try:
-                LocationManager.download()
-            except Exception:
-                return
-            self.post(self.reload_locations)
-
-        threading.Thread(target=work, daemon=True).start()
+        _connection_ops.refresh_locations_quietly(self, sys.modules[__name__])
 
     def reload_locations(self):
-        """Re-reads locations.json after a background download. Runs on the Tk thread."""
-        try:
-            fresh = LocationManager.load_locations()
-        except Exception:
-            return
-        if not fresh:
-            return
-        self.locations = fresh
-        # The quiet refresh used to swap the list and stop there, so every key, the selection and
-        # the scope count still described the previous list - a server added by the download was
-        # untickable until the next restart, and a removed one stayed in the selection.
-        old_keys = self.all_keys
-        self.all_keys = {loc_key(l) for l in fresh}
-        self.selected_keys &= self.all_keys
-        self.refresh_locations_info()
-        self.render_header()
-        self.update_scope_preview()
-        self.log_message(t("locations_refreshed", n=num(len(fresh))), "INFO")
-        if old_keys != self.all_keys:
-            self.save_all_config()
+        _connection_ops.reload_locations(self, sys.modules[__name__])
 
     def export_csv(self):
-        count, path = self.worker.db.export_to_csv(self.current_profile_name)
-        if count == -1:
-            self.toast(t("csv_failed", e=path), "error", ms=6000)
-        else:
-            self.toast(t("exported", n=num(count), f=os.path.basename(path)), "success",
-                       action=lambda: open_path(REPORTS_DIR), action_text=t("open_folder"), ms=7000)
+        _connection_ops.export_csv(self, sys.modules[__name__])
 
     # ---------------- window ----------------
-    # Virtual-key codes, not characters. Tk resolves <Control-e> against the active layout, so every
-    # one of these was dead for a user typing in Persian or Russian - the same bug Ctrl+A had.
     SHORTCUT_KEYS = {69: "export", 83: "save", 76: "locations", 66: "sidebar", 70: "find"}
 
     def bind_shortcuts(self):
-        self.bind("<Control-Return>", lambda _e: self.start_job())
-        self.bind("<F5>", lambda _e: self.start_job())
-        self.bind("<Escape>", lambda _e: self.stop_job())
-        # Ctrl+E/S/L/B/F are not bound as characters at all: the key-code dispatch below covers both
-        # a Latin layout and a Persian one, and binding the character too would run the action twice.
-        self.bind_all("<KeyPress>", self._on_shortcut, add="+")
+        _window_ops.bind_shortcuts(self)
 
     def _on_shortcut(self, event):
-        """The Ctrl+letter shortcuts, matched by key code so the keyboard layout cannot disable them."""
-        if not (event.state & 0x4):         # 0x4 = Ctrl
-            return None
-        action = self.SHORTCUT_KEYS.get(event.keycode)
-        if action is None:
-            return None
-        try:
-            if event.widget.winfo_toplevel() is not self:
-                return None                 # a dialog owns the key
-        except AttributeError:
-            pass
-        focused = self.focus_get()
-        # event.widget matters for the same reason as in _on_ctrl_a_table: focus_get() is None
-        # when the window has lost the OS focus, and Ctrl+F in a text box must still stay put.
-        if action == "find" and (is_text_widget(event.widget) or is_text_widget(focused)):
-            return None                     # Ctrl+F in a text box means the entry's own behaviour
-        {"export": self.export_csv, "save": self.ask_profile_name,
-         "locations": self.open_location_picker, "sidebar": self.toggle_sidebar,
-         "find": lambda: (self.set_view("Results"), self.entry_search.focus_set())}[action]()
-        return "break"
+        return _window_ops.on_shortcut(self, sys.modules[__name__], event)
 
     def restore_window(self):
-        geo = self.config_data.get("window") or ""
-        if re.fullmatch(r"\d+x\d+[+-]-?\d+[+-]-?\d+", geo):
-            try:
-                self.geometry(geo)
-            except tk.TclError:
-                pass
+        _window_ops.restore_window(self)
 
-    def on_close(self):
-        self._end_quick_find()
-        try:
-            self.worker.cleanup()
-        except Exception:
-            pass        # closing must never fail on tidying
-        if self.worker.running:
-            if not ask_yes_no(self, t("quit"), t("quit_q")):
-                return
-            self.worker.stop_event.set()
-        try:
-            if self.state() == "normal":
-                self.config_data["window"] = self.geometry()
-            self.save_all_config()
-        except Exception as e:
-            print(f"Close Error: {e}")
-        self.destroy()
+    def _get_tray(self):
+        return _window_ops.get_tray(self, sys.modules[__name__])
+
+    def _update_tray_tooltip(self, conn_text):
+        _window_ops.update_tray_tooltip(self, sys.modules[__name__], conn_text)
+
+    def show_from_tray(self):
+        _window_ops.show_from_tray(self)
+
+    def _tray_quick_find(self):
+        _window_ops.tray_quick_find(self)
+
+    def quit_from_tray(self):
+        _window_ops.quit_from_tray(self)
+
+    def on_close(self, force=False):
+        _window_ops.on_close(self, sys.modules[__name__], force=force)
 
 
 def restart():
@@ -3851,6 +4268,10 @@ def main(argv=None):
     args = sys.argv[1:] if argv is None else list(argv)
     if "--smoke-test" in args:
         return _run_smoke_test()
+    instance_lock = _window_ops.acquire_single_instance()
+    if instance_lock is None:
+        _window_ops.signal_existing_instance()
+        return 0
     try:
         swap_locked = bool(_updater.consume_swap_lock_warning())
     except Exception:
@@ -3862,11 +4283,19 @@ def main(argv=None):
     except Exception:
         pass            # tidying must never be the reason the app fails to start
     app = App()
+    wakeup_srv = _window_ops.start_instance_wakeup_listener(app)
     app.schedule_update_check()
     if swap_locked:
         app.after(600, lambda: app.toast(t("update_swap_locked"), "warn", ms=9000))
-    app.mainloop()
-    if app.relaunch:
+    relaunch = False
+    try:
+        app.mainloop()
+        relaunch = bool(app.relaunch)
+    finally:
+        # Release the mutex and wakeup socket before relaunching so the new process acquires both cleanly.
+        _window_ops.stop_instance_wakeup_listener(wakeup_srv)
+        _window_ops.release_single_instance(instance_lock)
+    if relaunch:
         # The new language changes the whole layout direction, so the window is rebuilt from scratch.
         restart()
     return 0

@@ -9,18 +9,87 @@
 
 [![CI](https://github.com/Ah-madadi/TunnelScout/actions/workflows/ci.yml/badge.svg)](https://github.com/Ah-madadi/TunnelScout/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Ah-madadi/TunnelScout)](https://github.com/Ah-madadi/TunnelScout/releases)
+[![Downloads](https://img.shields.io/github/downloads/Ah-madadi/TunnelScout/total)](https://github.com/Ah-madadi/TunnelScout/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT%20%2B%20removal--on--request-blue)](LICENSE)
 </div>
 
 ---
 
 TunnelScout is a desktop app that drives the official **Windscribe CLI** for you. It works through every
-server, protocol and port you pick, connects to each one, measures ping and packet loss through the
+server, protocol and port you pick, connects to each one, measures ping, packet loss and throughput through the
 tunnel, and ranks the combinations that work best. It is built for networks where VPNs are filtered or
 throttled and you would otherwise have to test routes by hand.
 
+<p align="center">
+  <img src="docs/screenshots/overview-velvet.png" alt="TunnelScout 1.8.0 in the Velvet theme" width="880">
+</p>
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/best-routes-velvet.jpg" alt="Best routes leaderboard in Velvet theme">
+      <br><sub><b>Best routes</b> — throughput-aware Smart Rank &amp; status dots</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/sidebar-velvet.png" alt="Full sidebar controls in Velvet theme">
+      <br><sub><b>Sidebar controls</b> — protocol priority, Watchdog &amp; live theme switcher</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/locations-picker.png" alt="Choose locations server picker">
+      <br><sub><b>Choose locations</b> — bundled country flags, <code>◉ / ◐ / ○</code> badges &amp; region filters</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/welcome-wizard.png" alt="Welcome wizard and 30-second interactive tour">
+      <br><sub><b>Onboarding wizard</b> — live CLI readiness &amp; 30-second interactive tour</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/best-routes-light.jpg" alt="TunnelScout 1.8.0 in the Light theme">
+      <br><sub><b>Light theme</b> — live theme switching without restarting</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/best-routes-persian.jpg" alt="TunnelScout 1.8.0 in Persian RTL layout">
+      <br><sub><b>English · فارسی (RTL) · Русский</b> — full right-to-left support</sub>
+    </td>
+  </tr>
+</table>
+
 ## Features
 
+**New in 1.8:**
+
+- **Seven live themes, Velvet by default** – switch between **Velvet**, **Dark**, **Light**, **Ocean**,
+  **Emerald**, **Rose** and **High contrast** (or switch English / فارسی / Русский) on the fly without
+  restarting.
+- **Guided onboarding & interactive tour** – first-run welcome modal with Windscribe CLI check, quick
+  feature overview and a 3-step live tour highlighting key controls.
+- **Modernized server picker & adaptive toolbars** – country flags, `◉ / ◐ / ○` indicators and
+  **Expand all / Collapse all** in **Choose locations**; responsive action toolbars across **Results**,
+  **Best routes**, **★ Starred** and **Log**.
+- **Proportional Hero flags & theme-aware status** – crisp, proportionally fitted country backdrops in the
+  Hero card with clean connected glow and smart protocol insights.
+- **Hardened Auto-failover Watchdog & speed-tier ranking** – crawly routes (`< 0.5 Mbps`) are marked and
+  ranked below healthy routes across all tables and Watchdog failover, failed Watchdog steps advance to
+  the next candidate cleanly, and Windscribe stays minimized in the background.
+
+**Also included:**
+
+- **Measured throughput, not just ping** – every run ends with a speed phase that measures the
+  tunnel over HTTPS. The reading appears as its own column in **Results**, **Best routes** and
+  **★ Starred**, and on the hero card, so a route that answers ping but crawls is visible as one.
+- **Switch faster** – in **Best routes**, move to the next-best working route in one click.
+  **Connect Best** no longer offers the route you are already on, so the button always means
+  "somewhere else".
+- **Auto-failover watchdog** – a safe 4-stage ladder: wait out Windscribe's own handshake, pause
+  while the base internet is down (so a dead ISP never marks healthy servers dead), retry the
+  same route once, then move to another protocol/port on the same server and another server in
+  the same country. It disarms itself the moment you disconnect by hand.
+- **Minimize to tray** – closing the window can leave TunnelScout running in the system tray.
+- **Optional Docker workers** – spread a sweep across 1–4 parallel Docker containers. Off by
+  default: at **1** everything runs locally, exactly as before.
 - **Quick Find (one click)** – tries the server+protocol pairs that have carried traffic
   before first, then sweeps the rest with the protocols that survive on your network, and
   stays connected on the first that works. It searches **every**
@@ -35,7 +104,7 @@ throttled and you would otherwise have to test routes by hand.
 - **Automatic testing** – city × protocol × port, with WireGuard, IKEv2, UDP, TCP, Stealth and WStunnel.
 - **Ping & real traffic verification** – measures ping and packet loss through the active tunnel, distinguishing genuine working tunnels from routes that connect and immediately drop (`Dropped`).
 - **Smarter connection verdict** – tracks Windscribe's own tunnel-check progress instead of cutting off slow-but-working handshakes at an arbitrary timeout.
-- **Best routes & ★ Starred tab** – live leaderboard of fastest working routes plus a dedicated **★ Starred** tab to save routes (`server + proto:port`), re-check them with **Test Starred**, sort by status/ping/recency, or **Export / Import** JSON backups.
+- **Best routes & ★ Starred tab** – live leaderboard of fastest working routes plus a dedicated **★ Starred** tab to save routes (`server + proto:port`), re-check them with **Test Starred**, or **Export / Import** JSON backups. Every column in all three tables sorts on click (ascending → descending → original order), with missing readings kept at the bottom rather than floating to the top, and the ★ Starred tab also carries packet loss and a compact *tested* time.
 - **Automatic Free/Pro handling** – the client reports which servers the signed-in account can use, so a Free account skips paid-only nodes instead of recording them as unavailable. Nothing to toggle. Favourites can still be filtered, and synced from the client with **Sync with Windscribe**.
 - **Multi-select & dynamic context menu** – `Shift`/`Ctrl`-click or `Ctrl+A` (layout-independent, works on Persian/Russian keyboards too) to test, star/unstar, or copy multiple routes at once.
 
@@ -95,16 +164,21 @@ A Stop while a connection is still being attempted disconnects cleanly, as befor
 
 ### Settings
 
-| Setting | Meaning |
-|---|---|
-| Ping host | Host to ping through the tunnel (default `1.1.1.1`) |
-| Pings per test | Number of pings per successful connection (1–20) |
-| Connect timeout | How long to wait for a connection, in seconds (3–300) |
-| Settle delay | Pause after connecting, before pinging (0–60 s) |
-| Skip already tested | Keep stored results and test only what is missing |
-| Shuffle cities | Test cities in random order |
-| Shuffle every test | Randomise the whole server × protocol × port queue, not just the cities |
-| Stop on first success | End the run as soon as one route works, and stay connected |
+| Setting | Default | Meaning |
+|---|---|---|
+| Ping host | `1.1.1.1` | Host to ping through the tunnel |
+| Pings per test | `5` | Number of pings per successful connection (1–20) |
+| Connect timeout | `25` s | How long to wait for a connection, in seconds (3–300) |
+| Settle delay | `1` s | Pause after connecting, before pinging (0–60 s) |
+| Skip already tested | Off | Keep stored results and test only what is missing |
+| Shuffle cities | On | Test cities in mixed order so distant/blocked regions don't stall early results |
+| Shuffle every test | Off | Randomise the whole server × protocol × port queue, not just the cities |
+| Stop on first success | Off | End the run as soon as one route works, and stay connected |
+| Quality check | On | Measure real HTTPS download throughput (`Mbps`) after ping |
+| Minimize to tray on close | Off | Keep TunnelScout running in the system tray when closing the window |
+| Auto-failover watchdog | Off | Monitor the active tunnel and step through proven backups if it drops |
+| Minimize Windscribe window | On | Automatically minimize Windscribe's window during tests and connects |
+| Docker workers | `1` | Local run (`1`) or parallel sweep across `2–4` Docker containers |
 
 All of these are remembered between runs, along with your locations, protocols, favourites and
 profiles, in `config.json`. **Stop** is how you end a run: if a tunnel is already up when you press

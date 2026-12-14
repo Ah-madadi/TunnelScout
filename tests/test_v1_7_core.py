@@ -88,7 +88,7 @@ def test_history_ranking_prefers_current_network_fingerprint():
     assert ranked[1]["city"] == "London"
 
 
-def test_network_fingerprint_hashes_local_and_gateway(monkeypatch):
+def test_network_fingerprint_prefers_the_first_hop(monkeypatch):
     class FakeSock:
         def connect(self, addr):
             pass
@@ -101,13 +101,22 @@ def test_network_fingerprint_hashes_local_and_gateway(monkeypatch):
 
     monkeypatch.setattr(net.socket, "socket", lambda *a, **kw: FakeSock())
     monkeypatch.setattr(net, "_default_gateway", lambda: "192.168.1.1")
-    fp1, lbl1 = net.network_fingerprint()
-    assert len(fp1) == 12
-    assert "192.168.1.44" in lbl1 and "192.168.1.1" in lbl1
+    monkeypatch.setattr(net, "gateway_mac", lambda *a, **kw: "aa:aa:aa:aa:aa:aa")
+    fp1, label1 = net.network_fingerprint()
+    assert fp1 == "aa:aa:aa:aa:aa:aa", fp1
+    assert label1 == "aa:aa:aa:aa:aa:aa"
 
+    # same router, different addresses: still the same network
+    monkeypatch.setattr(net, "gateway_mac", lambda *a, **kw: "aa:aa:aa:aa:aa:aa")
     monkeypatch.setattr(net, "_default_gateway", lambda: "10.0.0.1")
-    fp2, _ = net.network_fingerprint()
-    assert fp1 != fp2
+    assert net.network_fingerprint()[0] == fp1
+
+    # and no ARP entry falls back to the address pair
+    monkeypatch.setattr(net, "gateway_mac", lambda *a, **kw: "")
+    monkeypatch.setattr(net, "_default_gateway", lambda: "192.168.1.1")
+    fp3, label3 = net.network_fingerprint()
+    assert fp3 == "192.168.1.44|192.168.1.1", fp3
+    assert "192.168.1.44" in label3
 
 
 def test_measure_tunnel_quality_primary_and_fallback(monkeypatch):
@@ -212,7 +221,7 @@ def test_worker_quality_gate_rejects_crawling_route_and_keeps_searching(monkeypa
         {"ok": True, "mbps": 8.5, "ttfb_ms": 120.0, "error": ""},  # fast -> keep!
     ]
     fake_net = type("NetStub", (), {
-        "network_fingerprint": staticmethod(lambda: ("fp_abc", "192.168.1.2")),
+        "network_fingerprint": staticmethod(lambda public=True, probe=True: ("fp_abc", "192.168.1.2")),
         "measure_tunnel_quality": staticmethod(lambda: verdicts.pop(0)),
     })
     monkeypatch.setattr(_worker.host, "_net", fake_net, raising=False)
@@ -222,7 +231,7 @@ def test_worker_quality_gate_rejects_crawling_route_and_keeps_searching(monkeypa
         def __init__(self):
             self.recorded = []
 
-        def tested_route_keys(self):
+        def tested_route_keys(self, net_fp=None):
             return set()
 
         def record_result(self, *args, **kw):
@@ -253,7 +262,6 @@ def test_worker_quality_gate_rejects_crawling_route_and_keeps_searching(monkeypa
     w._run({}, opts)
     assert len(w.db.recorded) == 2
     assert w.db.recorded[0][1]["speed_mbps"] == 0.1
-    assert w.db.recorded[0][1]["net_fp"] == "fp_abc"
     assert w.db.recorded[1][1]["speed_mbps"] == 8.5
     assert finished and finished[0][0] == "FastCity – F1 · stealth:443"
 
@@ -281,7 +289,7 @@ def test_worker_quality_gate_auto_pauses_on_slow_base_isp(monkeypatch):
     monkeypatch.setattr(_worker.host.diag, "client_log_offset", lambda: 0)
 
     class FakeDB:
-        def tested_route_keys(self):
+        def tested_route_keys(self, net_fp=None):
             return set()
 
         def record_result(self, *args, **kw):
@@ -313,3 +321,133 @@ def test_worker_quality_gate_auto_pauses_on_slow_base_isp(monkeypatch):
     w._run({}, opts)
     # 3 slow rejections auto-disable the speed gate, so route #4 latches cleanly.
     assert finished and finished[0][0] == "C3 · tcp:443" and finished[0][1] == 4
+
+
+def test_measure_tunnel_quality_separates_ttfb_from_transfer_mbps(monkeypatch):
+    import io
+    import network as _net
+
+    clock = iter([10.0, 12.0, 12.1])  # t0=10.0, t_body=12.0 (2s TLS TTFB), end=12.1 (0.1s transfer)
+    monkeypatch.setattr(_net.time, "monotonic", lambda: next(clock))
+
+    class SlowHandshakeResp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(_net.urllib.request, "urlopen", lambda req, timeout=5: SlowHandshakeResp(b"x" * 200_000))
+    res = _net.measure_tunnel_quality()
+    assert res["ok"] is True
+    assert res["ttfb_ms"] >= 1900.0
+    # 200,000 bytes in 0.1s transfer = 16.0 Mbps (would be < 0.8 Mbps if TTFB were included).
+    assert res["mbps"] >= 10.0
+
+
+def test_worker_keeps_recording_speed_after_quality_gate_auto_pauses(monkeypatch):
+    recorded = []
+    finished = []
+
+    class StubApp:
+        def post(self, fn, *args, **kwargs):
+            fn(*args, **kwargs)
+
+        def job_finished(self, kept, ok, fail):
+            finished.append((kept, ok, fail))
+
+        def __getattr__(self, name):
+            return lambda *a, **kw: None
+
+    speeds = iter([
+        {"ok": True, "mbps": 0.2, "ttfb_ms": 200.0, "error": ""},
+        {"ok": True, "mbps": 0.2, "ttfb_ms": 200.0, "error": ""},
+        {"ok": True, "mbps": 0.2, "ttfb_ms": 200.0, "error": ""},
+        {"ok": True, "mbps": 0.35, "ttfb_ms": 150.0, "error": ""},
+    ])
+    fake_net = type("NetStub", (), {
+        "network_fingerprint": staticmethod(lambda: ("fp_slow", "192.168.1.3")),
+        "measure_tunnel_quality": staticmethod(lambda: next(speeds)),
+    })
+    monkeypatch.setattr(_worker.host, "_net", fake_net, raising=False)
+    monkeypatch.setattr(_worker.host.diag, "client_log_offset", lambda: 0)
+
+    class FakeDB:
+        def tested_route_keys(self, net_fp=None):
+            return set()
+
+        def record_result(self, *args, **kw):
+            recorded.append((args, kw))
+
+    w = _worker.WindscribeWorker(StubApp(), "windscribe-cli")
+    w.db = FakeDB()
+    w.stop_event.wait = lambda _t=None: False
+    w.pinger = type("P", (), {"run": staticmethod(lambda h, c: ({"avg": 120, "min": 110, "max": 130, "loss": 0}, None))})()
+    w.run_cli = lambda args, timeout=30: (0, "Connection: Connected to C1\n")
+    w.wait_for_connection = lambda start, timeout: (True, 1.0)
+    w.status_reads_connected = lambda retries=1: True
+    w.is_connected_output = lambda out: True
+    w.read_status = lambda retries=1: "Connection: Connected to C1\n"
+    w.connected_server = lambda out: ""
+    w.ensure_disconnected = lambda: True
+
+    routes = [
+        {"city": f"C{i}", "node": "", "country": "X", "proto": "tcp", "port": 443, "is_free": True}
+        for i in range(4)
+    ]
+    opts = {
+        "routes": routes, "keys": set(), "scoped": False, "resume": False,
+        "timeout": 10, "settle": 0, "ping_count": 2, "ping_host": "1.1.1.1",
+        "random_cities": False, "quick_find": True, "chaos_mode": False,
+        "stop_on_success": True, "quality_check": True, "min_speed_mbps": 0.5,
+        "profile_name": "Manual",
+    }
+    w._run({}, opts)
+    assert finished and finished[0][0] == "C3 · tcp:443"
+    assert recorded[-1][1]["speed_mbps"] == 0.35
+
+
+def test_manual_connect_measures_speed_when_quality_check_is_enabled(monkeypatch):
+    phases = []
+    finished = []
+
+    class StubApp:
+        def post(self, fn, *args, **kwargs):
+            fn(*args, **kwargs)
+
+        def set_phase(self, idx, state, *args, **kwargs):
+            phases.append((idx, state))
+
+        def manual_connect_finished(self, r, connected, **kw):
+            finished.append((r, connected, kw))
+
+        def __getattr__(self, name):
+            return lambda *a, **kw: None
+
+    fake_net = type("NetStub", (), {
+        "measure_tunnel_quality": staticmethod(
+            lambda: {"ok": True, "mbps": 4.25, "ttfb_ms": 180.0, "error": ""}
+        ),
+    })
+    monkeypatch.setattr(_worker.host, "_net", fake_net, raising=False)
+    monkeypatch.setattr(_worker.host.diag, "client_log_offset", lambda: 0)
+
+    w = _worker.WindscribeWorker(StubApp(), "windscribe-cli")
+    w.stop_event.wait = lambda _t=None: False
+    w.ensure_disconnected = lambda: True
+    w.run_cli = lambda args, timeout=30: (0, "Connected\n")
+    w.wait_for_connection = lambda start, timeout: (True, 5.2)
+    w.settle_and_ping = lambda h, c, s, exp: (True, {"avg": 180.0, "min": 170.0, "max": 190.0, "loss": 0.0}, None)
+
+    route = {"city": "Montreal", "node": "Expo 67", "country": "Canada East", "proto": "wstunnel", "port": 443}
+    w._connect_one(route, 15, ping_host="1.1.1.1", settle=1, ping_count=3, quality_check=True)
+    assert (_worker.WindscribeWorker.SPEED, "done") in phases
+    assert finished and finished[0][1] is True
+    assert finished[0][2]["speed_mbps"] == 4.25
+def test_the_hop_mac_is_read_from_the_arp_table(monkeypatch):
+    class Done:
+        stdout = "  10.0.0.1           32-32-85-a7-32-80     dynamic"
+
+    monkeypatch.setattr(net.subprocess, "run", lambda *a, **kw: Done())
+    assert net.gateway_mac("10.0.0.1") == "32:32:85:a7:32:80"
+    assert net.gateway_mac("") == ""

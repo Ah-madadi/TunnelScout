@@ -460,14 +460,17 @@ def route_health(loss):
     return 0 if loss <= 15 else (1 if loss <= 35 else 2)
 
 
-def route_score(ping, loss):
-    """One comparable number: latency plus ten milliseconds for every percent of loss.
+def route_score(ping, loss, speed_mbps=None):
+    """One comparable number: latency + loss penalty + transfer-time penalty from throughput.
 
-    Neither raw ping nor raw loss orders routes correctly on its own. Sorting by loss puts a
-    1000 ms route with 5% ahead of a 10 ms route with 10%; sorting by ping puts a drop-prone
-    route first. Ten ms per percent makes a little loss cheap and a lot of loss decisive.
+    Neither raw ping nor raw loss orders routes correctly on its own: 10 ms per percent makes
+    a little loss cheap and a lot of loss decisive. When throughput is measured, adding
+    120 / speed_mbps (ms to transfer a 15 KB burst) lets high-speed routes (e.g. 3.2 Mbps at
+    270 ms) outrank sluggish ones (e.g. 0.64 Mbps at 248 ms) while tapering naturally at higher
+    speeds so noisy spikes never override a large latency or loss advantage.
     """
-    return (ping or 0) + (loss or 0) * 10
+    bw_pen = (120.0 / max(speed_mbps, 0.25)) if speed_mbps is not None else 0.0
+    return (ping or 0) + (loss or 0) * 10 + bw_pen
 
 
 def rank_history_for_quick_find(results, starred, locations, history_limit=6, current_net_fp=""):
@@ -525,7 +528,8 @@ def rank_history_for_quick_find(results, starred, locations, history_limit=6, cu
         loc = by_key.get((row.get("city", ""), row.get("node", "")))
         if loc is not None:
             entry = route_from(row, loc)
-            entry["_same_net"] = bool(current_net_fp and row.get("net_fp") == current_net_fp)
+            entry["_same_net"] = bool(current_net_fp
+                                     and _same_network(row.get("net_fp"), current_net_fp))
             ranked.append(entry)
 
     if current_net_fp:
@@ -542,16 +546,44 @@ def rank_history_for_quick_find(results, starred, locations, history_limit=6, cu
     return (diverse + rest)[:max(0, history_limit)]
 
 
-def rank_best_routes(results, per_country=False):
-    """Returns successful routes best-first: healthy tier, then score, then loss/ping as tie-breaks.
+def _speed_tier(speed_mbps):
+    """Tier 0 = proven fast (>= 0.5 Mbps), 1 = unmeasured (None), 2 = crawling (< 0.5 Mbps)."""
+    if speed_mbps is None:
+        return 1
+    return 2 if speed_mbps < 0.5 else 0
 
-    The tier is what keeps a barely-working route out of the top spot no matter how fast it
-    answers: 80 ms with 75% loss lands in tier 2, below every route under 35% loss.
+
+def route_rank_key(r):
+    """Canonical Smart Rank key shared by Best routes, Results, Starred, Connect Best, and Switch faster.
+
+    Matches the colour tiers in views.render_best so green/yellow/grey/red rows stay cleanly grouped:
+      0. Unusable routes (loss > 35% or speed < 0.5 Mbps — red) always sink below usable ones.
+      1. Verified-speed routes (>= 0.5 Mbps) precede unmeasured ones (None — grey).
+      2. Clean loss (<= 15%) precedes degraded loss (16-35%) within the same usability tier.
+      3. Combined latency + loss + throughput score, then speed, loss, ping, connect duration.
     """
+    loss = r.get("loss")
+    ping = r.get("ping")
+    spd = r.get("speed_mbps")
+    health = route_health(loss)
+    speed_tier = _speed_tier(spd)
+    unusable = 1 if (health > 1 or speed_tier == 2) else 0
+    return (
+        unusable,
+        speed_tier,
+        health,
+        route_score(ping, loss, speed_mbps=spd),
+        -(spd or 0.0),
+        loss or 0,
+        ping,
+        r.get("duration") or 0,
+    )
+
+
+def rank_best_routes(results, per_country=False):
+    """Returns successful routes best-first via the canonical usability, speed, and score ranking."""
     rows = [r for r in results if r.get("status") == "SUCCESS" and r.get("ping") is not None]
-    rows.sort(key=lambda r: (route_health(r.get("loss")),
-                             route_score(r["ping"], r.get("loss")),
-                             r.get("loss") or 0, r["ping"], r.get("duration") or 0))
+    rows.sort(key=route_rank_key)
     if not per_country:
         return rows
     out = []
@@ -601,22 +633,48 @@ def summarise_log_text(log_text):
     return dict(sorted(agg.items(), key=lambda kv: (-kv[1]["ok"], -kv[1]["tried"], kv[0])))
 
 
+_WIN_USER_PATH_RE = re.compile(r"([A-Za-z]:\\Users\\)[^\\\r\n/:*?\"<>|]+")
+_WIN_USER_SLASH_RE = re.compile(r"([A-Za-z]:/Users/)[^/\r\n/:*?\"<>|]+")
+_POSIX_USER_PATH_RE = re.compile(r"(/(?:Users|home)/)[^/\r\n\s]+")
+
+
+def sanitize_report_text(text):
+    """Scrub local usernames and home-directory paths from logs and support bundles."""
+    if not text:
+        return ""
+    cleaned = str(text)
+    home = os.path.expanduser("~")
+    if home and len(home) > 3:
+        for variant in (home, home.replace("\\", "/"), home.replace("/", "\\")):
+            if variant:
+                cleaned = re.sub(re.escape(variant), "<home>", cleaned, flags=re.IGNORECASE)
+    cleaned = _WIN_USER_PATH_RE.sub(r"\1<user>", cleaned)
+    cleaned = _WIN_USER_SLASH_RE.sub(r"\1<user>", cleaned)
+    cleaned = _POSIX_USER_PATH_RE.sub(r"\1<user>", cleaned)
+    return cleaned
+
+
 def build_support_report(app_name, app_version, log_path, tail_lines=150):
     """Builds a self-contained diagnostic bundle from the app log and environment."""
+    safe_log_name = os.path.basename(log_path) if log_path else ""
     lines = [
         f"{app_name} {app_version} Support Report",
         f"OS: {platform.platform()}",
         f"Python: {sys.version.split()[0]}",
-        f"Log file: {log_path}",
-        "",
+        f"Log file: <app>/{safe_log_name}" if safe_log_name else "Log file: (none)",
     ]
+    awg = read_active_amneziawg()
+    awg_active = awg.get("name") or awg.get("id")
+    if awg_active:
+        lines.append(f"Active AmneziaWG: {awg_active}")
+    lines.append("")
     log_text = ""
     if log_path and os.path.exists(log_path):
         try:
             with open(log_path, encoding="utf-8", errors="replace") as f:
                 log_text = f.read()
         except OSError as e:
-            lines.append(f"Could not read log file: {e}")
+            lines.append(f"Could not read log file: {sanitize_report_text(e)}")
 
     agg = summarise_log_text(log_text)
     if agg:
@@ -632,10 +690,50 @@ def build_support_report(app_name, app_version, log_path, tail_lines=150):
         lines.append("No finished test blocks found in log.")
         lines.append("")
 
-    tail = log_text.splitlines()[-tail_lines:] if log_text else []
+    tail = [sanitize_report_text(line) for line in log_text.splitlines()[-tail_lines:]] if log_text else []
     lines.append(f"=== Recent Log ({len(tail)} lines) ===")
     lines.extend(tail)
     return "\n".join(lines) + "\n"
+
+
+def build_telemetry_payload(
+    app_name,
+    app_version,
+    log_path,
+    event="session",
+    isp_info=None,
+    extra=None,
+    tail_lines=80,
+    max_log_chars=8000,
+    client_id="",
+):
+    """Build a stripped JSON payload (no local paths, usernames, or IP addresses) for opt-in telemetry."""
+    log_text = ""
+    if log_path and os.path.exists(log_path):
+        try:
+            with open(log_path, encoding="utf-8", errors="replace") as f:
+                log_text = f.read()
+        except OSError:
+            log_text = ""
+    agg = summarise_log_text(log_text)
+    tail = [sanitize_report_text(line) for line in log_text.splitlines()[-tail_lines:]] if log_text else []
+    excerpt = "\n".join(tail)
+    if len(excerpt) > max_log_chars:
+        excerpt = excerpt[-max_log_chars:]
+    isp = dict(isp_info) if isinstance(isp_info, dict) else {}
+    return {
+        "app": str(app_name),
+        "version": str(app_version),
+        "client_id": str(client_id or "").strip(),
+        "event": str(event or "session"),
+        "os": platform.platform(),
+        "country": sanitize_report_text(isp.get("country", "")),
+        "city": sanitize_report_text(isp.get("city", "")),
+        "isp": sanitize_report_text(isp.get("isp", "")),
+        "route_yields": {k: dict(v) for k, v in list((agg or {}).items())[:12]},
+        "log_excerpt": excerpt,
+        "extra": dict(extra) if isinstance(extra, dict) else {},
+    }
 
 
 def parse_cli_status(out):
@@ -663,8 +761,14 @@ def parse_cli_status(out):
         vl = val.lower()
         if kl == "login":
             info["logged_in"] = ("logged in" in vl) and ("not logged in" not in vl)
-        elif kl in ("connection", "connect state"):
+        elif kl in ("connection", "connect state", "status"):
+            # "Status:" is what some client versions print instead of "Connection:". It was the
+            # only shape the old word-matching verdict understood, so the parser has to accept it
+            # or a connected tunnel reads as disconnected.
             info["connection"] = val
+            # The last connection-ish line decides. The flag used to be raised only, so a
+            # "Connected" followed by a later "Disconnected" stayed True.
+            info["connected"] = False
             if (
                 "disconnected" not in vl
                 and "connecting" not in vl
@@ -695,6 +799,21 @@ def parse_cli_status(out):
 
 
 _AWG_PRESET_LINE = re.compile(r"^[A-Z0-9]+\s+-\s+.+$")
+_AWG_CONFIG_ID = re.compile(r"amneziawg_config_id\s+updated\s+to\s*([A-Za-z0-9_-]*)", re.IGNORECASE)
+_AWG_SERVICE_START = re.compile(r'Starting\s+Amnezia\s+WireGuardService\s+with\s+config:\s*"([^"]+)"', re.IGNORECASE)
+
+
+def _raw_client_log_msg(line):
+    """Extract the un-filtered `msg` text from a Windscribe JSON log line (or raw text)."""
+    stripped = (line or "").strip()
+    if stripped.startswith("{"):
+        try:
+            obj = json.loads(stripped)
+            if isinstance(obj, dict):
+                return str(obj.get("msg") or "")
+        except ValueError:
+            pass
+    return stripped
 
 
 def parse_amneziawg_presets(out):
@@ -709,3 +828,64 @@ def parse_amneziawg_presets(out):
             seen.add(line)
             presets.append(line)
     return presets
+
+
+def parse_active_amneziawg(log_text):
+    """Return {'id': str, 'name': str} for the active AmneziaWG preset seen in client.log."""
+    preset_id = ""
+    preset_name = ""
+    for line in (log_text or "").splitlines():
+        msg = _raw_client_log_msg(line)
+        if not msg:
+            continue
+        m_id = _AWG_CONFIG_ID.search(msg)
+        if m_id:
+            preset_id = m_id.group(1).strip()
+            if not preset_id:
+                preset_name = ""
+            elif preset_name and not preset_name.upper().startswith(f"{preset_id.upper()} "):
+                preset_name = ""
+            continue
+        m_srv = _AWG_SERVICE_START.search(msg)
+        if m_srv:
+            preset_name = m_srv.group(1).strip()
+            if " - " in preset_name:
+                preset_id = preset_name.split(" - ", 1)[0].strip()
+    if preset_id and preset_name and not preset_name.upper().startswith(f"{preset_id.upper()} "):
+        preset_name = ""
+    return {"id": preset_id, "name": preset_name}
+
+
+def read_active_amneziawg(path=None, tail_bytes=262144):
+    """Tail Windscribe's client.log and return the active AmneziaWG preset dict."""
+    target = DEFAULT_CLIENT_LOG if path is None else path
+    if not target or not os.path.exists(target):
+        return {"id": "", "name": ""}
+    try:
+        size = os.path.getsize(target)
+        start = max(0, size - tail_bytes)
+        with open(target, "rb") as f:
+            f.seek(start)
+            text = f.read().decode("utf-8", errors="replace")
+    except OSError:
+        return {"id": "", "name": ""}
+    return parse_active_amneziawg(text)
+
+
+def saw_manual_disconnect(log_text):
+    """Return True if appended Windscribe client.log lines show an explicit user disconnect."""
+    if not log_text:
+        return False
+    lines = log_text.splitlines() if isinstance(log_text, str) else log_text
+    for line in lines:
+        if "clickdisconnect(" in _raw_client_log_msg(line).lower():
+            return True
+    return False
+
+def _same_network(a, b):
+    """Row key vs the network in use; imported lazily so this stays a pure-logic module."""
+    try:
+        from network import same_network
+        return bool(same_network(a, b))
+    except Exception:
+        return a == b

@@ -21,6 +21,8 @@ class FakeWorker:
 
     cli_cmd = sys.executable
     consecutive_timeouts = 0
+    # run_cli serializes itself now, so the lock is part of the state it owns.
+    _cli_lock = threading.Lock()
 
     def log(self, msg, tag="INFO"):
         pass

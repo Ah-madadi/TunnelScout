@@ -284,3 +284,43 @@ def test_ranking_order_puts_best_first_and_reorders_without_rebuilding(monkeypat
         app._insight_rows["tcp"]["row"],
         app._insight_rows["udp"]["row"],
     ]
+
+
+def test_rate_color_separates_viable_routes_from_dead_ones():
+    assert main.rate_color(0.0) == main.BAD
+    assert main.rate_color(0.04) == main.BAD
+    assert main.rate_color(0.13) == main.WARN
+    assert main.rate_color(0.35) == main.GOOD
+
+
+def test_render_insights_updates_bar_fill_color_when_tier_changes(monkeypatch):
+    class RealLikeBar(Bar):
+        def __init__(self, parent, track, fill, **kw):
+            super().__init__(parent=parent, **kw)
+            self._track = track
+            self._fill = fill
+            self.applied_fg = None
+            self.applied_progress = None
+
+        def show(self, value):
+            self.shown = value
+            self.applied_fg = self._track
+            self.applied_progress = self._fill
+
+    app = InsightsApp(monkeypatch)
+    monkeypatch.setattr(main, "Bar", RealLikeBar)
+
+    app.results = _results("tcp", 0, 2)
+    app.render_insights()
+    bar = app._insight_rows["tcp"]["bar"]
+    assert bar._fill == "#BAD"
+    assert bar.applied_progress == "#BAD"
+    assert app._insight_rows["tcp"]["rate"].conf["text_color"] == "#BAD"
+
+    app.results = _results("tcp", 2, 2)
+    app.render_insights()
+    assert bar._fill == "#GOOD"
+    assert bar.applied_progress == "#GOOD"
+    assert bar.applied_fg == main.BORDER
+    assert app._insight_rows["tcp"]["rate"].conf["text_color"] == "#GOOD"
+

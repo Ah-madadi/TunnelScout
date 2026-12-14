@@ -46,7 +46,7 @@ class _DB:
         self._keys = keys
         self.calls = 0
 
-    def tested_route_keys(self):
+    def tested_route_keys(self, net_fp=None):
         self.calls += 1
         return self._keys
 
@@ -255,26 +255,38 @@ def test_the_high_contrast_palette_keeps_text_readable_on_black():
         main.apply_theme(False)
 
 
-def test_toggling_contrast_is_refused_while_a_run_is_in_progress():
-    """A relaunch would kill the run, so the switch has to bounce back like the language choice."""
+class _Menu:
+    """Stand-in for CTkOptionMenu: the handler only reads the current value and sets it back."""
+
+    def __init__(self, value):
+        self._value = value
+
+    def get(self):
+        return self._value
+
+    def set(self, value):
+        self._value = value
+
+
+def test_changing_theme_is_refused_while_a_run_is_in_progress():
+    """A relaunch would kill the run, so the menu has to bounce back like the language choice."""
     app = object.__new__(main.App)
-    app.high_contrast = False
+    app.theme = "dark"
     app.worker = type("W", (), {"running": True})()
-    app.sw_contrast = _Switch(True)
+    app.theme_menu = _Menu(main.t("theme_light"))
     app.config_data = {}
     app.toasts = []
     app.toast = lambda text, kind=None, **k: app.toasts.append((text, kind))
     app.relaunch = False
     app.on_close = lambda: (_ for _ in ()).throw(AssertionError("must not close while running"))
-    app.toggle_high_contrast = main.App.toggle_high_contrast.__get__(app)
+    app.change_theme = main.App.change_theme.__get__(app)
 
-    app.toggle_high_contrast()
+    app.change_theme(main.t("theme_light"))
 
     assert app.relaunch is False
     assert app.toasts and app.toasts[0][1] == "warn"
-    assert app.sw_contrast.get() is False, "the switch must bounce back to the saved value"
-    assert "high_contrast" not in app.config_data
-
+    assert app.theme_menu.get() == main.t("theme_dark"), "the menu must bounce back"
+    assert "theme" not in app.config_data
 
 # ---------------------------------------------------------------------------
 # live-inspection fixes: the double toggle, the stray row, and the counts
@@ -355,15 +367,15 @@ def test_a_switch_without_a_command_still_toggles_on_a_label_click(monkeypatch):
     assert sw.get() == 1
 
 
-def test_the_contrast_switch_is_grid_managed_like_its_siblings():
-    """`side` is grid-managed; make_switch packs into its parent, so passing `side` misplaced it."""
+def test_the_theme_picker_is_grid_managed_like_its_siblings():
+    """`side` is grid-managed; a picker packed straight into it lands over the header."""
     import inspect
     body = inspect.getsource(main.App.build_sidebar)
-    assert "contrast_row = frame(side)" in body, "the switch needs its own grid row"
-    assert "contrast_row.grid(row=3" in body
-    assert "make_switch(contrast_row" in body, "make_switch must get the row, not the sidebar"
-    assert "make_switch(side," not in body, "passing `side` put the switch over the header"
-    # cli_pill has to move down with it, or the two share a row
+    assert "theme_row = frame(side)" in body, "the picker needs its own grid row"
+    assert "theme_row.grid(row=3" in body
+    assert "ModernSelect(" in body and "theme_row" in body, "the picker must get the row"
+    assert "make_switch(side," not in body, "passing `side` put a switch over the header"
+    # cli_pill has to stay below it, or the two share a row
     assert 'self.cli_pill.grid(row=4' in body
 
 
