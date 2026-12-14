@@ -20,6 +20,14 @@ setups rely on.
 - **Modernized `Choose locations` server picker.** Displays bundled country flag badges, crisp
   `✓ / ◐ / ○` selection marks, alternating server row tinting, custom chevron indicators, and an
   `Expand all / Collapse all` toggle.
+- **Adaptive inline toolbars on all four main tabs.** Results, Best routes, ★ Starred, and Log
+  toolbars sit inline beside the view switcher on wide windows and wrap cleanly to row 1 on
+  narrow viewports so action buttons never clip.
+- **New champagne-gold Velvet (`v2`) icon set.** Updated `assets/icons/*` (`png`, multi-size
+  `ico`, and `icns`) with transparent antialiased squircle corners.
+- **One-time `defaults_version: 2` upgrade migration.** Auto-updating installs cleanly adopt
+  `Velvet` (unless High contrast was enabled) and the 1.8 general-use defaults once while keeping
+  saved profiles, starred routes, selected servers, timing values, and any subsequent choices intact.
 
 ### Changed
 
@@ -28,12 +36,19 @@ setups rely on.
 - **The connected hero & `What works here` tips are smarter.** Connected routes glow softly in the
   active theme, and protocol tips only warn about genuinely dead (`0%`) protocols instead of flagging
   the best working routes on filtered networks.
+- **Consistent speed-aware Smart Rank & Watchdog fallback.** `diagnostics`, `views`, `db`, and
+  `watchdog` agree on throughput tiers (`≥ 0.5 Mbps` healthy, untested next, `< 0.5 Mbps` throttled
+  slow tier) so slow zombie tunnels never outrank healthy cross-region routes; Watchdog checks live
+  HTTPS traffic (`min(3.0s, timeout)`), and manual connects minimize the Windscribe window too.
 
 ### Fixed
 
-- **Header, Starred toolbar, and pre-VPN telemetry edge cases.** Moved the Starred tab actions to a
-  full-width row so `Import` never clips at `1260px`, fixed `Ready to test` badge overlap, prevented
-  pre-VPN ISP probing while already connected, and guarded delayed focus timers on closed dialogs.
+- **Watchdog failover loop resilience.** A failed Watchdog reconnect now steps forward through
+  remaining candidates instead of disarming the watchdog mid-outage, while manual disconnects still
+  disarm immediately.
+- **Header, Starred toolbar, and pre-VPN telemetry edge cases.** Fixed `Ready to test` badge overlap,
+  prevented pre-VPN ISP probing while already connected, and guarded delayed focus timers on closed
+  dialogs.
 - **`fetch_extras` ordering.** Database queries order by `id`, so refreshed tests always show the
   newest status and failure reason.
 

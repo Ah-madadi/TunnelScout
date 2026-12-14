@@ -9,19 +9,53 @@
 
 [![CI](https://github.com/Ah-madadi/TunnelScout/actions/workflows/ci.yml/badge.svg)](https://github.com/Ah-madadi/TunnelScout/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Ah-madadi/TunnelScout)](https://github.com/Ah-madadi/TunnelScout/releases)
+[![Downloads](https://img.shields.io/github/downloads/Ah-madadi/TunnelScout/total)](https://github.com/Ah-madadi/TunnelScout/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT%20%2B%20removal--on--request-blue)](LICENSE)
 </div>
 
 ---
 
 TunnelScout is a desktop app that drives the official **Windscribe CLI** for you. It works through every
-server, protocol and port you pick, connects to each one, measures ping and packet loss through the
+server, protocol and port you pick, connects to each one, measures ping, packet loss and throughput through the
 tunnel, and ranks the combinations that work best. It is built for networks where VPNs are filtered or
 throttled and you would otherwise have to test routes by hand.
 
+<p align="center">
+  <img src="docs/screenshots/overview-velvet.png" alt="TunnelScout 1.8.0 in the Velvet theme" width="880">
+</p>
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/locations-picker.png" alt="Choose locations server picker">
+      <br><sub><b>Choose locations</b> — bundled country flags, <code>✓ / ◐ / ○</code> badges &amp; region filters</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/welcome-wizard.png" alt="Welcome wizard and 30-second interactive tour">
+      <br><sub><b>Onboarding wizard</b> — live CLI readiness &amp; 30-second interactive tour</sub>
+    </td>
+  </tr>
+</table>
+
 ## Features
 
-**New in 1.7:**
+**New in 1.8:**
+
+- **Seven live themes, Velvet by default** – switch between **Velvet**, **Dark**, **Light**, **Ocean**,
+  **Emerald**, **Rose** and **High contrast** (or switch English / فارسی / Русский) on the fly without
+  restarting.
+- **Guided onboarding & interactive tour** – first-run welcome modal with Windscribe CLI check, quick
+  feature overview and a 3-step live tour highlighting key controls.
+- **Modernized server picker & adaptive toolbars** – country flags, `✓ / ◐ / ○` indicators and
+  **Expand all / Collapse all** in **Choose locations**; responsive action toolbars across **Results**,
+  **Best routes**, **★ Starred** and **Log**.
+- **Proportional Hero flags & theme-aware status** – crisp, proportionally fitted country backdrops in the
+  Hero card with clean connected glow and smart protocol insights.
+- **Hardened Auto-failover Watchdog & speed-tier ranking** – crawly routes (`< 0.5 Mbps`) are marked and
+  ranked below healthy routes across all tables and Watchdog failover, failed Watchdog steps advance to
+  the next candidate cleanly, and Windscribe stays minimized in the background.
+
+**Also included:**
 
 - **Measured throughput, not just ping** – every run ends with a speed phase that measures the
   tunnel over HTTPS. The reading appears as its own column in **Results**, **Best routes** and
@@ -29,9 +63,6 @@ throttled and you would otherwise have to test routes by hand.
 - **Switch faster** – in **Best routes**, move to the next-best working route in one click.
   **Connect Best** no longer offers the route you are already on, so the button always means
   "somewhere else".
-- **Network-aware routing** – each result is stamped with the internet connection it was recorded
-  on. The **This network** filter shows only what actually works where you are now, and the
-  fingerprint is refreshed automatically when the network changes.
 - **Auto-failover watchdog** – a safe 4-stage ladder: wait out Windscribe's own handshake, pause
   while the base internet is down (so a dead ISP never marks healthy servers dead), retry the
   same route once, then move to another protocol/port on the same server and another server in
@@ -113,16 +144,21 @@ A Stop while a connection is still being attempted disconnects cleanly, as befor
 
 ### Settings
 
-| Setting | Meaning |
-|---|---|
-| Ping host | Host to ping through the tunnel (default `1.1.1.1`) |
-| Pings per test | Number of pings per successful connection (1–20) |
-| Connect timeout | How long to wait for a connection, in seconds (3–300) |
-| Settle delay | Pause after connecting, before pinging (0–60 s) |
-| Skip already tested | Keep stored results and test only what is missing |
-| Shuffle cities | Test cities in random order |
-| Shuffle every test | Randomise the whole server × protocol × port queue, not just the cities |
-| Stop on first success | End the run as soon as one route works, and stay connected |
+| Setting | Default | Meaning |
+|---|---|---|
+| Ping host | `1.1.1.1` | Host to ping through the tunnel |
+| Pings per test | `5` | Number of pings per successful connection (1–20) |
+| Connect timeout | `25` s | How long to wait for a connection, in seconds (3–300) |
+| Settle delay | `1` s | Pause after connecting, before pinging (0–60 s) |
+| Skip already tested | Off | Keep stored results and test only what is missing |
+| Shuffle cities | On | Test cities in mixed order so distant/blocked regions don't stall early results |
+| Shuffle every test | Off | Randomise the whole server × protocol × port queue, not just the cities |
+| Stop on first success | Off | End the run as soon as one route works, and stay connected |
+| Quality check | On | Measure real HTTPS download throughput (`Mbps`) after ping |
+| Minimize to tray on close | Off | Keep TunnelScout running in the system tray when closing the window |
+| Auto-failover watchdog | Off | Monitor the active tunnel and step through proven backups if it drops |
+| Minimize Windscribe window | On | Automatically minimize Windscribe's window during tests and connects |
+| Docker workers | `1` | Local run (`1`) or parallel sweep across `2–4` Docker containers |
 
 All of these are remembered between runs, along with your locations, protocols, favourites and
 profiles, in `config.json`. **Stop** is how you end a run: if a tunnel is already up when you press
