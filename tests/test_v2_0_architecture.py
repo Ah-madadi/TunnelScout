@@ -2106,6 +2106,72 @@ def test_all_tab_toolbars_inline_when_wide_and_wrap_when_narrow(real_app, monkey
         real_app.set_view(prev_view)
 
 
+def test_defaults_version_2_migrates_legacy_once_and_preserves_later_choices(tmp_path, monkeypatch):
+    cfg = tmp_path / "config.json"
+    monkeypatch.setattr(main, "CONFIG_FILE", str(cfg))
+
+    # 1. Fresh install starts on defaults_version 2 with velvet + general-public switches.
+    fresh = main.ConfigManager.load_config()
+    assert fresh["defaults_version"] == 2
+    assert fresh["theme"] == "velvet"
+    assert fresh["last_settings"]["random_cities"] is True
+    assert fresh["last_settings"]["quality_check"] is True
+    assert fresh["last_settings"]["minimize_windscribe"] is True
+    assert fresh["last_settings"]["watchdog_enabled"] is False
+    assert fresh["last_settings"]["minimize_to_tray"] is False
+
+    # 2. Legacy v1.7 config migrates once without dropping profiles/starred/servers/timing.
+    legacy = {
+        "saved_profiles": {"Home": {"timeout": "40"}},
+        "high_contrast": False,
+        "cli_path": "custom/cli.exe",
+        "last_settings": {
+            "timeout": "35",
+            "random_cities": False,
+            "quality_check": False,
+            "watchdog_enabled": True,
+            "selected": ["Canada|Toronto|Comfort Zone"],
+            "starred_routes": [{"city": "Toronto", "node": "Comfort Zone", "country": "Canada",
+                                "proto": "wireguard", "port": 443, "ping": 80}],
+        },
+    }
+    cfg.write_text(__import__("json").dumps(legacy), encoding="utf-8")
+    upgraded = main.ConfigManager.load_config()
+    assert upgraded["defaults_version"] == 2
+    assert upgraded["theme"] == "velvet"
+    assert upgraded["saved_profiles"] == {"Home": {"timeout": "40"}}
+    assert upgraded["cli_path"] == "custom/cli.exe"
+    assert upgraded["last_settings"]["timeout"] == "35"
+    assert upgraded["last_settings"]["selected"] == ["Canada|Toronto|Comfort Zone"]
+    assert len(upgraded["last_settings"]["starred_routes"]) == 1
+    assert upgraded["last_settings"]["random_cities"] is True
+    assert upgraded["last_settings"]["quality_check"] is True
+    assert upgraded["last_settings"]["watchdog_enabled"] is False
+
+    # 3. Legacy High Contrast preference is respected instead of overwritten by Velvet.
+    cfg.write_text(__import__("json").dumps({"high_contrast": True, "last_settings": {}}), encoding="utf-8")
+    hc = main.ConfigManager.load_config()
+    assert hc["defaults_version"] == 2
+    assert hc["theme"] == "high_contrast"
+    assert hc["high_contrast"] is True
+
+    # 4. Already at defaults_version 2: user overrides persist untouched.
+    upgraded["theme"] = "dark"
+    upgraded["last_settings"]["random_cities"] = False
+    upgraded["last_settings"]["watchdog_enabled"] = True
+    upgraded["last_settings"]["minimize_to_tray"] = True
+    upgraded["last_settings"]["quality_check"] = False
+    main.ConfigManager.save_config(upgraded)
+    reloaded = main.ConfigManager.load_config()
+    assert reloaded["defaults_version"] == 2
+    assert reloaded["theme"] == "dark"
+    assert reloaded["last_settings"]["random_cities"] is False
+    assert reloaded["last_settings"]["watchdog_enabled"] is True
+    assert reloaded["last_settings"]["minimize_to_tray"] is True
+    assert reloaded["last_settings"]["quality_check"] is False
+
+
+
 
 
 

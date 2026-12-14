@@ -67,7 +67,7 @@ class ConfigManager:
             "ping_count": "5",
             "resume": False,
             "selected": [],
-            "random_cities": False,
+            "random_cities": True,
             "chaos_mode": False,
             "stop_on_success": False,
             "quality_check": True,
@@ -90,13 +90,26 @@ class ConfigManager:
             settings["protocols"][proto] = {"enabled": True, "ports": {str(p): True for p in ports}}
         return settings
 
+    DEFAULTS_VERSION = 2
+    _V1_8_RECOMMENDED_SWITCHES = {
+        "resume": False,
+        "random_cities": True,
+        "chaos_mode": False,
+        "stop_on_success": False,
+        "quality_check": True,
+        "minimize_to_tray": False,
+        "watchdog_enabled": False,
+        "minimize_windscribe": True,
+    }
+
     @staticmethod
     def load_config():
         default_data = {"saved_profiles": {}, "last_settings": paths.ConfigManager.default_settings(),
                         "cli_path": paths.DEFAULT_CLI, "window": "", "sidebar_open": True,
                         "language": "", "theme": "velvet", "high_contrast": False,
                         "welcome_seen": False, "diagnostics_opt_in": True,
-                        "diagnostics_prompted": False, "install_id": ""}
+                        "diagnostics_prompted": False, "install_id": "",
+                        "defaults_version": ConfigManager.DEFAULTS_VERSION}
         if not os.path.exists(paths.CONFIG_FILE):
             default_data["install_id"] = "ts-" + uuid.uuid4().hex[:8]
             return default_data
@@ -105,6 +118,22 @@ class ConfigManager:
                 loaded = json.load(f)
             if "diagnostics_prompted" not in loaded:
                 loaded["diagnostics_opt_in"] = True
+            was_ver = loaded.get("defaults_version", 0)
+            try:
+                was_ver = int(was_ver)
+            except (TypeError, ValueError):
+                was_ver = 0
+            if was_ver < ConfigManager.DEFAULTS_VERSION:
+                if loaded.get("high_contrast") is True or loaded.get("theme") == "high_contrast":
+                    loaded["theme"] = "high_contrast"
+                    loaded["high_contrast"] = True
+                elif loaded.get("theme") in (None, "", "dark"):
+                    loaded["theme"] = "velvet"
+                    loaded["high_contrast"] = False
+                last = loaded.setdefault("last_settings", {})
+                if isinstance(last, dict):
+                    last.update(ConfigManager._V1_8_RECOMMENDED_SWITCHES)
+                loaded["defaults_version"] = ConfigManager.DEFAULTS_VERSION
             for key, val in default_data.items():
                 loaded.setdefault(key, val)
             if not (loaded.get("install_id") or "").strip():
