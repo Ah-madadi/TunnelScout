@@ -2484,7 +2484,9 @@ class App(ctk.CTk):
         c.grid_rowconfigure(3, weight=1)
 
         tb = frame(c, fg_color=CARD)
+        self.results_tab_bar = tb
         tb.grid(row=0, column=0, sticky="ew", padx=12, pady=10)
+        tb.bind("<Configure>", lambda _e: self._on_tab_bar_resize())
         tabs = [t(self.VIEW_KEYS[v]) for v in self.VIEWS]
         self.seg_view = ctk.CTkSegmentedButton(
             tb, values=tabs[::-1] if i18n.RTL else tabs, command=self.on_view_clicked, height=30, font=sans(12),
@@ -2531,25 +2533,28 @@ class App(ctk.CTk):
         self.btn_next_faster.pack(side=start(), padx=pads(6, 0))
         Tooltip(self.btn_next_faster, t("next_faster_tip"))
 
-        # Starred tab toolbar: full-width second row so Import/Export never clip at 1260px.
+        # Starred tab toolbar: shares the tab bar row when wide enough, drops to row 1 when narrow.
+        w_ts = self.text_width(t("test_starred"), sans(12)) + 28
+        w_cb = self.text_width(t("connect_best"), sans(12)) + 28
+        w_ex = self.text_width(t("export_starred"), sans(12)) + 26
+        w_im = self.text_width(t("import_starred"), sans(12)) + 26
+        self._starred_req_w = w_ts + w_cb + w_ex + w_im + 24
         self.starred_tools = frame(c, fg_color=CARD)
         ghost_button(self.starred_tools, t("test_starred"), self.test_starred_routes,
-                     width=self.text_width(t("test_starred"), sans(12)) + 30, height=30).pack(side=start())
+                     width=w_ts, height=30).pack(side=start())
         # Connect to the best proven starred route rather than testing the whole list: the same
         # "just get me online" job Quick Find does, aimed at what this user already trusts.
         self.btn_connect_best = ctk.CTkButton(
             self.starred_tools, text=t("connect_best"), command=self.connect_best_starred,
-            width=self.text_width(t("connect_best"), sans(12)) + 30, height=30,
+            width=w_cb, height=30,
             corner_radius=8, fg_color=GOOD_SOFT, hover_color=GOOD_HOVER, border_width=1,
             border_color=GOOD, text_color=GOOD_TEXT, font=sans(12, True))
         self.btn_connect_best.pack(side=start(), padx=pads(8, 0))
         Tooltip(self.btn_connect_best, t("connect_best_tip"))
         ghost_button(self.starred_tools, t("export_starred"), self.export_starred,
-                     width=self.text_width(t("export_starred"), sans(12)) + 28,
-                     height=30).pack(side=end(), padx=pads(0, 6))
+                     width=w_ex, height=30).pack(side=end(), padx=pads(0, 6))
         ghost_button(self.starred_tools, t("import_starred"), self.import_starred,
-                     width=self.text_width(t("import_starred"), sans(12)) + 28,
-                     height=30).pack(side=end())
+                     width=w_im, height=30).pack(side=end())
         self.starred_tools.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 8))
         self.starred_tools.grid_remove()
 
@@ -2722,7 +2727,9 @@ class App(ctk.CTk):
         self.results_tools.pack_forget()
         self.best_tools.pack_forget()
         self.log_tools.pack_forget()
+        self.starred_tools.pack_forget()
         self.starred_tools.grid_remove()
+        self._starred_inline = None
         if name == "Results":
             self.results_tools.pack(side=start(), fill="x", expand=True, padx=pads(10, 0))
         elif name == "Best routes":
@@ -2730,7 +2737,7 @@ class App(ctk.CTk):
         elif name == "Log":
             self.log_tools.pack(side=start(), fill="x", expand=True, padx=pads(10, 0))
         elif name == "Starred":
-            self.starred_tools.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 8))
+            self._layout_starred_tools()
 
         # Draw the table being opened if something changed while it was hidden. Starred also
         # redraws on every switch: its rows carry live pings, and the tab is small.
@@ -2740,6 +2747,32 @@ class App(ctk.CTk):
         if name in self.VIEW_RENDERERS and (name in dirty or name == "Starred"):
             getattr(self, self.VIEW_RENDERERS[name])()
             dirty.discard(name)
+
+    def _on_tab_bar_resize(self):
+        if self.__dict__.get("view") == "Starred":
+            self._layout_starred_tools()
+
+    def _layout_starred_tools(self):
+        tb = self.__dict__.get("results_tab_bar")
+        st = self.__dict__.get("starred_tools")
+        seg = self.__dict__.get("seg_view")
+        if tb is None or st is None or seg is None:
+            return
+        avail = tb.winfo_width()
+        if avail <= 1:
+            avail = max(0, tb.master.winfo_width() - 24)
+        seg_w = max(0, seg.winfo_reqwidth(), seg.winfo_width())
+        need = seg_w + self.__dict__.get("_starred_req_w", 400) + 12
+        want_inline = avail >= need
+        if self.__dict__.get("_starred_inline") is want_inline and st.winfo_manager():
+            return
+        self._starred_inline = want_inline
+        if want_inline:
+            st.grid_remove()
+            st.pack(in_=tb, side=start(), fill="x", expand=True, padx=pads(10, 0))
+        else:
+            st.pack_forget()
+            st.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 8))
 
     def set_result_filter(self, name):
         self.result_filter = name
