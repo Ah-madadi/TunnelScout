@@ -2493,29 +2493,34 @@ class App(ctk.CTk):
             fg_color=DEEP, selected_color=SEG_SELECTED, selected_hover_color=SEG_HOVER, unselected_color=DEEP,
             unselected_hover_color=HOVER, text_color=TEXT, corner_radius=8)
         self.seg_view.pack(side=start())
-        self.results_tools = frame(tb, fg_color=CARD)
+        self.results_tools = frame(c, fg_color=CARD)
         self.entry_search = entry(self.results_tools, height=30, width=90, fg_color=DEEP,
                                   placeholder_text=t("search_results"))
         self.entry_search.pack(side=start(), fill="x", expand=True)
         self.entry_search.bind("<KeyRelease>", lambda _e: self.schedule_search())
         Tooltip(self.entry_search, t("search_tip"))
         self.filter_buttons = {}
+        res_req_w = 110
         for name, key in self.FILTER_KEYS.items():
+            bw = self.text_width(f"{t(key)}  0000", sans(11)) + 22
+            res_req_w += bw + 6
             b = ctk.CTkButton(self.results_tools, text=t(key), height=28, corner_radius=14, border_width=1,
-                              width=self.text_width(f"{t(key)}  0000", sans(11)) + 22,
-                              font=sans(11), hover_color=HOVER, command=lambda n=name: self.set_result_filter(n))
+                              width=bw, font=sans(11), hover_color=HOVER, command=lambda n=name: self.set_result_filter(n))
             b.pack(side=start(), padx=pads(6, 0))
             self.filter_buttons[name] = b
-        self.log_tools = frame(tb, fg_color=CARD)
-        ghost_button(self.log_tools, t("copy"), self.copy_log, width=self.text_width(t("copy"), sans(12)) + 28,
+
+        w_copy = self.text_width(t("copy"), sans(12)) + 28
+        w_clear = self.text_width(t("clear"), sans(12)) + 28
+        w_sr = self.text_width(t("support_report"), sans(12)) + 28
+        self.log_tools = frame(c, fg_color=CARD)
+        ghost_button(self.log_tools, t("copy"), self.copy_log, width=w_copy,
                      height=30).pack(side=end())
-        ghost_button(self.log_tools, t("clear"), self.clear_logs, width=self.text_width(t("clear"), sans(12)) + 28,
+        ghost_button(self.log_tools, t("clear"), self.clear_logs, width=w_clear,
                      height=30).pack(side=end(), padx=pads(0, 6))
         ghost_button(self.log_tools, t("support_report"), self.export_support_report,
-                     width=self.text_width(t("support_report"), sans(12)) + 28,
-                     height=30).pack(side=start())
+                     width=w_sr, height=30).pack(side=start())
 
-        self.best_tools = frame(tb, fg_color=CARD)
+        self.best_tools = frame(c, fg_color=CARD)
         self.sw_best_country = ctk.CTkSwitch(
             self.best_tools, text=t("best_per_country"), font=sans(12), text_color=TEXT_2,
             switch_width=34, switch_height=18, width=34, progress_color=ACCENT,
@@ -2525,20 +2530,19 @@ class App(ctk.CTk):
         if self.best_per_country:
             self.sw_best_country.select()
 
+        w_nf = self.text_width(t("next_faster"), sans(12)) + 30
         self.btn_next_faster = ctk.CTkButton(
             self.best_tools, text=t("next_faster"), command=self.switch_faster_route,
-            width=self.text_width(t("next_faster"), sans(12)) + 30, height=30,
+            width=w_nf, height=30,
             corner_radius=8, fg_color=ACCENT_SOFT, hover_color=HOVER, border_width=1,
             border_color=ACCENT_LINE, text_color=TEXT, font=sans(12, True))
         self.btn_next_faster.pack(side=start(), padx=pads(6, 0))
         Tooltip(self.btn_next_faster, t("next_faster_tip"))
 
-        # Starred tab toolbar: shares the tab bar row when wide enough, drops to row 1 when narrow.
         w_ts = self.text_width(t("test_starred"), sans(12)) + 28
         w_cb = self.text_width(t("connect_best"), sans(12)) + 28
         w_ex = self.text_width(t("export_starred"), sans(12)) + 26
         w_im = self.text_width(t("import_starred"), sans(12)) + 26
-        self._starred_req_w = w_ts + w_cb + w_ex + w_im + 24
         self.starred_tools = frame(c, fg_color=CARD)
         ghost_button(self.starred_tools, t("test_starred"), self.test_starred_routes,
                      width=w_ts, height=30).pack(side=start())
@@ -2555,8 +2559,16 @@ class App(ctk.CTk):
                      width=w_ex, height=30).pack(side=end(), padx=pads(0, 6))
         ghost_button(self.starred_tools, t("import_starred"), self.import_starred,
                      width=w_im, height=30).pack(side=end())
-        self.starred_tools.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 8))
-        self.starred_tools.grid_remove()
+
+        self._view_toolbars = {
+            "Results": (self.results_tools, res_req_w),
+            "Best routes": (self.best_tools, self.text_width(t("best_per_country"), sans(12)) + 52 + w_nf + 16),
+            "Starred": (self.starred_tools, w_ts + w_cb + w_ex + w_im + 24),
+            "Log": (self.log_tools, w_copy + w_clear + w_sr + 20),
+        }
+        for _bar, _w in self._view_toolbars.values():
+            _bar.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 8))
+            _bar.grid_remove()
 
         divider(c).grid(row=2, column=0, sticky="ew")
         body = frame(c, fg_color=CARD)
@@ -2724,20 +2736,7 @@ class App(ctk.CTk):
                 f.grid(row=0, column=0, sticky="nsew")
             else:
                 f.grid_remove()
-        self.results_tools.pack_forget()
-        self.best_tools.pack_forget()
-        self.log_tools.pack_forget()
-        self.starred_tools.pack_forget()
-        self.starred_tools.grid_remove()
-        self._starred_inline = None
-        if name == "Results":
-            self.results_tools.pack(side=start(), fill="x", expand=True, padx=pads(10, 0))
-        elif name == "Best routes":
-            self.best_tools.pack(side=start(), fill="x", expand=True, padx=pads(10, 0))
-        elif name == "Log":
-            self.log_tools.pack(side=start(), fill="x", expand=True, padx=pads(10, 0))
-        elif name == "Starred":
-            self._layout_starred_tools()
+        self._layout_view_toolbar(name)
 
         # Draw the table being opened if something changed while it was hidden. Starred also
         # redraws on every switch: its rows carry live pings, and the tab is small.
@@ -2749,30 +2748,40 @@ class App(ctk.CTk):
             dirty.discard(name)
 
     def _on_tab_bar_resize(self):
-        if self.__dict__.get("view") == "Starred":
-            self._layout_starred_tools()
+        view = self.__dict__.get("view")
+        if view in self.__dict__.get("_view_toolbars", ()):
+            self._layout_view_toolbar(view)
 
-    def _layout_starred_tools(self):
+    def _layout_view_toolbar(self, name=None):
         tb = self.__dict__.get("results_tab_bar")
-        st = self.__dict__.get("starred_tools")
         seg = self.__dict__.get("seg_view")
-        if tb is None or st is None or seg is None:
+        toolbars = self.__dict__.get("_view_toolbars")
+        if tb is None or seg is None or not toolbars:
             return
+        name = name or self.__dict__.get("view")
+        for key, (bar, _w) in toolbars.items():
+            if key != name:
+                bar.pack_forget()
+                bar.grid_remove()
+        spec = toolbars.get(name)
+        if spec is None:
+            return
+        bar, req_w = spec
         avail = tb.winfo_width()
         if avail <= 1:
             avail = max(0, tb.master.winfo_width() - 24)
         seg_w = max(0, seg.winfo_reqwidth(), seg.winfo_width())
-        need = seg_w + self.__dict__.get("_starred_req_w", 400) + 12
-        want_inline = avail >= need
-        if self.__dict__.get("_starred_inline") is want_inline and st.winfo_manager():
+        want_inline = True if avail <= 1 else (avail >= seg_w + req_w + 12)
+        state = (name, want_inline)
+        if self.__dict__.get("_toolbar_layout_state") == state and bar.winfo_manager():
             return
-        self._starred_inline = want_inline
+        self._toolbar_layout_state = state
         if want_inline:
-            st.grid_remove()
-            st.pack(in_=tb, side=start(), fill="x", expand=True, padx=pads(10, 0))
+            bar.grid_remove()
+            bar.pack(in_=tb, side=start(), fill="x", expand=True, padx=pads(10, 0))
         else:
-            st.pack_forget()
-            st.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 8))
+            bar.pack_forget()
+            bar.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 8))
 
     def set_result_filter(self, name):
         self.result_filter = name

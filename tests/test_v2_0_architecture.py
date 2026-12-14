@@ -2089,20 +2089,19 @@ def test_rail_icons_perform_distinct_actions_and_redraw_is_balanced(real_app):
             real_app.__dict__["open_location_picker"] = leaked_picker
 
 
-def test_starred_toolbar_inlines_when_wide_and_wraps_when_narrow(real_app, monkeypatch):
+def test_all_tab_toolbars_inline_when_wide_and_wrap_when_narrow(real_app, monkeypatch):
     prev_view = getattr(real_app, "view", "Results")
     try:
-        # Wide toolbar: Starred tools snap back inline next to the view tabs.
-        monkeypatch.setattr(real_app.results_tab_bar, "winfo_width", lambda: 1100)
-        real_app.set_view("Starred")
-        real_app.update_idletasks()
-        assert real_app.starred_tools.winfo_manager() == "pack"
+        for view_name, (bar, _w) in real_app._view_toolbars.items():
+            monkeypatch.setattr(real_app.results_tab_bar, "winfo_width", lambda: 1100)
+            real_app.set_view(view_name)
+            real_app.update_idletasks()
+            assert bar.winfo_manager() == "pack", f"{view_name} toolbar must inline when wide"
 
-        # Narrow layout: Starred tools drop to row 1 cleanly so Import/Export never clip.
-        monkeypatch.setattr(real_app.results_tab_bar, "winfo_width", lambda: 450)
-        real_app._layout_starred_tools()
-        real_app.update_idletasks()
-        assert real_app.starred_tools.winfo_manager() == "grid"
+            monkeypatch.setattr(real_app.results_tab_bar, "winfo_width", lambda: 400)
+            real_app._layout_view_toolbar(view_name)
+            real_app.update_idletasks()
+            assert bar.winfo_manager() == "grid", f"{view_name} toolbar must wrap to row 1 when narrow"
     finally:
         real_app.set_view(prev_view)
 
