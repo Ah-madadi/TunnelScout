@@ -150,6 +150,13 @@ def _close_tour(app):
             tour.destroy()
         except Exception:
             pass
+    if app.__dict__.pop("_tour_opened_sidebar", False) and app.__dict__.get("sidebar_open"):
+        toggle = getattr(type(app), "toggle_sidebar", None)
+        if callable(toggle):
+            try:
+                toggle(app)
+            except Exception:
+                pass
 
 
 def start_interactive_tour(app):
@@ -258,6 +265,7 @@ def start_interactive_tour(app):
         if attr == "sw_watchdog":
             if not app.__dict__.get("sidebar_open", True) and callable(getattr(type(app), "toggle_sidebar", None)):
                 try:
+                    app._tour_opened_sidebar = True
                     app.toggle_sidebar()
                 except Exception:
                     pass

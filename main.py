@@ -46,7 +46,7 @@ import theme as _theme
 # ACCENT_LINE / ACCENT_SOFT moved to views.py, which reads them through `host` (this module).
 # They stay imported here for the same reason CHIP does: the name has to exist on the host.
 from theme import (ACCENT, ACCENT_HOVER, ACCENT_LINE, ACCENT_SOFT,  # noqa: F401
-                    BAD, BAD_HOVER, BAD_LINE,
+                    BAD, BAD_DOT, BAD_HOVER, BAD_LINE,
                     # CHIP / CHIP_TEXT are not used in this file: widgets.py reads them through
                     # host, and that host is this module. Without the import the entrypoint
                     # namespace never has them: AttributeError on 'CHIP' at startup.
@@ -55,7 +55,7 @@ from theme import (ACCENT, ACCENT_HOVER, ACCENT_LINE, ACCENT_SOFT,  # noqa: F401
                     GOOD, GOOD_HOVER, GOOD_LINE, GOOD_SOFT, GOOD_TEXT, HOVER, ICON_BOX,
                     ICON_LINE, INPUT, MUTED, ON_ACCENT, REC_BG, REC_LINE, ROW, ROW_ALT,
                     SCOPE_BOX, SCOPE_LINE, SEG_HOVER, SEG_SELECTED, SELECTED, SIDEBAR, TEXT,
-                    TEXT_2, UPDATE_BG, UPDATE_HOVER, UPDATE_TEXT, WARN, WARN_SOFT,
+                    TEXT_2, UPDATE_BG, UPDATE_HOVER, UPDATE_TEXT, WARN, WARN_DOT, WARN_SOFT,
                     WARN_TEXT, apply_theme)
 import updater as _updater
 import update_ops as _update_ops
@@ -912,12 +912,12 @@ class App(ctk.CTk):
         size, radius = max(10, int(14 * self.scale)), 4.0 * self.scale
         # DROPPED is a real status: the handshake worked and the tunnel died before a ping came
         # back. Without this key render_results raised KeyError and the table never drew.
-        self.dots = {"SUCCESS": make_dot(GOOD, size, radius), "FAILURE": make_dot(BAD, size, radius),
-                     "DROPPED": make_dot(WARN, size, radius),
-                     "INVALID_LOC": make_dot(WARN, size, radius), "CLI_STUCK": make_dot(BAD, size, radius),
+        self.dots = {"SUCCESS": make_dot(GOOD, size, radius), "FAILURE": make_dot(BAD_DOT, size, radius),
+                     "DROPPED": make_dot(WARN_DOT, size, radius),
+                     "INVALID_LOC": make_dot(WARN_DOT, size, radius), "CLI_STUCK": make_dot(BAD_DOT, size, radius),
                      "UNTESTED": make_dot(DIM, size, radius),
                      "fast": make_dot(GOOD, size, radius),
-                     "medium": make_dot(WARN, size, radius), "slow": make_dot(BAD, size, radius)}
+                     "medium": make_dot(WARN_DOT, size, radius), "slow": make_dot(BAD_DOT, size, radius)}
 
         self.init_vars()
         # Opened before setup_ui(): the widgets report their own state while being built, and those
@@ -3389,11 +3389,11 @@ class App(ctk.CTk):
 
             size, radius = max(10, int(14 * self.scale)), 4.0 * self.scale
             self.dots = {
-                "SUCCESS": make_dot(GOOD, size, radius), "FAILURE": make_dot(BAD, size, radius),
-                "DROPPED": make_dot(WARN, size, radius), "INVALID_LOC": make_dot(WARN, size, radius),
-                "CLI_STUCK": make_dot(BAD, size, radius), "UNTESTED": make_dot(DIM, size, radius),
-                "fast": make_dot(GOOD, size, radius), "medium": make_dot(WARN, size, radius),
-                "slow": make_dot(BAD, size, radius),
+                "SUCCESS": make_dot(GOOD, size, radius), "FAILURE": make_dot(BAD_DOT, size, radius),
+                "DROPPED": make_dot(WARN_DOT, size, radius), "INVALID_LOC": make_dot(WARN_DOT, size, radius),
+                "CLI_STUCK": make_dot(BAD_DOT, size, radius), "UNTESTED": make_dot(DIM, size, radius),
+                "fast": make_dot(GOOD, size, radius), "medium": make_dot(WARN_DOT, size, radius),
+                "slow": make_dot(BAD_DOT, size, radius),
             }
             for col in (0, 1):
                 self.grid_columnconfigure(col, minsize=0, weight=0)

@@ -363,14 +363,20 @@ def render_best(app):
                 rows = _sort_missing_last(rows, col, app.SORT_KEYS[col], desc)
     app.best_tree.delete(*app.best_tree.get_children())
     has_speed = any(r.get("speed_mbps") is not None for r in rows)
+    dots = getattr(app, "dots", {})
     for n, r in enumerate(rows, 1):
         health = host.diag.route_health(r.get("loss"))
         spd = r.get("speed_mbps")
-        dot_key = "slow" if (health > 1 or (spd is not None and spd < 0.5)) else host.ping_quality(r["ping"])
-        if has_speed and spd is None and dot_key == "fast":
-            dot_key = "medium"
+        if health > 1 or (spd is not None and spd < 0.5):
+            dot_key = "slow"
+        elif has_speed and spd is None:
+            dot_key = "UNTESTED" if "UNTESTED" in dots else "medium"
+        elif has_speed:
+            dot_key = "fast" if r["ping"] < 250 else "medium"
+        else:
+            dot_key = host.ping_quality(r["ping"])
         app.tree_insert(app.best_tree, str(r["id"]), f"{n}.  {host.loc_name(r['city'], r['node'])}",
-                        app.dots[dot_key],
+                        dots[dot_key],
                         (r["country"], f"{r['proto']}:{r['port']}",
                          f"{r['ping']:.0f} {host.t('ms')}",
                          f"{r['loss']:.0f}%" if r["loss"] is not None else "–",

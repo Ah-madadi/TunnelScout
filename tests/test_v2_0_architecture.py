@@ -2198,7 +2198,7 @@ def test_render_best_does_not_mark_untested_speed_route_green_when_speed_data_ex
     inserted = []
 
     class DummyApp:
-        dots = {"fast": "GREEN", "medium": "AMBER", "slow": "RED"}
+        dots = {"fast": "GREEN", "medium": "AMBER", "slow": "RED", "UNTESTED": "GREY"}
         best_tree = type("T", (), {"delete": lambda *_a: None, "get_children": lambda *_a: ()})()
 
         @staticmethod
@@ -2207,9 +2207,15 @@ def test_render_best_does_not_mark_untested_speed_route_green_when_speed_data_ex
                 {"id": 1, "city": "Frankfurt", "node": "Castle", "country": "Germany",
                  "proto": "wireguard", "port": 443, "ping": 200.0, "loss": 0.0,
                  "duration": 8.0, "speed_mbps": 5.0},
-                {"id": 2, "city": "Detroit", "node": "Coney Dog", "country": "US East",
+                {"id": 2, "city": "Cleveland", "node": "King", "country": "US East",
+                 "proto": "stealth", "port": 443, "ping": 520.0, "loss": 0.0,
+                 "duration": 14.0, "speed_mbps": 1.1},
+                {"id": 3, "city": "Detroit", "node": "Coney Dog", "country": "US East",
                  "proto": "udp", "port": 123, "ping": 248.0, "loss": 0.0,
                  "duration": 14.0, "speed_mbps": None},
+                {"id": 4, "city": "Atlanta", "node": "Magic City", "country": "US Central",
+                 "proto": "stealth", "port": 8080, "ping": 253.0, "loss": 0.0,
+                 "duration": 20.0, "speed_mbps": 0.1},
             ]
 
         @staticmethod
@@ -2217,7 +2223,7 @@ def test_render_best_does_not_mark_untested_speed_route_green_when_speed_data_ex
             inserted.append((iid, img))
 
     views.render_best(DummyApp())
-    assert inserted == [("1", "GREEN"), ("2", "AMBER")]
+    assert inserted == [("1", "GREEN"), ("2", "AMBER"), ("3", "GREY"), ("4", "RED")]
 
     # When quality_check is off across all rows (no speed readings at all), <250ms stays green.
     inserted.clear()
@@ -2246,6 +2252,33 @@ def test_location_picker_renders_flags_in_rtl(real_app, monkeypatch):
         assert str(picker.tree.column("sel", "anchor")) == "e"
     finally:
         picker.destroy()
+
+
+def test_tour_restores_sidebar_only_when_it_opened_it(real_app):
+    was_open = real_app.sidebar_open
+    leaked_toggle = real_app.__dict__.pop("toggle_sidebar", None)
+    try:
+        if real_app.sidebar_open:
+            real_app.toggle_sidebar()
+        assert real_app.sidebar_open is False
+        tour = real_app.start_interactive_tour()
+        tour._show_step(2)
+        assert real_app.sidebar_open is True
+        tour._close_tour()
+        assert real_app.sidebar_open is False, "tour closing must re-collapse sidebar it auto-opened"
+
+        # If the user opened the sidebar themselves beforehand, closing the tour keeps it open.
+        real_app.toggle_sidebar()
+        assert real_app.sidebar_open is True
+        tour2 = real_app.start_interactive_tour()
+        tour2._show_step(2)
+        tour2._close_tour()
+        assert real_app.sidebar_open is True
+    finally:
+        if real_app.sidebar_open != was_open:
+            real_app.toggle_sidebar()
+        if leaked_toggle is not None:
+            real_app.__dict__["toggle_sidebar"] = leaked_toggle
 
 
 
