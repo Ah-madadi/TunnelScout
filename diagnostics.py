@@ -656,7 +656,7 @@ def sanitize_report_text(text):
 
 def build_support_report(app_name, app_version, log_path, tail_lines=150):
     """Builds a self-contained diagnostic bundle from the app log and environment."""
-    safe_log_name = os.path.basename(log_path) if log_path else ""
+    safe_log_name = sanitize_report_text(os.path.basename(str(log_path).replace("\\", "/"))) if log_path else ""
     lines = [
         f"{app_name} {app_version} Support Report",
         f"OS: {platform.platform()}",

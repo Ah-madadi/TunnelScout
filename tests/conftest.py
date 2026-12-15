@@ -28,6 +28,15 @@ def _stub_gui():
         def configure(self, *args, **kwargs):
             pass
 
+        def after(self, *args, **kwargs):
+            return None
+
+        def after_cancel(self, *args, **kwargs):
+            pass
+
+        def state(self, *args, **kwargs):
+            return "normal"
+
     # Code that guards a destroyed widget catches this; a stub without it turns a handled
     # TclError into an AttributeError on the stub module itself.
     class TclError(Exception):
