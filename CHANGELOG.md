@@ -5,6 +5,36 @@ All notable changes to TunnelScout, newest first. Versions follow
 app is used, a minor release adds features, a major release changes or removes something existing
 setups rely on.
 
+## 1.8.1
+
+### Added
+
+- **Shareable sanitized presets (`Share` / `Load` in the sidebar Profile header).** Lets users
+  and communities share ISP/operator presets (protocol order, ports, selected servers, timing,
+  scan options, and optionally `★ Starred` routes) as JSON files while automatically stripping
+  personal data (`client_favourites`, `cli_path`, `client_id`, `minimize_to_tray`, and
+  `diagnostics_opt_in`). Cross-format smart loading handles both preset bundles and
+  `starred-routes.json` lists gracefully in either loader, deduplicates conflicting names, and
+  applies the preset immediately.
+- **Transparent Windscribe referral link & eye-catching CTA card.** Shown when Windscribe
+  CLI is missing, as a prominent accent card on Slide 3 of the Welcome dialog, and under
+  Requirements in all three READMEs.
+- **In-app direct Feedback dialog (`Feedback` in Log tab & `Share ideas` in Welcome).** Sends
+  suggestions or bug reports straight to the maintainer on Telegram via the Cloudflare worker
+  without requiring a GitHub account, alongside a quick GitHub Issues link.
+- **Windows Inno Setup installer (`installer/TunnelScout.iss`) & Linux desktop polish.** Adds a
+  per-user modern Windows setup wizard checking for Windscribe CLI, sets `WM_CLASS=TunnelScout`
+  and bundles `TunnelScout.desktop` + icon on Linux, and binds X11 `<Button-4>` / `<Button-5>`
+  sidebar mouse-wheel scrolling on Linux.
+- **Integer ping rounding & telemetry reliability.** Rounds ping values to whole integers across
+  `★ Starred` and clipboard exports as well as `Results`/`Best routes`; logs telemetry errors,
+  adds Linux CA cert fallback, and retries pending session telemetry after VPN connects.
+- **Table of Contents** added to `README.md`, `README.fa.md`, and `README.ru.md`.
+- **Portable Windows build & `SHA256SUMS.txt` release artifacts.** `.github/workflows/build.yml`
+  now packages a `--onedir` `TunnelScout-windows-x64-portable.zip` alongside the single-file build
+  for faster cold start and fewer antivirus false positives, plus `SHA256SUMS.txt` checksums for
+  every release archive.
+
 ## 1.8.0
 
 ### Added

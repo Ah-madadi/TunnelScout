@@ -447,12 +447,17 @@ class ProfileStub:
     save_profile = main.App.save_profile
     load_profile = main.App.load_profile
     delete_profile = main.App.delete_profile
+    export_profile = main.App.export_profile
+    import_profile = main.App.import_profile
+    import_starred = main.App.import_starred
 
     def __init__(self):
         self.saved_profiles = {}
         self.config_data = {"saved_profiles": self.saved_profiles}
+        self.starred = []
         self.current_profile_name = "Manual"
         self.applied = []
+        self.refreshed = []
         self.toasts = []
         self.logs = []
         self.combo = self.Combo()
@@ -483,6 +488,12 @@ class ProfileStub:
 
     def set_profile_placeholder(self):
         pass
+
+    def update_scope_preview(self):
+        pass
+
+    def _refresh_view(self, tab):
+        self.refreshed.append(tab)
 
     def log_message(self, msg, tag="INFO"):
         self.logs.append((msg, tag))
@@ -542,6 +553,154 @@ def test_delete_profile_removes_it_on_yes(monkeypatch):
     assert "Old" not in app.saved_profiles
     assert app.current_profile_name == "Manual"
     assert saved, "the removal must reach disk"
+
+
+def test_export_profile_strips_personal_data_and_saves_json(monkeypatch, tmp_path):
+    import json
+
+    i18n.set_language("en")
+    out = tmp_path / "irancell.json"
+    app = ProfileStub()
+    app.saved_profiles["Irancell"] = {
+        "timeout": "20",
+        "selected": ["Vienna|Couch of Freud"],
+        "parallel_workers": 99,
+        "priority_order": ["UDP", "WStunnel"],
+        "protocols": {"UDP": {"enabled": True, "ports": {"80": True}}},
+        "random_cities": True,
+        "client_favourites": ["SecretHomeServer"],
+        "starred_routes": [{"city": "Vienna", "node": "Couch of Freud"}],
+        "show_favourites": True,
+        "filter_favourites": True,
+        "cli_path": "C:\\Users\\secret\\windscribe-cli.exe",
+        "client_id": "secret-id-123",
+        "minimize_to_tray": True,
+    }
+    app.combo.set("Irancell")
+    monkeypatch.setattr(main.filedialog, "asksaveasfilename", lambda **kw: str(out))
+    app.export_profile()
+
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert data["tunnelscout_profile"] == 1
+    assert data["name"] == "Irancell"
+    settings = data["settings"]
+    assert settings["timeout"] == "20"
+    assert settings["parallel_workers"] == 4
+    assert settings["selected"] == ["Vienna|Couch of Freud"]
+    assert settings["protocols"]["UDP"]["ports"]["80"] is True
+    for forbidden in ("client_favourites", "starred_routes", "show_favourites",
+                      "filter_favourites", "cli_path", "client_id", "minimize_to_tray"):
+        assert forbidden not in settings
+    assert app.toasts and app.toasts[-1][1] == "success"
+
+
+def test_import_profile_deduplicates_name_strips_unsafe_and_applies(monkeypatch, tmp_path):
+    import json
+
+    i18n.set_language("en")
+    src = tmp_path / "mci-preset.json"
+    src.write_text(json.dumps({
+        "tunnelscout_profile": 1,
+        "name": "MCI",
+        "settings": {
+            "timeout": "18",
+            "quality_check": True,
+            "priority_order": ["WStunnel", "IKEv2"],
+            "client_favourites": ["ShouldBeStripped"],
+            "cli_path": "/secret/path",
+        },
+    }), encoding="utf-8")
+
+    app = ProfileStub()
+    app.saved_profiles["MCI"] = {"timeout": "25"}
+    monkeypatch.setattr(main.filedialog, "askopenfilename", lambda **kw: str(src))
+    app.import_profile()
+
+    assert "MCI (2)" in app.saved_profiles
+    imported = app.saved_profiles["MCI (2)"]
+    assert imported["timeout"] == "18"
+    assert imported["quality_check"] is True
+    assert "client_favourites" not in imported
+    assert "cli_path" not in imported
+    assert app.applied == [imported]
+    assert app.current_profile_name == "MCI (2)"
+    assert app.combo.value == "MCI (2)"
+    assert app.toasts and app.toasts[-1][1] == "success"
+
+
+def test_import_profile_rejects_empty_or_invalid_json(monkeypatch, tmp_path):
+    i18n.set_language("en")
+    bad = tmp_path / "bad.json"
+    bad.write_text('{"unrelated": 1}', encoding="utf-8")
+    app = ProfileStub()
+    monkeypatch.setattr(main.filedialog, "askopenfilename", lambda **kw: str(bad))
+    app.import_profile()
+    assert app.saved_profiles == {}
+    assert app.applied == []
+    assert app.toasts and app.toasts[-1][1] == "error"
+
+
+def test_export_profile_optionally_includes_starred_routes(monkeypatch, tmp_path):
+    import json
+
+    i18n.set_language("en")
+    app = ProfileStub()
+    app.starred = [{"city": "Vienna", "node": "Couch of Freud", "country": "Austria",
+                    "proto": "ikev2", "port": 500, "is_free": False}]
+    out_yes = tmp_path / "with-stars.json"
+    monkeypatch.setattr(main, "ask_yes_no", lambda *a, **k: True)
+    monkeypatch.setattr(main.filedialog, "asksaveasfilename", lambda **kw: str(out_yes))
+    app.export_profile()
+    yes_data = json.loads(out_yes.read_text(encoding="utf-8"))
+    assert len(yes_data.get("starred_routes") or []) == 1
+
+    out_no = tmp_path / "no-stars.json"
+    monkeypatch.setattr(main, "ask_yes_no", lambda *a, **k: False)
+    monkeypatch.setattr(main.filedialog, "asksaveasfilename", lambda **kw: str(out_no))
+    app.export_profile()
+    no_data = json.loads(out_no.read_text(encoding="utf-8"))
+    assert "starred_routes" not in no_data
+
+
+def test_cross_format_preset_and_starred_imports_do_not_confuse_users(monkeypatch, tmp_path):
+    import json
+
+    i18n.set_language("en")
+    # 1) Preset containing both settings and starred_routes loaded via Profile -> Load
+    bundled = tmp_path / "irancell-bundle.json"
+    bundled.write_text(json.dumps({
+        "tunnelscout_profile": 1,
+        "name": "Irancell",
+        "settings": {"timeout": "19", "priority_order": ["UDP", "IKEv2"]},
+        "starred_routes": [{"city": "Tirana", "node": "Besa", "country": "Albania",
+                            "proto": "wstunnel", "port": 443}],
+    }), encoding="utf-8")
+    app = ProfileStub()
+    monkeypatch.setattr(main.filedialog, "askopenfilename", lambda **kw: str(bundled))
+    app.import_profile()
+    assert "Irancell" in app.saved_profiles
+    assert len(app.starred) == 1 and app.starred[0]["city"] == "Tirana"
+
+    # 2) Bare starred-routes.json accidentally opened via Profile -> Load still adds stars cleanly
+    starred_only = tmp_path / "starred-only.json"
+    starred_only.write_text(json.dumps({
+        "starred_routes": [{"city": "Miami", "node": "Vice", "country": "US East",
+                            "proto": "ikev2", "port": 500}],
+    }), encoding="utf-8")
+    monkeypatch.setattr(main.filedialog, "askopenfilename", lambda **kw: str(starred_only))
+    app.import_profile()
+    assert len(app.starred) == 2
+
+    # 3) Preset-only JSON accidentally opened via ★ Starred -> Import loads the preset cleanly
+    preset_only = tmp_path / "mci-only.json"
+    preset_only.write_text(json.dumps({
+        "tunnelscout_profile": 1,
+        "name": "MCI",
+        "settings": {"timeout": "22"},
+    }), encoding="utf-8")
+    monkeypatch.setattr(main.filedialog, "askopenfilename", lambda **kw: str(preset_only))
+    app.import_starred()
+    assert "MCI" in app.saved_profiles
 
 
 # ---------------------------------------------------------------------------
@@ -2279,6 +2438,69 @@ def test_tour_restores_sidebar_only_when_it_opened_it(real_app):
             real_app.toggle_sidebar()
         if leaked_toggle is not None:
             real_app.__dict__["toggle_sidebar"] = leaked_toggle
+
+
+def test_fmt_ping_rounds_decimals_in_starred_and_copy():
+    assert views._fmt_ping(338.6, main) == f"339 {i18n.t('ms')}"
+    assert views._fmt_ping(120.2, main) == f"120 {i18n.t('ms')}"
+    assert views._fmt_ping(None, main) == "–"
+
+
+def test_feedback_forces_telemetry_and_tunnel_connect_retries_pending_session(real_app, monkeypatch):
+    sent = []
+    saved_diag = real_app.config_data.get("diagnostics_opt_in")
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr(main, "TELEMETRY_URL", "https://example.workers.dev/telemetry")
+    monkeypatch.setattr(main.threading, "Thread", lambda target, daemon=True: type("T", (), {"start": lambda _s: target()})())
+    monkeypatch.setattr(real_app, "post", lambda fn, *a: fn(*a))
+
+    def fake_urlopen(req, timeout=10, context=None):
+        sent.append(json.loads(req.data.decode("utf-8")))
+        if sent[-1]["event"] == "session" and len(sent) == 2:
+            raise OSError("offline")
+        return type("Resp", (), {"__enter__": lambda s: s, "__exit__": lambda *a: None})()
+
+    import json
+    monkeypatch.setattr(main.urllib.request, "urlopen", fake_urlopen)
+    try:
+        real_app.config_data["diagnostics_opt_in"] = False
+        done_results = []
+        ok = real_app.send_telemetry_async(
+            "feedback",
+            extra={"message": "hello", "contact": "@user"},
+            force=True,
+            on_done=lambda res, err: done_results.append((res, err)),
+        )
+        assert ok is True
+        assert done_results == [(True, "")]
+        assert sent[0]["event"] == "feedback"
+        assert sent[0]["extra"]["message"] == "hello"
+
+        # Offline session telemetry sets retry flag, then succeeds once tunnel connects
+        real_app.config_data["diagnostics_opt_in"] = True
+        real_app.__dict__["_telemetry_sent_session"] = False
+        real_app.__dict__["_telemetry_retry_pending"] = False
+        real_app.send_telemetry_async("session")
+        assert real_app.__dict__["_telemetry_retry_pending"] is True
+
+        real_app.on_tunnel_connected()
+        assert real_app.__dict__["_telemetry_retry_pending"] is False
+        assert real_app.__dict__["_telemetry_sent_session"] is True
+        assert sent[-1]["event"] == "session"
+    finally:
+        real_app.config_data["diagnostics_opt_in"] = saved_diag
+
+
+def test_installer_script_and_wm_class_wiring():
+    import os
+
+    src = inspect.getsource(main.App.__init__)
+    assert "className=APP_NAME" in src
+    iss_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "installer", "TunnelScout.iss")
+    iss = open(iss_path, encoding="utf-8").read()
+    assert "PrivilegesRequired=lowest" in iss
+    assert "windscribe-cli.exe" in iss
+    assert "https://windscribe.com/yo/dblis5jh" in iss
 
 
 

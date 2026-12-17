@@ -210,9 +210,20 @@ def import_starred(app, host):
     except (OSError, ValueError) as e:
         app.toast(host.t("import_failed", e=str(e)), "error", ms=3600)
         return
-    if isinstance(raw, dict):
-        raw = raw.get("starred_routes") or []
+    raw_dict = raw if isinstance(raw, dict) else None
+    if raw_dict is not None:
+        raw = raw_dict.get("starred_routes") or []
     incoming = host.normalise_starred(raw)
+    if (
+        not incoming
+        and raw_dict is not None
+        and isinstance(raw_dict.get("settings"), dict)
+        and hasattr(app, "saved_profiles")
+        and hasattr(host, "_config_ops")
+    ):
+        fallback = os.path.splitext(os.path.basename(path))[0]
+        if host._config_ops.apply_imported_profile_payload(app, host, raw_dict, fallback_name=fallback):
+            return
     have = {host.route_key(r) for r in app.starred}
     added = [r for r in incoming if host.route_key(r) not in have]
     if added:

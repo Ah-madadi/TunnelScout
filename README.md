@@ -57,6 +57,10 @@ throttled and you would otherwise have to test routes by hand.
   </tr>
 </table>
 
+## Contents
+
+[Features](#features) · [Requirements](#requirements) · [Installation](#installation) · [Usage](#usage) · [Files](#files) · [Building a standalone .exe](#building-a-standalone-exe) · [Contributing & Feedback](#contributing) · [License](#license)
+
 ## Features
 
 **New in 1.8:**
@@ -118,11 +122,22 @@ throttled and you would otherwise have to test routes by hand.
 
 ## Requirements
 
-- **Windows 10/11** (Linux and macOS should work too if `windscribe-cli` is on your `PATH`)
-- **Python 3.9+** with Tkinter (included in the standard Windows installer)
+- **Windows 10/11** (Linux and macOS binaries are also published on [Releases](https://github.com/Ah-madadi/TunnelScout/releases) if `windscribe-cli` is on your `PATH`)
 - **Windscribe desktop app**, signed in. It ships the CLI at `C:\Program Files\Windscribe\windscribe-cli.exe`.
+  - Don't have an account yet? Signing up through this [Windscribe referral link](https://windscribe.com/yo/dblis5jh) gives both you and the maintainer a **+1 GB/month** free data bonus.
+- **Python 3.9+** with Tkinter *(only required if running from source rather than the installer or portable release)*
 
 ## Installation
+
+### Option 1 — Prebuilt releases (recommended)
+
+Download from [GitHub Releases](https://github.com/Ah-madadi/TunnelScout/releases):
+
+- **Windows 1-click Installer (`TunnelScout-Setup-windows-x64.exe`)** — per-user setup (no admin UAC needed), checks for Windscribe CLI and offers automatic Windscribe download if missing.
+- **Windows Portable ZIP (`TunnelScout-windows-x64-portable.zip`)** — fast-launching extracted folder, or **`TunnelScout-windows-x64.zip`** (single-file executable).
+- **Linux / macOS ZIPs** — verified with `SHA256SUMS.txt`.
+
+### Option 2 — Run from source
 
 ```bash
 git clone https://github.com/Ah-madadi/TunnelScout.git
@@ -140,7 +155,8 @@ python main.py
 3. Under **Protocols**, turn protocols on or off, use **▲ / ▼** to set the order, and click the ports button to choose ports.
 4. Press **Start** (or `Ctrl+Enter`). Results appear as they come in.
 5. Star useful routes via the top hero button or right-click menu to keep them in the **★ Starred** tab. Use **Test Starred** to quickly re-verify your saved routes, or right-click selected rows to **Test selected** / **Connect**.
-6. Press **Export CSV** (`Ctrl+E`) to save a CSV report, or use **Export / Import** in **★ Starred** to back up your starred routes as JSON.
+6. Press **Export CSV** (`Ctrl+E`) to save a CSV report, use **Share / Load** in the sidebar **Profile** header to exchange sanitized ISP presets (personal data stripped, optional `★ Starred` routes included), or use **Export / Import** in **★ Starred**.
+7. Click the **`💬`** icon on the left rail / sidebar header (or **Log → Feedback**) anytime to send bug reports or suggestions straight to the maintainer without needing a GitHub account.
 
 **Pressing `Stop` on a working tunnel keeps it.** If a test has already connected and is
 carrying traffic, stopping the run leaves you connected to that server - the same as
@@ -224,24 +240,25 @@ Put `locations.json` in the same folder as `dist\TunnelScout.exe`.
 
 ### Antivirus false positives on the `.exe`
 
-The Windows build is an unsigned `--onefile` PyInstaller binary. Unsigned single-file executables are
+The Windows single-file `.zip` contains an unsigned `--onefile` PyInstaller binary. Unsigned single-file executables are
 a common false-positive shape for Windows Defender and other engines, so a download may be quarantined
-or flagged. Nothing in TunnelScout writes outside its own folder, the only network calls go through the
-Windscribe CLI, and it opens no listening ports - the source is here to check.
+or flagged. Prefer **`TunnelScout-Setup-windows-x64.exe`** or **`TunnelScout-windows-x64-portable.zip`**
+(each release ships `SHA256SUMS.txt`), and note that nothing in TunnelScout writes outside its own folder,
+the only network calls go through the Windscribe CLI / official update checks, and it opens no listening ports.
 
 If you would rather not trust a binary, build it yourself (two commands, about a minute) or run
 `python main.py` from a clone.
 
 ## When `locations.json` cannot be downloaded
 
-**Update list** fetches the server list from `api.windscribe.com`. On networks where that host is
-blocked the download fails and the picker keeps the list it already had. To update it anyway, get
-`locations.json` on another machine, or through any working connection, and drop it next to `main.py`
-(or `TunnelScout.exe`), replacing the old file. The app reads it on start, so nothing else is needed.
+**Update list** tries `api.windscribe.com` first and automatically falls back to the daily GitHub mirrors
+(`raw.githubusercontent.com` and `cdn.jsdelivr.net`) when Windscribe's API is blocked. Only if all
+mirrors are unreachable offline, get `locations.json` on another machine and drop it next to
+`main.py` (or `TunnelScout.exe`), replacing the old file. The app reads it on start, so nothing else is needed.
 
 ## Contributing
 
-Issues and pull requests are welcome. Fork the repository, make your change, and open a PR.
+Issues and pull requests are welcome. Fork the repository, make your change, and open a PR — or send suggestions directly from inside the app via **Log → Feedback** (or the Welcome window) without needing a GitHub account.
 
 To work on the code:
 

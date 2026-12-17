@@ -40,6 +40,119 @@ def export_support_report(app):
     app.toast(host.t("support_saved", f=os.path.basename(path)), "success", ms=3000)
 
 
+def open_feedback_dialog(app):
+    """Send bug reports or suggestions straight to the maintainer via Telegram without needing GitHub."""
+    d = ctk.CTkToplevel(app)
+    d.title(host.vis(host.t("feedback_title")))
+    host.place_dialog(d, app, 480, 456, top=80)
+    d.resizable(False, False)
+    d.configure(fg_color=host.CARD)
+    d.transient(app)
+    d.grab_set()
+    host.tint_titlebar(d, host.CARD, host.TEXT)
+
+    d.grid_columnconfigure(0, weight=1)
+    d.grid_rowconfigure(0, weight=1)
+
+    wrap = host.frame(d, fg_color=host.CARD)
+    wrap.grid(row=0, column=0, sticky="nsew", padx=22, pady=(18, 12))
+
+    # Header with accent icon badge
+    head = host.frame(wrap, fg_color=host.CARD)
+    head.pack(fill="x", pady=(0, 12))
+    badge = ctk.CTkFrame(head, width=38, height=38, corner_radius=10,
+                         fg_color=host.ACCENT_SOFT, border_width=1, border_color=host.ACCENT_LINE)
+    badge.pack(side=host.start(), padx=host.pads(0, 12))
+    badge.pack_propagate(False)
+    ctk.CTkLabel(badge, text="💬", font=host.sans(15), text_color=host.ACCENT).place(
+        relx=0.5, rely=0.5, anchor="center")
+    htext = host.frame(head, fg_color=host.CARD)
+    htext.pack(side=host.start(), fill="x", expand=True)
+    host.label(htext, host.t("feedback_title"), 16, bold=True).pack(anchor=host.a_start())
+    host.label(htext, host.t("feedback_hint"), 11, host.MUTED, wraplength=378).pack(
+        anchor=host.a_start(), pady=(2, 0))
+
+    # Category selector pills
+    type_keys = ["feedback_type_idea", "feedback_type_bug", "feedback_type_other"]
+    type_map = {host.vis(host.t(k)): k.replace("feedback_type_", "") for k in type_keys}
+    type_vals = [host.vis(host.t(k)) for k in (type_keys[::-1] if host.i18n.RTL else type_keys)]
+    seg_type = ctk.CTkSegmentedButton(
+        wrap, values=type_vals, height=30, font=host.sans(11, True),
+        fg_color=host.DEEP, selected_color=host.SEG_SELECTED, selected_hover_color=host.SEG_HOVER,
+        unselected_color=host.DEEP, unselected_hover_color=host.HOVER,
+        text_color=host.TEXT, corner_radius=8,
+    )
+    seg_type.set(host.vis(host.t("feedback_type_idea")))
+    seg_type.pack(fill="x", pady=(0, 12))
+
+    host.label(wrap, host.t("feedback_msg_label"), 11, host.TEXT_2, bold=True).pack(anchor=host.a_start())
+    msg_box = ctk.CTkTextbox(
+        wrap, height=130, corner_radius=9, border_width=1, border_color=host.BORDER_2,
+        fg_color=host.DEEP, text_color=host.TEXT, font=host.sans(12), wrap="word",
+    )
+    msg_box.pack(fill="x", pady=(5, 12))
+
+    host.label(wrap, host.t("feedback_contact_label"), 11, host.TEXT_2, bold=True).pack(anchor=host.a_start())
+    contact_entry = host.entry(wrap, height=34, size=11, rtl_text=False, fg_color=host.DEEP,
+                               placeholder_text="@username / name@example.com")
+    contact_entry.pack(fill="x", pady=(5, 2))
+
+    host.divider(d).grid(row=1, column=0, sticky="ew")
+    foot = host.frame(d, fg_color=host.CARD)
+    foot.grid(row=2, column=0, sticky="ew", padx=22, pady=12)
+
+    repo_url = getattr(host, "REPO_URL", "https://github.com/Ah-madadi/TunnelScout")
+    host.ghost_button(
+        foot, "GitHub Issues", lambda: webbrowser.open(f"{repo_url}/issues"),
+        width=118, height=36, font=host.sans(11), fg_color=host.INPUT,
+    ).pack(side=host.start())
+
+    def send():
+        text = msg_box.get("1.0", "end").strip()
+        if not text:
+            app.toast(host.t("feedback_empty"), "warn", ms=2600)
+            msg_box.focus_set()
+            return
+        contact = contact_entry.get().strip()
+        category = type_map.get(seg_type.get(), "idea")
+        btn_send.configure(state="disabled", text=host.t("feedback_sending"))
+
+        def done(ok, _err):
+            try:
+                if d.winfo_exists():
+                    if ok:
+                        d.destroy()
+                    else:
+                        btn_send.configure(state="normal", text=host.t("feedback_send"))
+            except Exception:
+                pass
+            app.toast(host.t("feedback_sent" if ok else "feedback_failed"),
+                      "success" if ok else "warn", ms=4200)
+
+        extra = {"category": category, "message": text[:1900]}
+        if contact:
+            extra["contact"] = contact[:120]
+        sent = False
+        if callable(getattr(type(app), "send_telemetry_async", None)):
+            sent = bool(app.send_telemetry_async("feedback", extra=extra, force=True, on_done=done))
+        if not sent:
+            btn_send.configure(state="normal", text=host.t("feedback_send"))
+            app.toast(host.t("feedback_failed"), "warn", ms=4200)
+
+    btn_send = host.primary_button(
+        foot, host.t("feedback_send"), send,
+        width=max(96, app.text_width(host.t("feedback_send"), host.sans(12, True)) + 28), height=36,
+    )
+    btn_send.pack(side=host.end())
+    host.ghost_button(
+        foot, host.t("cancel"), d.destroy,
+        width=82, height=36, fg_color=host.INPUT,
+    ).pack(side=host.end(), padx=host.pads(0, 8))
+    d.bind("<Escape>", lambda _e: d.destroy())
+    msg_box.focus_set()
+    return d
+
+
 def open_location_picker(app):
     """Opens the scope picker, or raises the one already open."""
     if app._picker is not None and app._picker.winfo_exists():
@@ -424,6 +537,7 @@ def open_welcome_dialog(app, startup=False, _reuse_overlay=None):
     body.grid_columnconfigure(0, weight=1)
 
     repo_url = getattr(host, "REPO_URL", "https://github.com/Ah-madadi/TunnelScout")
+    referral_url = getattr(host, "WINDSCRIBE_REFERRAL_URL", "")
     diag_var = ctk.BooleanVar(value=bool(app.config_data.get("diagnostics_opt_in", True)))
     dont_show = ctk.BooleanVar(value=False)
     d._dont_show_var = dont_show
@@ -486,7 +600,43 @@ def open_welcome_dialog(app, startup=False, _reuse_overlay=None):
         text=f"●  {host.vis(host.t('welcome_cli_ok' if cli_ok else 'welcome_cli_missing'))}",
         font=host.sans(11, True),
         text_color=host.GOOD_TEXT if cli_ok else host.WARN_TEXT,
-    ).pack(anchor=host.a_start(), padx=12, pady=5)
+    ).pack(side=host.start(), padx=12, pady=5)
+    if not cli_ok and referral_url:
+        ref_btn = ctk.CTkButton(
+            cli_pill,
+            text=host.t("welcome_referral_btn"),
+            command=lambda: webbrowser.open(referral_url),
+            height=22,
+            width=max(120, app.text_width(host.t("welcome_referral_btn"), host.sans(10, True)) + 20),
+            corner_radius=6,
+            fg_color="transparent",
+            hover_color=host.HOVER,
+            text_color=host.ACCENT,
+            font=host.sans(10, True),
+        )
+        ref_btn.pack(side=host.end(), padx=8, pady=4)
+    if not cli_ok:
+        guide = ctk.CTkFrame(
+            s1, fg_color=host.INPUT, corner_radius=8, border_width=1, border_color=host.BORDER,
+        )
+        guide.pack(fill="x", pady=(0, 10))
+        host.label(guide, host.t("welcome_ws_steps"), 10, host.TEXT_2, wraplength=520).pack(
+            anchor=host.a_start(), padx=12, pady=(6, 4))
+        g_btns = host.frame(guide, fg_color=host.INPUT)
+        g_btns.pack(fill="x", padx=10, pady=(0, 6))
+        if referral_url:
+            host.ghost_button(
+                g_btns, f"🎁  {host.t('welcome_referral_btn')}", lambda: webbrowser.open(referral_url),
+                width=max(140, app.text_width(host.t("welcome_referral_btn"), host.sans(10, True)) + 34), height=26,
+                font=host.sans(10, True), fg_color=host.ACCENT_SOFT, border_color=host.ACCENT_LINE,
+                text_color=host.ACCENT,
+            ).pack(side=host.start(), padx=host.pads(0, 6))
+        host.ghost_button(
+            g_btns, f"⬇  {host.t('welcome_ws_download')}",
+            lambda: webbrowser.open("https://windscribe.com/download"),
+            width=max(130, app.text_width(host.t("welcome_ws_download"), host.sans(10)) + 34), height=26,
+            font=host.sans(10), fg_color=host.CARD,
+        ).pack(side=host.start())
 
     grid1 = host.frame(s1, fg_color=host.CARD)
     grid1.pack(fill="x")
@@ -610,11 +760,40 @@ def open_welcome_dialog(app, startup=False, _reuse_overlay=None):
         font=host.sans(11, True), fg_color=host.INPUT,
     )
     btn_star.pack(side=host.start(), padx=host.pads(0, 10))
+    def launch_feedback_from_welcome():
+        close_welcome()
+        app.after(50, lambda: open_feedback_dialog(app))
+
     host.ghost_button(
-        pills, f"💬  {host.t('welcome_ideas_btn')}", lambda: webbrowser.open(f"{repo_url}/issues"),
+        pills, f"💬  {host.t('welcome_ideas_btn')}", launch_feedback_from_welcome,
         width=max(124, app.text_width(host.t("welcome_ideas_btn"), host.sans(11)) + 44), height=34,
         font=host.sans(11), fg_color=host.INPUT,
     ).pack(side=host.start())
+
+    if referral_url:
+        ref_card = ctk.CTkFrame(
+            s3, fg_color=host.ACCENT_SOFT, corner_radius=9,
+            border_width=1, border_color=host.ACCENT_LINE, cursor="hand2",
+        )
+        ref_card.pack(fill="x", pady=(6, 0))
+        ref_inner = host.frame(ref_card, fg_color=host.ACCENT_SOFT, cursor="hand2")
+        ref_inner.pack(fill="x", padx=12, pady=9)
+        ref_top = host.frame(ref_inner, fg_color=host.ACCENT_SOFT, cursor="hand2")
+        ref_top.pack(fill="x")
+        t_lbl = host.label(ref_top, host.t("welcome_referral_title"), 12,
+                           host.ACCENT, bold=True, cursor="hand2")
+        t_lbl.pack(side=host.start())
+        a_lbl = ctk.CTkLabel(
+            ref_top, text=host.vis(host.t("welcome_referral_action")),
+            font=host.sans(10, True), text_color=host.ACCENT,
+            fg_color=host.CARD, corner_radius=6, width=74, height=22, cursor="hand2",
+        )
+        a_lbl.pack(side=host.end())
+        s_lbl = host.label(ref_inner, host.t("welcome_referral_note"), 11,
+                           host.TEXT_2, wraplength=500, cursor="hand2")
+        s_lbl.pack(anchor=host.a_start(), pady=(3, 0))
+        host.bind_click([ref_card, ref_inner, ref_top, t_lbl, a_lbl, s_lbl],
+                        lambda: webbrowser.open(referral_url))
 
     # --- Footer: progress dots + opt-out checkbox + Back / Next ---
     host.divider(shell).grid(row=1, column=0, sticky="ew")
@@ -659,6 +838,12 @@ def open_welcome_dialog(app, startup=False, _reuse_overlay=None):
                 host.ConfigManager.save_config(app.config_data)
             if opted_in and callable(getattr(type(app), "refresh_coarse_isp_async", None)):
                 app.refresh_coarse_isp_async()
+            if (
+                opted_in
+                and not app.__dict__.get("_telemetry_sent_session")
+                and callable(getattr(type(app), "send_telemetry_async", None))
+            ):
+                app.send_telemetry_async("session")
         except Exception:
             pass
         unbind_parent()

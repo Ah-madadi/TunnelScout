@@ -4,7 +4,16 @@ Takes explicit `(app, host)` arguments instead of a module-level `host` global s
 monkeypatched tests, and frozen `__main__` builds all resolve cleanly.
 """
 
+import json
 import os
+import re
+
+
+_SHARED_BOOL_KEYS = frozenset({
+    "best_per_country", "resume", "random_cities", "chaos_mode",
+    "stop_on_success", "quality_check", "watchdog_enabled", "minimize_windscribe",
+})
+_SHARED_STR_KEYS = frozenset({"timeout", "settle", "ping_host", "ping_count"})
 
 
 def refresh_cli_status(app, host):
@@ -135,3 +144,163 @@ def delete_profile(app, host):
     app.current_profile_name = "Manual"
     app.log_message(f"Deleted profile: {name}", "WARN")
     app.toast(host.t("profile_deleted", n=name), "info")
+
+
+def sanitize_profile_data(raw, host):
+    """Keep only shareable routing/protocol/timing fields and strip personal data."""
+    if not isinstance(raw, dict):
+        return {}
+    clean = {}
+    for key in _SHARED_STR_KEYS:
+        if key in raw and raw[key] is not None:
+            clean[key] = str(raw[key]).strip()
+    for key in _SHARED_BOOL_KEYS:
+        if key in raw:
+            clean[key] = bool(raw[key])
+    if isinstance(raw.get("selected"), list):
+        clean["selected"] = [s for s in raw["selected"] if isinstance(s, str)]
+    if "parallel_workers" in raw:
+        clean["parallel_workers"] = host.clamp_workers(raw["parallel_workers"])
+    if isinstance(raw.get("priority_order"), list):
+        clean["priority_order"] = [p for p in raw["priority_order"] if isinstance(p, str)]
+    if isinstance(raw.get("protocols"), dict):
+        protos = {}
+        for proto, cfg in raw["protocols"].items():
+            if not isinstance(proto, str) or not isinstance(cfg, dict):
+                continue
+            ports = cfg.get("ports") if isinstance(cfg.get("ports"), dict) else {}
+            protos[proto] = {
+                "enabled": bool(cfg.get("enabled", True)),
+                "ports": {str(port): bool(on) for port, on in ports.items()},
+            }
+        clean["protocols"] = protos
+    return clean
+
+
+def _unique_profile_name(existing, raw_name):
+    """Return a non-empty profile name that does not overwrite an existing entry."""
+    base = str(raw_name or "").strip() or "Imported"
+    if base not in existing:
+        return base
+    n = 2
+    while f"{base} ({n})" in existing:
+        n += 1
+    return f"{base} ({n})"
+
+
+def merge_starred_routes(app, host, raw_routes):
+    """Merge non-duplicate routes into app.starred when the host supports it. Returns added count."""
+    starred = getattr(app, "starred", None)
+    if not isinstance(starred, list) or not isinstance(raw_routes, list) or not raw_routes:
+        return 0
+    incoming = host.normalise_starred(raw_routes)
+    have = {host.route_key(r) for r in starred}
+    added = [r for r in incoming if host.route_key(r) not in have]
+    if added:
+        starred.extend(added)
+        app.update_scope_preview()
+        app._refresh_view("Starred")
+        app._refresh_view("Results")
+    return len(added)
+
+
+def apply_imported_profile_payload(app, host, payload, fallback_name="Imported"):
+    """Validate and apply a decoded preset dict (with optional starred_routes). Returns True on success."""
+    if not isinstance(payload, dict):
+        return False
+    if isinstance(payload.get("settings"), dict):
+        raw_settings = payload["settings"]
+        raw_name = payload.get("name")
+    else:
+        raw_settings = payload
+        raw_name = payload.get("name")
+    clean = sanitize_profile_data(raw_settings, host)
+    raw_routes = payload.get("starred_routes") if isinstance(payload.get("starred_routes"), list) else []
+
+    if not clean:
+        if raw_routes and host.normalise_starred(raw_routes):
+            added = merge_starred_routes(app, host, raw_routes)
+            app.save_all_config()
+            app.toast(host.t("starred_imported", n=host.num(added)), "success", ms=3000)
+            return True
+        return False
+
+    name = _unique_profile_name(app.saved_profiles, raw_name or fallback_name)
+    app.saved_profiles[name] = clean
+    app.config_data["saved_profiles"] = app.saved_profiles
+    app.apply_config_to_ui(clean)
+    app.current_profile_name = name
+    added_stars = merge_starred_routes(app, host, raw_routes)
+    app.save_all_config()
+    app.combo_profiles.configure(values=list(app.saved_profiles.keys()))
+    app.combo_profiles.set(name)
+    app.log_message(f"Imported profile: {name}", "INFO")
+    if added_stars:
+        app.toast(host.t("profile_imported_with_starred", n=name, s=host.num(added_stars)),
+                  "success", ms=3400)
+    else:
+        app.toast(host.t("profile_imported", n=name), "success", ms=3200)
+    return True
+
+
+def export_profile(app, host):
+    """Export the selected profile (or current setup) to JSON with personal data stripped."""
+    selected = app.combo_profiles.get() if hasattr(app, "combo_profiles") else ""
+    if selected in app.saved_profiles:
+        name = selected
+        raw = app.saved_profiles[selected]
+    else:
+        name = "TunnelScout Preset"
+        raw = app.gather_config_data()
+    clean = sanitize_profile_data(raw, host)
+
+    starred_routes = []
+    starred = getattr(app, "starred", None)
+    if isinstance(starred, list) and starred:
+        if host.ask_yes_no(app, host.t("export_profile"),
+                           host.t("export_profile_include_starred_q", n=host.num(len(starred)))):
+            starred_routes = host.normalise_starred(starred)
+
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-") or "tunnelscout-profile"
+    path = host.filedialog.asksaveasfilename(
+        parent=app, title=host.t("export_profile"), defaultextension=".json",
+        initialfile=f"{slug}.json", filetypes=[("JSON", "*.json"), ("All files", "*.*")])
+    if not path:
+        return
+    payload = {"tunnelscout_profile": 1, "name": name, "settings": clean}
+    if starred_routes:
+        payload["starred_routes"] = starred_routes
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+    except OSError as e:
+        app.toast(host.t("profile_import_failed", e=str(e)), "error", ms=3600)
+        return
+    app.log_message(f"Exported shared profile: {name}", "INFO")
+    app.toast(host.t("profile_exported", n=name, f=os.path.basename(path)), "success", ms=3200)
+
+
+def import_profile(app, host):
+    """Import a shared preset (or fallback starred-routes JSON), strip unsafe keys, and apply it."""
+    path = host.filedialog.askopenfilename(
+        parent=app, title=host.t("import_profile"),
+        filetypes=[("JSON", "*.json"), ("All files", "*.*")])
+    if not path:
+        return
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            payload = json.load(f)
+    except (OSError, ValueError) as e:
+        app.toast(host.t("profile_import_failed", e=str(e)), "error", ms=3600)
+        return
+    if isinstance(payload, list):
+        if host.normalise_starred(payload):
+            added = merge_starred_routes(app, host, payload)
+            app.save_all_config()
+            app.toast(host.t("starred_imported", n=host.num(added)), "success", ms=3000)
+            return
+        app.toast(host.t("profile_import_failed", e="no profile settings found"), "error", ms=3600)
+        return
+    fallback = os.path.splitext(os.path.basename(path))[0]
+    if not apply_imported_profile_payload(app, host, payload, fallback_name=fallback):
+        app.toast(host.t("profile_import_failed", e="no profile settings found"), "error", ms=3600)

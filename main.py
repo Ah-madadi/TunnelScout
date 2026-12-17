@@ -18,6 +18,7 @@ import random  # noqa: F401
 import queue
 import re
 import shutil
+import ssl
 import subprocess
 import threading
 import tempfile  # noqa: F401
@@ -74,7 +75,7 @@ _DARK_THEME = _theme._DARK_THEME
 _HIGH_CONTRAST_THEME = _theme._HIGH_CONTRAST_THEME
 
 APP_NAME = "TunnelScout"
-APP_VERSION = "1.8.0"
+APP_VERSION = "1.8.1"
 
 # ---------------------------------------------------------------------------
 # Theme
@@ -85,6 +86,7 @@ ctk.set_default_color_theme("blue")
 # The palette and apply_theme() live in theme.py. Bound before the widget helpers below, which
 # read them from this namespace - and apply_theme() writes back here, so main.BG stays live.
 IS_WINDOWS = platform.system() == "Windows"
+IS_LINUX = platform.system() == "Linux"
 
 # Resolved in init_fonts() once Tk is running; these are the fallbacks.
 SANS = "Segoe UI" if IS_WINDOWS else "Helvetica"
@@ -204,6 +206,7 @@ _net.paths = sys.modules[__name__]
 
 DEFAULT_CLI = r"C:\Program Files\Windscribe\windscribe-cli.exe" if IS_WINDOWS else "windscribe-cli"
 REPO_URL = "https://github.com/Ah-madadi/TunnelScout"
+WINDSCRIBE_REFERRAL_URL = "https://windscribe.com/yo/dblis5jh"
 SUPPORT_URL = ""
 # Cloudflare Worker endpoint for optional opt-in diagnostics (set once deployed).
 TELEMETRY_URL = "https://tunnelscout-telemetry.aleoh1381.workers.dev/telemetry"
@@ -220,19 +223,34 @@ def tint_titlebar(window, bg_hex=None, text_hex=None):
         except Exception:
             pass
         ico = _icon_path("tunnelscout.ico")
-        if os.path.isfile(ico) and hasattr(window, "iconbitmap"):
+        png = _icon_path("tunnelscout.png")
+
+        def _apply_icons():
             try:
-                window.iconbitmap(ico)
+                if hasattr(window, "winfo_exists") and not window.winfo_exists():
+                    return
             except Exception:
                 pass
-        png = _icon_path("tunnelscout.png")
-        if os.path.isfile(png) and hasattr(window, "wm_iconphoto"):
+            if os.path.isfile(ico) and hasattr(window, "iconbitmap"):
+                try:
+                    window.iconbitmap(ico)
+                except Exception:
+                    pass
+            if os.path.isfile(png) and hasattr(window, "wm_iconphoto"):
+                try:
+                    photo = getattr(window, "_dialog_icon_photo", None)
+                    if photo is None:
+                        photo = tk.PhotoImage(master=window, file=png)
+                        window._dialog_icon_photo = photo
+                    window.wm_iconphoto(False, photo)
+                except Exception:
+                    pass
+
+        _apply_icons()
+        if hasattr(window, "after"):
             try:
-                photo = getattr(window, "_dialog_icon_photo", None)
-                if photo is None:
-                    photo = tk.PhotoImage(master=window, file=png)
-                    window._dialog_icon_photo = photo
-                window.wm_iconphoto(False, photo)
+                # Re-apply after CTkToplevel's hardcoded 200ms default CustomTkinter cube icon timer.
+                window.after(260, _apply_icons)
             except Exception:
                 pass
         import ctypes
@@ -818,7 +836,7 @@ class App(ctk.CTk):
         i18n.set_language(self.config_data["language"])
         _FONT_CACHE.clear()
 
-        super().__init__()
+        super().__init__(className=APP_NAME)
         self._deactivate_windows_window_header_manipulation = True
         self._startup_welcome = (
             not self.config_data.get("welcome_seen")
@@ -1406,6 +1424,13 @@ class App(ctk.CTk):
         Tooltip(self.lbl_version, t("check_updates_tip"))
         head_actions = frame(head)
         head_actions.grid(row=0, column=gcol(2, 3), sticky=a_end())
+        self.btn_feedback = ctk.CTkButton(
+            head_actions, text="💬", width=28, height=28, corner_radius=7, font=sans(12),
+            fg_color="transparent", hover_color=HOVER, border_width=0,
+            text_color=TEXT_2, command=self.open_feedback_dialog,
+        )
+        self.btn_feedback.pack(side=start(), padx=pads(0, 2))
+        Tooltip(self.btn_feedback, t("feedback_tip"))
         self.btn_welcome = ctk.CTkButton(
             head_actions, text="★", width=28, height=28, corner_radius=7, font=sans(12, True),
             fg_color="transparent", hover_color=HOVER, border_width=0,
@@ -1426,7 +1451,19 @@ class App(ctk.CTk):
         px = 16
 
         # --- Profile ---
-        caps(scroll, t("profile")).pack(fill="x", padx=px, pady=(16, 6))
+        ph = frame(scroll)
+        ph.pack(fill="x", padx=px, pady=(16, 6))
+        caps(ph, t("profile")).pack(side=start())
+        b_ex = ctk.CTkButton(ph, text=t("share_preset"), command=self.export_profile, width=20,
+                             height=20, fg_color="transparent", hover_color=HOVER,
+                             text_color=ACCENT, font=sans(11))
+        b_ex.pack(side=end())
+        Tooltip(b_ex, t("export_profile_tip"))
+        b_im = ctk.CTkButton(ph, text=t("load_preset"), command=self.import_profile, width=20,
+                             height=20, fg_color="transparent", hover_color=HOVER,
+                             text_color=ACCENT, font=sans(11))
+        b_im.pack(side=end(), padx=pads(0, 4))
+        Tooltip(b_im, t("import_profile_tip"))
         row = frame(scroll)
         row.pack(fill="x", padx=px)
         self.combo_profiles = ModernSelect(
@@ -1630,6 +1667,31 @@ class App(ctk.CTk):
 
         self.lbl_ws_state = label(side, "", 11, MUTED)
         self.lbl_ws_state.grid(row=6, column=0, sticky=a_start(), padx=18, pady=(0, 8))
+        self._bind_linux_scroll(self.sidebar_scroll, self.sidebar_scroll)
+
+    def _bind_linux_scroll(self, widget, scrollable):
+        """Enable mouse-wheel scrolling on X11 Linux where CTkScrollableFrame misses Button-4/5."""
+        if not IS_LINUX:
+            return
+        canvas = getattr(scrollable, "_parent_canvas", None)
+        if canvas is None:
+            return
+
+        def _up(_e):
+            canvas.yview_scroll(-3, "units")
+
+        def _down(_e):
+            canvas.yview_scroll(3, "units")
+
+        stack = [canvas, widget]
+        while stack:
+            w = stack.pop()
+            try:
+                w.bind("<Button-4>", _up, add="+")
+                w.bind("<Button-5>", _down, add="+")
+                stack.extend(w.winfo_children())
+            except Exception:
+                pass
 
 
     def build_rail(self):
@@ -1652,8 +1714,15 @@ class App(ctk.CTk):
             Tooltip(b, tip)
             self.rail_buttons[name] = b
         self.rail_dot = ctk.CTkLabel(rail, text="●", font=sans(12), cursor="hand2")
-        self.rail_dot.pack(side="bottom", pady=18)
+        self.rail_dot.pack(side="bottom", pady=(2, 14))
         bind_click([self.rail_dot], lambda: (self.open_sidebar_section(), self.focus_cli_entry()))
+        self.btn_rail_feedback = ctk.CTkButton(
+            rail, text="💬", width=44, height=34, corner_radius=8, font=sans(13),
+            fg_color="transparent", hover_color=HOVER, border_width=0,
+            text_color=TEXT_2, command=self.open_feedback_dialog,
+        )
+        self.btn_rail_feedback.pack(side="bottom", pady=(0, 4))
+        Tooltip(self.btn_rail_feedback, t("feedback_tip"))
         rail.grid_remove()
 
     def open_sidebar_section(self, target=None):
@@ -2512,6 +2581,7 @@ class App(ctk.CTk):
         w_copy = self.text_width(t("copy"), sans(12)) + 28
         w_clear = self.text_width(t("clear"), sans(12)) + 28
         w_sr = self.text_width(t("support_report"), sans(12)) + 28
+        w_fb = self.text_width(t("feedback_btn"), sans(12)) + 28
         self.log_tools = frame(c, fg_color=CARD)
         ghost_button(self.log_tools, t("copy"), self.copy_log, width=w_copy,
                      height=30).pack(side=end())
@@ -2519,6 +2589,8 @@ class App(ctk.CTk):
                      height=30).pack(side=end(), padx=pads(0, 6))
         ghost_button(self.log_tools, t("support_report"), self.export_support_report,
                      width=w_sr, height=30).pack(side=start())
+        ghost_button(self.log_tools, t("feedback_btn"), self.open_feedback_dialog,
+                     width=w_fb, height=30).pack(side=start(), padx=pads(6, 0))
 
         self.best_tools = frame(c, fg_color=CARD)
         self.sw_best_country = ctk.CTkSwitch(
@@ -2564,7 +2636,7 @@ class App(ctk.CTk):
             "Results": (self.results_tools, res_req_w),
             "Best routes": (self.best_tools, self.text_width(t("best_per_country"), sans(12)) + 52 + w_nf + 16),
             "Starred": (self.starred_tools, w_ts + w_cb + w_ex + w_im + 24),
-            "Log": (self.log_tools, w_copy + w_clear + w_sr + 20),
+            "Log": (self.log_tools, w_copy + w_clear + w_sr + w_fb + 34),
         }
         for _bar, _w in self._view_toolbars.values():
             _bar.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 8))
@@ -2998,11 +3070,13 @@ class App(ctk.CTk):
                                    manual, retry_after_connect)
 
     def on_tunnel_connected(self):
-        """A quiet check that could not reach GitHub gets one more try once a VPN is up."""
-        if not self.__dict__.get("_update_retry_pending"):
-            return
-        self.__dict__["_update_retry_pending"] = False
-        self._check_updates(manual=False, retry_after_connect=False)
+        """Retry quiet update checks and pending telemetry once a VPN tunnel is up."""
+        if self.__dict__.get("_update_retry_pending"):
+            self.__dict__["_update_retry_pending"] = False
+            self._check_updates(manual=False, retry_after_connect=False)
+        if self.__dict__.get("_telemetry_retry_pending") and not self.__dict__.get("_telemetry_sent_session"):
+            self.__dict__["_telemetry_retry_pending"] = False
+            self.send_telemetry_async("session")
 
     def download_update(self, quiet=False):
         _update_ops.download_update(self, sys.modules[__name__], quiet=quiet)
@@ -3284,6 +3358,9 @@ class App(ctk.CTk):
 
     def export_support_report(self):
         _dialogs.export_support_report(self)
+
+    def open_feedback_dialog(self):
+        _dialogs.open_feedback_dialog(self)
 
     def _set_redraw(self, enabled):
         """Suspends/resumes Win32 HWND painting so live UI rebuilds and drawer toggles flip atomically."""
@@ -3687,12 +3764,31 @@ class App(ctk.CTk):
 
         threading.Thread(target=work, daemon=True).start()
 
-    def send_telemetry_async(self, event="session", extra=None):
-        """Post stripped telemetry JSON to TELEMETRY_URL only when opted in and endpoint is set."""
+    @staticmethod
+    def _telemetry_ssl_context():
+        """Build a default HTTPS SSL context, falling back to standard Linux CA bundle paths."""
+        ctx = ssl.create_default_context()
+        if IS_LINUX and not os.environ.get("SSL_CERT_FILE"):
+            for ca in (
+                "/etc/ssl/certs/ca-certificates.crt",
+                "/etc/pki/tls/certs/ca-bundle.crt",
+                "/etc/pki/tls/cert.pem",
+                "/etc/ssl/cert.pem",
+            ):
+                if os.path.isfile(ca):
+                    try:
+                        ctx = ssl.create_default_context(cafile=ca)
+                    except Exception:
+                        pass
+                    break
+        return ctx
+
+    def send_telemetry_async(self, event="session", extra=None, force=False, on_done=None):
+        """Post stripped telemetry JSON to TELEMETRY_URL when opted in (or forced by explicit feedback)."""
         url = (TELEMETRY_URL or "").strip()
         if (
             not url
-            or not self.config_data.get("diagnostics_opt_in")
+            or (not force and not self.config_data.get("diagnostics_opt_in"))
             or os.environ.get("PYTEST_CURRENT_TEST")
         ):
             return False
@@ -3715,6 +3811,8 @@ class App(ctk.CTk):
         )
 
         def work():
+            ok = False
+            err = ""
             try:
                 body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
                 req = urllib.request.Request(
@@ -3723,10 +3821,17 @@ class App(ctk.CTk):
                     headers={"Content-Type": "application/json", "User-Agent": f"{APP_NAME}/{APP_VERSION}"},
                     method="POST",
                 )
-                with urllib.request.urlopen(req, timeout=6):
-                    pass
-            except Exception:
-                pass
+                with urllib.request.urlopen(req, timeout=10, context=self._telemetry_ssl_context()):
+                    ok = True
+                self.__dict__["_telemetry_sent_session"] = True
+                self.__dict__["_telemetry_retry_pending"] = False
+            except Exception as e:
+                err = f"{type(e).__name__}: {e}"
+                if not force:
+                    self.__dict__["_telemetry_retry_pending"] = True
+                self.post(lambda m=f"Telemetry {event} skipped ({type(e).__name__})": self.log_message(m, "WARN"))
+            if callable(on_done):
+                self.post(lambda: on_done(ok, err))
 
         threading.Thread(target=work, daemon=True).start()
         return True
@@ -3749,6 +3854,12 @@ class App(ctk.CTk):
 
     def delete_profile(self):
         _config_ops.delete_profile(self, sys.modules[__name__])
+
+    def export_profile(self):
+        _config_ops.export_profile(self, sys.modules[__name__])
+
+    def import_profile(self):
+        _config_ops.import_profile(self, sys.modules[__name__])
 
     # ---------------- job control ----------------
     def get_plan(self):

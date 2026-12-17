@@ -20,3 +20,6 @@ dist/
 *.spec
 tunnelscout.log
 tools/telemetry_worker/.wrangler/
+
+# Local growth & marketing coordination (synced with Hermes, never committed)
+.growth/

@@ -35,8 +35,8 @@ What helps in practice:
   `Dropped` or `VPN stuck`; the coloured dot is redundant with that word.
 - Failures carry a reason in the log (`Timed out on wireguard:443 — Handshake blocked`) and in the
   CSV export, so the information is reachable without reading the table at all.
-- **Export CSV** (`Ctrl+E`) and the **Support report** button produce plain text you can hand to a
-  screen reader, a text editor, or a colleague.
+- **Export CSV** (`Ctrl+E`), **Support report**, and the in-app **Feedback** dialog produce or accept plain
+  text without requiring mouse-heavy workflows or a GitHub account.
 - The keyboard-only path works: pick servers, start a run, read the exported CSV. No step requires
   a mouse.
 
@@ -50,17 +50,15 @@ If a screen reader is part of your workflow, running from source
 - Farsi is fully right-to-left: layout, column order, and text are mirrored, and Latin fragments
   (server names, `protocol:port`) are kept in reading order inside the mirrored text.
 - Numbers follow the interface language, so Farsi shows Persian digits.
-- Changing language mid-run is refused with a message rather than corrupting a run in progress.
+- **Farsi** and **Russian** and **English** are switched live in-place without restarting the app.
 
 ## Colour and contrast
 
 - Status is never colour-only. Every dot is paired with a word.
-- The default palette is a dark theme. **High contrast** (Options, next to the language switch)
-  replaces it with a black background and a bright foreground; body and secondary text both clear
-  WCAG AAA against it, and the accent and status colours stay readable. The choice is saved and
-  applied by relaunching, the same way changing the language works, so it cannot silently kill a
-  run in progress.
-- There is still no light theme.
+- The default palette is **Velvet** (a dark slate theme). The **Theme** menu at the bottom of the
+  sidebar lets you switch live without restarting across **seven themes**: **Velvet**, **Dark**,
+  **Light**, **Ocean**, **Emerald**, **Rose**, and **High contrast** (a pure-black, bright-foreground
+  palette clearing WCAG AAA contrast for body and secondary text).
 - Ping, loss, and status columns use both a number and a colour, so a colour-vision deficiency does
   not remove the information.
 
@@ -68,8 +66,8 @@ If a screen reader is part of your workflow, running from source
 
 1. **CustomTkinter and screen readers** - described above; the largest real barrier.
 2. **High contrast is a palette, not the system setting.** The window respects system scaling
-   (DPI) and the switch above gives a high-contrast palette, but the OS-level contrast preference is
-   not read automatically.
+   (DPI) and the **Theme** selector gives both **Light** and **High contrast** palettes, though the
+   OS-level contrast preference is not read automatically.
 3. **No full keyboard navigation of the tree views.** Arrow keys move within a table once it has
    focus, but tab order does not reach every control in a predictable sequence.
 4. **Tooltips appear on focus as well as hover.** Tab to a control and its hint appears; leaving it

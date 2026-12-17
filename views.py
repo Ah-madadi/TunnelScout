@@ -283,6 +283,16 @@ def search_matches(app, r, query):
     return all(tok in hay for tok in query.split())
 
 
+def _fmt_ping(ping, host):
+    """Format a ping value cleanly as a rounded integer with units."""
+    if ping is None:
+        return "–"
+    try:
+        return f"{round(float(ping)):.0f} {host.t('ms')}"
+    except (TypeError, ValueError):
+        return f"{ping} {host.t('ms')}"
+
+
 def render_starred(app):
     """Fills the Starred view: server, country, route, result, ping, loss, speed, and tested time."""
     if not hasattr(app, "starred_tree"):
@@ -341,7 +351,7 @@ def render_starred(app):
     dots = getattr(app, "dots", {})
     for n, (orig, r) in enumerate(entries):
         route = f"{r['proto']}:{r['port']}" if r["proto"] else "–"
-        ping = f"{r['ping']} {host.t('ms')}" if r.get("ping") is not None else "–"
+        ping = _fmt_ping(r.get("ping"), host)
         loss_val = r.get("loss")
         loss_txt = f"{loss_val:.0f}%" if loss_val is not None else "–"
         spd = r.get("speed_mbps")
@@ -383,7 +393,7 @@ def render_best(app):
         app.tree_insert(app.best_tree, str(r["id"]), f"{n}.  {host.loc_name(r['city'], r['node'])}",
                         dots[dot_key],
                         (r["country"], f"{r['proto']}:{r['port']}",
-                         f"{r['ping']:.0f} {host.t('ms')}",
+                         _fmt_ping(r.get("ping"), host),
                          f"{r['loss']:.0f}%" if r["loss"] is not None else "–",
                          host.t("secs", v=f"{r['duration']:.1f}"),
                          f"{spd:.1f} {host.t('mbps')}" if spd is not None else "–"),
@@ -399,7 +409,7 @@ def render_stats(app):
     s["fail"].configure(text=host.num(total - len(ok_rows)))
     s["rate"].configure(text=f"{len(ok_rows) / total:.0%}" if total else "–")
     best = app.best_result()
-    s["best"].configure(text=f"{best['ping']:.0f} {host.t('ms')}" if best else "–",
+    s["best"].configure(text=_fmt_ping(best["ping"], host) if best else "–",
                         text_color=host.ping_color(best["ping"]) if best else host.TEXT)
     s["avg"].configure(text=host.t("secs", v=f"{sum(r['duration'] for r in ok_rows) / len(ok_rows):.1f}")
                        if ok_rows else "–")
@@ -638,7 +648,7 @@ def copy_selected(app, what):
         for r in rows:
             if tree is getattr(app, "starred_tree", None):
                 route = f"{r['proto']}:{r['port']}" if r.get("proto") else "–"
-                ping = f"{r['ping']} {host.t('ms')}" if r.get("ping") is not None else "–"
+                ping = _fmt_ping(r.get("ping"), host)
                 lines.append("\t".join((host.loc_name(r["city"], r["node"]), r["country"], route,
                                         app.status_label(r["status"]) if r.get("status") else "–",
                                         ping)))

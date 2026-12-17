@@ -87,10 +87,61 @@ jobs:
       - name: Package application
         shell: bash
         run: |
-          cd dist
           if [ "$RUNNER_OS" = "Windows" ]; then
-            7z a "../TunnelScout-${{ matrix.platform }}.zip" TunnelScout.exe locations.json
+            (cd dist && 7z a "../TunnelScout-${{ matrix.platform }}.zip" TunnelScout.exe locations.json)
+            pyinstaller --noconfirm --clean --onedir \
+              --noconsole \
+              --name TunnelScout \
+              --distpath dist_portable \
+              --collect-data customtkinter \
+              --add-data "assets/fonts:assets/fonts" \
+              --add-data "assets/icons:assets/icons" \
+              --add-data "assets/flags:assets/flags" \
+              --icon assets/icons/tunnelscout.ico \
+              main.py
+            python -c "import shutil; shutil.copy2('locations.json', 'dist_portable/TunnelScout/locations.json')"
+            ./dist_portable/TunnelScout/TunnelScout.exe --smoke-test </dev/null
+            (cd dist_portable && 7z a "../TunnelScout-${{ matrix.platform }}-portable.zip" TunnelScout)
+            ISCC_BIN=$(command -v iscc || true)
+            for cand in "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" "/c/Program Files/Inno Setup 6/ISCC.exe" "$LOCALAPPDATA/Programs/Inno Setup 6/ISCC.exe"; do
+              if [ -z "$ISCC_BIN" ] && [ -f "$cand" ]; then
+                ISCC_BIN="$cand"
+              fi
+            done
+            if [ -z "$ISCC_BIN" ] || ! grep -q "6\.[6789]" "$ISCC_BIN/../whatsnew.htm" 2>/dev/null; then
+              winget install --id JRSoftware.InnoSetup -e --silent --accept-package-agreements --accept-source-agreements || true
+              for cand in "$LOCALAPPDATA/Programs/Inno Setup 6/ISCC.exe" "/c/Program Files (x86)/Inno Setup 6/ISCC.exe"; do
+                if [ -f "$cand" ]; then
+                  ISCC_BIN="$cand"
+                  break
+                fi
+              done
+            fi
+            if [ -f "$ISCC_BIN" ]; then
+              APP_VER=$(python -c "import re; print(re.search(r'APP_VERSION\s*=\s*\"([^\"]+)\"', open('main.py', encoding='utf-8').read()).group(1))")
+              "$ISCC_BIN" "/DAppVersion=$APP_VER" installer/TunnelScout.iss
+              cp dist/TunnelScout-Setup-windows-x64.exe .
+            else
+              echo "::warning::Inno Setup compiler (ISCC.exe) not found; skipping Windows installer"
+            fi
+          elif [ "$RUNNER_OS" = "Linux" ]; then
+            cp assets/icons/tunnelscout.png dist/tunnelscout.png
+            cat > dist/TunnelScout.desktop <<'DESKTOP'
+          [Desktop Entry]
+          Type=Application
+          Name=TunnelScout
+          Comment=Scout healthy Windscribe servers, protocols, and speeds
+          Exec=TunnelScout
+          Icon=tunnelscout
+          Terminal=false
+          Categories=Network;Utility;
+          StartupWMClass=TunnelScout
+          DESKTOP
+            cd dist
+            chmod +x TunnelScout
+            zip "../TunnelScout-${{ matrix.platform }}.zip" TunnelScout locations.json tunnelscout.png TunnelScout.desktop
           else
+            cd dist
             chmod +x TunnelScout
             zip "../TunnelScout-${{ matrix.platform }}.zip" TunnelScout locations.json
           fi
@@ -98,7 +149,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: TunnelScout-${{ matrix.platform }}
-          path: TunnelScout-${{ matrix.platform }}.zip
+          path: |
+            TunnelScout-${{ matrix.platform }}*.zip
+            TunnelScout-Setup-${{ matrix.platform }}.exe
           if-no-files-found: error
           retention-days: 30
 
@@ -114,6 +167,15 @@ jobs:
           path: artifacts
           merge-multiple: true
 
+      - name: Generate SHA256 checksums
+        shell: bash
+        run: |
+          cd artifacts
+          sha256sum *.zip *.exe 2>/dev/null | sed '/^\*$/d' > SHA256SUMS.txt
+
       - uses: softprops/action-gh-release@v2
         with:
-          files: artifacts/*.zip
+          files: |
+            artifacts/*.zip
+            artifacts/*.exe
+            artifacts/SHA256SUMS.txt
