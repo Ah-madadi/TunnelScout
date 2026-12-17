@@ -33,7 +33,7 @@ assert.match(summary, /TunnelScout 1\.8\.0 · run_finished/);
 assert.match(summary, /Location \/ ISP: IR · Tehran \/ Irancell/);
 assert.match(summary, /Client: 6f3a91c2/);
 assert.match(summary, /stealth:443\s+12\/12\/9/);
-assert.match(summary, /kept=yes/);
+assert.match(summary, /kept:\s*yes/);
 assert.match(summary, /log: 0\.0 KB attached/);
 
 assert.doesNotMatch(summary, /Country \/ ISP/);
@@ -87,7 +87,8 @@ globalThis.fetch = async (url, init) => {
 
 const post = (body, headers = { "content-type": "application/json" }) =>
   new Request("https://x.workers.dev/telemetry", { method: "POST", body, headers });
-const call = (request, secrets = env) => worker.fetch(request, secrets);
+const pending = [];
+const call = (request, secrets = env) => worker.fetch(request, secrets, { waitUntil: (p) => pending.push(p) });
 
 assert.equal((await call(new Request("https://x.workers.dev/telemetry"))).status, 405, "GET is refused");
 assert.equal((await call(post("{}"), {}))?.status, 500, "missing secrets is a server error");
@@ -123,6 +124,94 @@ globalThis.fetch = async () =>
 const broken = await call(post(JSON.stringify(sample)));
 assert.equal(broken.status, 502);
 assert.match((await broken.json()).error, /chat not found/);
+
+// ---------------------------------------------------------------------------
+// storage (KV stub) and the authenticated read route
+// ---------------------------------------------------------------------------
+
+const kvStore = new Map();
+const kv = {
+  async put(name, value, opts = {}) {
+    kvStore.set(name, { value, ...opts });
+  },
+  async get(name) {
+    return kvStore.get(name)?.value ?? null;
+  },
+  async list({ prefix = "", limit = 1000 } = {}) {
+    const keys = [...kvStore.entries()]
+      .filter(([name]) => name.startsWith(prefix))
+      .slice(0, limit)
+      .map(([name, o]) => ({ name, metadata: o.metadata }));
+    return { keys, list_complete: true };
+  },
+};
+
+calls.length = 0;
+globalThis.fetch = async (url, init) => {
+  calls.push({ url, init });
+  return new Response(JSON.stringify({ ok: true, result: { message_id: calls.length } }), {
+    headers: { "content-type": "application/json" },
+  });
+};
+
+// A stored event must not duplicate the log excerpt, and must expire after 90 days.
+const stored = await call(post(JSON.stringify(sample)), { ...env, TELEMETRY_KV: kv });
+await Promise.all(pending.splice(0));
+assert.equal(stored.status, 200);
+assert.equal(kvStore.size, 1);
+const [key, rec] = [...kvStore.entries()][0];
+assert.match(key, /^e:\d{4}-\d\d-\d\dT/);
+assert.equal(rec.expirationTtl, 90 * 24 * 3600);
+assert.equal(rec.metadata.event, "run_finished");
+assert.equal(rec.metadata.client, "6f3a91c2");
+const saved = JSON.parse(rec.value);
+assert.equal(saved.version, "1.8.0");
+assert.equal(saved.routes.length, 3);
+assert.equal(saved.log, undefined, "log excerpt is not duplicated into KV");
+assert.equal(kvStore.size, 1, "log filter: one key per post");
+
+// The read route: closed by default, then lists newest first, filters by days and event.
+const readEnv = { ...env, TELEMETRY_KV: kv, DIGEST_TOKEN: "s3cret" };
+const getEvents = (query = "", auth = "Bearer s3cret", e = readEnv) =>
+  call(new Request(`https://x.workers.dev/events${query}`, { headers: auth ? { authorization: auth } : {} }), e);
+assert.equal((await getEvents("?days=7", "")).status, 401, "no header is refused");
+assert.equal((await getEvents("?days=7", "Bearer wrong")).status, 401, "wrong token is refused");
+assert.equal((await getEvents("?days=7", "Bearer s3cret", { ...readEnv, DIGEST_TOKEN: "" })).status, 401, "no secret means closed");
+assert.equal(
+  (await getEvents("?days=7", "Bearer s3cret", { ...readEnv, TELEMETRY_KV: undefined })).status,
+  500,
+  "missing KV is a server error, not a silent empty list",
+);
+
+await call(
+  post(JSON.stringify({ ...sample, event: "feedback", extra: { message: "cannot connect after update", contact: "@someone" } })),
+  readEnv,
+);
+await Promise.all(pending.splice(0));
+const listed = await (await getEvents("?days=7")).json();
+assert.equal(listed.count, 2);
+assert.equal(listed.events[0].event, "feedback");
+assert.equal(listed.events[0].extra.message, "cannot connect after update");
+assert.equal(listed.events[0].extra.contact, "@someone");
+assert.equal((await (await getEvents("?days=7&event=feedback")).json()).count, 1);
+assert.equal((await (await getEvents("?days=7&event=tk_error")).json()).count, 0);
+
+const old = new Date(Date.now() - 30 * 86400000).toISOString();
+kvStore.set(`e:${old}:old`, { value: JSON.stringify({ ts: old, event: "session" }), metadata: { ts: old, event: "session" } });
+assert.equal((await (await getEvents("?days=7")).json()).count, 2, "a 30-day-old event is outside days=7");
+assert.equal((await (await getEvents("?days=60")).json()).count, 3);
+
+// A failing KV never breaks the app's POST — Telegram still gets its message.
+const badKv = { async put() { throw new Error("kv quota"); } };
+const failures = [];
+const originalError = console.error;
+console.error = (...args) => failures.push(args.join(" "));
+const withBadKv = await call(post(JSON.stringify(sample)), { ...readEnv, TELEMETRY_KV: badKv });
+await Promise.all(pending.splice(0));
+await new Promise((resolve) => setTimeout(resolve, 0));
+console.error = originalError;
+assert.equal(withBadKv.status, 200, "a KV failure still returns the Telegram result");
+assert.ok(failures.some((line) => line.includes("kv store")), "the KV failure is logged, not swallowed");
 
 console.log("selftest ok");
 console.log(summary);

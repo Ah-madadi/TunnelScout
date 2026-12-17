@@ -5,6 +5,13 @@ compatibility_date = "2026-12-13"
 # The app posts to /telemetry; / is accepted too so a bare workers.dev URL also works.
 workers_dev = true
 
-# No vars here on purpose. TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID are secrets:
+# Events are kept here for 90 days (key prefix e:), so the weekly digest never needs to read the
+# bot's own Telegram chat. Read them back with GET /events (Authorization: Bearer <DIGEST_TOKEN>).
+[[kv_namespaces]]
+binding = "TELEMETRY_KV"
+id = "00a8915a8ff148aba68f2428de36b84b"
+
+# No vars here on purpose. These three are secrets:
 #   npx wrangler secret put TELEGRAM_BOT_TOKEN
 #   npx wrangler secret put TELEGRAM_CHAT_ID
+#   npx wrangler secret put DIGEST_TOKEN     (only GET /events checks it)

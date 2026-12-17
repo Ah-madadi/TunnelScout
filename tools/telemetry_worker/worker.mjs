@@ -4,15 +4,22 @@
 // log excerpt. The payload is validated and truncated here rather than trusted: the URL is public,
 // so anyone can post to it.
 //
+// Every accepted payload is also kept for 90 days in the TELEMETRY_KV namespace so the weekly
+// digest does not depend on reading the bot's own chat. The read side is
+//   GET /events?days=7[&event=feedback]   with  Authorization: Bearer <DIGEST_TOKEN>
+//
 // Secrets, set with `wrangler secret put`, never in this file:
 //   TELEGRAM_BOT_TOKEN
 //   TELEGRAM_CHAT_ID
+//   DIGEST_TOKEN      (only the read route checks it)
 
 const MAX_BODY = 32 * 1024;
 const MAX_LOG = 8000;
 const MAX_ROUTES = 12;
 const MAX_SUMMARY = 3900; // Telegram's cap is 4096; leave room for the header
-const EVENTS = new Set(["run_finished", "quick_find", "tk_error", "session"]);
+const EVENTS = new Set(["run_finished", "quick_find", "tk_error", "session", "feedback"]);
+const RETENTION_SECONDS = 90 * 24 * 3600;
+const MAX_READ = 500;
 
 const json = (body, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -55,6 +62,8 @@ export function cleanPayload(raw) {
   const extra = raw?.extra && typeof raw.extra === "object" && !Array.isArray(raw.extra) ? raw.extra : {};
   const cleanedExtra = {};
   if (extra.error !== undefined) cleanedExtra.error = asLine(extra.error, 500);
+  if (extra.message !== undefined) cleanedExtra.message = asText(extra.message, 2000);
+  if (extra.contact !== undefined) cleanedExtra.contact = asLine(extra.contact, 120);
   if (extra.ok !== undefined) cleanedExtra.ok = asCount(extra.ok);
   if (extra.fail !== undefined) cleanedExtra.fail = asCount(extra.fail);
   if (extra.kept !== undefined) cleanedExtra.kept = Boolean(extra.kept);
@@ -94,15 +103,79 @@ export function summarise(payload) {
     }
   }
   const extra = Object.entries(payload.extra)
-    .map(([key, value]) => `${key}=${typeof value === "boolean" ? (value ? "yes" : "no") : value}`)
-    .join("  ");
-  if (extra) lines.push("", `extra: ${extra}`);
+    .map(([key, value]) => `${key}: ${typeof value === "boolean" ? (value ? "yes" : "no") : value}`)
+    .join("\n");
+  if (extra) lines.push("", extra);
   if (payload.log) {
     const kb = (new TextEncoder().encode(payload.log).length / 1024).toFixed(1);
     lines.push("", `log: ${kb} KB attached as .txt`);
   }
   const summary = lines.join("\n");
   return summary.length > MAX_SUMMARY ? `${summary.slice(0, MAX_SUMMARY)}\n…` : summary;
+}
+
+// What the digest needs, without the log excerpt (the full log goes to Telegram as a file).
+export function kvRecord(payload, now = new Date()) {
+  return {
+    ts: now.toISOString(),
+    event: payload.event,
+    version: payload.version,
+    os: payload.os,
+    country: payload.country,
+    city: payload.city,
+    isp: payload.isp,
+    client: payload.clientId,
+    routes: payload.routes,
+    extra: payload.extra,
+  };
+}
+
+async function store(env, payload) {
+  if (!env.TELEMETRY_KV) return false;
+  const rec = kvRecord(payload);
+  await env.TELEMETRY_KV.put(`e:${rec.ts}:${crypto.randomUUID().slice(0, 8)}`, JSON.stringify(rec), {
+    expirationTtl: RETENTION_SECONDS,
+    metadata: { event: rec.event, client: rec.client, ts: rec.ts },
+  });
+  return true;
+}
+
+async function authorised(request, env) {
+  const token = env.DIGEST_TOKEN;
+  if (!token) return false;
+  const header = request.headers.get("authorization") || "";
+  if (!header.startsWith("Bearer ")) return false;
+  const a = new TextEncoder().encode(header.slice(7));
+  const b = new TextEncoder().encode(token);
+  if (a.length !== b.length) return false;
+  // constant-time compare that also runs under plain Node (subtle.timingSafeEqual is Workers-only)
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+  return diff === 0;
+}
+
+export async function readEvents(env, { days = 7, event = "", limit = MAX_READ } = {}) {
+  const span = Math.min(Math.max(Number(days) || 7, 1), 90);
+  const cutoff = new Date(Date.now() - span * 86400000).toISOString();
+  const cap = Math.min(Math.max(Number(limit) || MAX_READ, 1), MAX_READ);
+  const out = [];
+  let cursor;
+  for (let page = 0; page < 20; page++) {
+    const list = await env.TELEMETRY_KV.list({ prefix: "e:", cursor, limit: 1000 });
+    for (const key of list.keys) {
+      const meta = key.metadata || {};
+      if ((meta.ts || "") < cutoff) continue;
+      if (event && meta.event !== event) continue;
+      const raw = await env.TELEMETRY_KV.get(key.name);
+      if (!raw) continue;
+      out.push(JSON.parse(raw));
+      if (out.length >= cap) break;
+    }
+    if (list.list_complete || out.length >= cap) break;
+    cursor = list.cursor;
+  }
+  out.sort((x, y) => (x.ts < y.ts ? 1 : -1));
+  return out;
 }
 
 async function telegram(env, method, body) {
@@ -116,8 +189,19 @@ async function telegram(env, method, body) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx = { waitUntil() {} }) {
     const url = new URL(request.url);
+    if (url.pathname === "/events") {
+      if (request.method !== "GET") return json({ ok: false, error: "GET only" }, 405);
+      if (!(await authorised(request, env))) return json({ ok: false, error: "unauthorized" }, 401);
+      if (!env.TELEMETRY_KV) return json({ ok: false, error: "storage missing" }, 500);
+      const events = await readEvents(env, {
+        days: url.searchParams.get("days") || 7,
+        event: asLine(url.searchParams.get("event"), 40).toLowerCase(),
+        limit: url.searchParams.get("limit") || MAX_READ,
+      });
+      return json({ ok: true, count: events.length, events });
+    }
     if (request.method !== "POST") {
       return json({ ok: false, error: "POST only" }, 405);
     }
@@ -154,6 +238,8 @@ export default {
       return json({ ok: false, error: "unknown app" }, 403);
     }
     const payload = cleanPayload(raw);
+    // Storage never blocks or fails the response: the Telegram copy is the primary record.
+    ctx.waitUntil(store(env, payload).catch((error) => console.error("kv store:", error)));
     const messageForm = new FormData();
     messageForm.set("chat_id", env.TELEGRAM_CHAT_ID);
     messageForm.set("text", summarise(payload));

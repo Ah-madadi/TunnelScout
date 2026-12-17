@@ -2,7 +2,8 @@
 
 The endpoint `main.py` posts to when a user turns on
 **Share anonymized session logs & telemetry** in the welcome tour. One request in, one Telegram
-message out, plus a `.txt` attachment when the app sent a log excerpt.
+message out, plus a `.txt` attachment when the app sent a log excerpt. Every accepted payload is
+also kept in KV for 90 days so the weekly digest can be built without reading the chat.
 
 ## What it accepts
 
@@ -12,7 +13,7 @@ message out, plus a `.txt` attachment when the app sent a log excerpt.
 | --- | --- | --- |
 | `app` | string | must mention `TunnelScout`, otherwise 403 |
 | `version` | string | trimmed to 40 chars |
-| `event` | string | `run_finished`, `quick_find`, `tk_error`, `session`; anything else becomes `session` |
+| `event` | string | `run_finished`, `quick_find`, `tk_error`, `session`, `feedback`; anything else becomes `session` |
 | `os` | string | trimmed to 120 chars |
 | `country` | string | country before the VPN |
 | `city` | string | coarse city before the VPN; optional, 60 chars |
@@ -20,10 +21,28 @@ message out, plus a `.txt` attachment when the app sent a log excerpt.
 | `client_id` | string | anonymous install id from `config.json`; optional, 64 chars |
 | `route_yields` | object | up to 12 entries of `{tried, connected, ok}` |
 | `log_excerpt` | string | capped at 8000 chars server-side; sent as a document, never in the message |
-| `extra` | object | `{ok, fail, kept}` or `{error}`; other keys are flattened |
+| `extra` | object | `{ok, fail, kept}`, `{error}` (tk_error), or `{message, contact}` (feedback); other keys are flattened |
 
 Responses: `200 {ok, message_id, document_id}`, `400` bad JSON, `403` unknown app, `405` GET,
 `413` body too large, `415` wrong content type, `500` secrets missing, `502` Telegram rejected.
+
+## Reading events back
+
+`GET /events?days=7[&event=feedback][&limit=500]` with `Authorization: Bearer <DIGEST_TOKEN>`.
+Returns `{ok, count, events}` newest first: `ts, event, version, os, country, city, isp, client,
+routes, extra` — the log excerpt is not duplicated into KV. No header, a wrong token or an unset
+`DIGEST_TOKEN` secret all answer `401`.
+
+`digest.py` is the client (stdlib only):
+
+```bash
+python digest.py alerts     # new feedback / tk_error since the last run; empty stdout = silence
+python digest.py weekly     # last 7 days -> markdown, appended to .growth/LOG_DIGEST.md
+python digest.py selftest   # aggregation checks, no network
+```
+
+The token is read from `%LOCALAPPDATA%\hermes\secrets\tunnelscout-digest.env`
+(`DIGEST_TOKEN=...`, `TELEMETRY_BASE=...`) — outside the repository, never committed.
 
 The app never sends paths, usernames or IP addresses; the worker does not add any.
 
@@ -35,7 +54,11 @@ npx wrangler login                  # once, opens the browser
 npx wrangler deploy                 # prints the https://<name>.<subdomain>.workers.dev URL
 npx wrangler secret put TELEGRAM_BOT_TOKEN
 npx wrangler secret put TELEGRAM_CHAT_ID
+npx wrangler secret put DIGEST_TOKEN       # only GET /events checks it
 ```
+
+The KV namespace is declared in `wrangler.toml` (`TELEMETRY_KV`); create it once with
+`npx wrangler kv namespace create TELEMETRY_KV` and paste the id it prints.
 
 Then put the URL in `main.py`:
 
