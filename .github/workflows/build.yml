@@ -119,7 +119,7 @@ jobs:
             fi
             if [ -f "$ISCC_BIN" ]; then
               APP_VER=$(python -c "import re; print(re.search(r'APP_VERSION\s*=\s*\"([^\"]+)\"', open('main.py', encoding='utf-8').read()).group(1))")
-              "$ISCC_BIN" "/DAppVersion=$APP_VER" installer/TunnelScout.iss
+              python -c "import subprocess, sys; subprocess.check_call([sys.argv[1], f'/DAppVersion={sys.argv[2]}', 'installer/TunnelScout.iss'])" "$ISCC_BIN" "$APP_VER"
               cp dist/TunnelScout-Setup-windows-x64.exe .
             else
               echo "::warning::Inno Setup compiler (ISCC.exe) not found; skipping Windows installer"
@@ -171,7 +171,8 @@ jobs:
         shell: bash
         run: |
           cd artifacts
-          sha256sum *.zip *.exe 2>/dev/null | sed '/^\*$/d' > SHA256SUMS.txt
+          shopt -s nullglob
+          sha256sum *.zip *.exe > SHA256SUMS.txt
 
       - uses: softprops/action-gh-release@v2
         with:
