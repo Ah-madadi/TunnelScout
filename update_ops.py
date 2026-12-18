@@ -114,20 +114,25 @@ def update_staged(app, host, ok, release, quiet=False):
 
 
 def restart_to_update(app, host):
-    """Saves settings and hands over to the detached swap script."""
+    """Saves settings and swaps/relaunches the staged update binary on Windows, Linux, or macOS."""
     staged = app.__dict__.get("_staged_update")
     if not staged:
         return
     if app.worker_running():
         app.toast(host.t("update_busy"), "warn", ms=5000)
         return
-    try:
-        host._updater.close_other_instances()
-    except Exception:
-        pass
-    script = host._updater.stage_windows_swap(staged)
-    if not script or not host._updater.launch_swap(script):
-        app.toast(host.t("update_download_failed"), "error", ms=6000)
-        return
+    if getattr(host, "IS_WINDOWS", False):
+        try:
+            host._updater.close_other_instances()
+        except Exception:
+            pass
+        script = host._updater.stage_windows_swap(staged)
+        if not script or not host._updater.launch_swap(script):
+            app.toast(host.t("update_download_failed"), "error", ms=6000)
+            return
+    else:
+        if not host._updater.apply_posix_update(staged):
+            app.toast(host.t("update_download_failed"), "error", ms=6000)
+            return
     app._updating = True
     app.on_close()

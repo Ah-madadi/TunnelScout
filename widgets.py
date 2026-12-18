@@ -398,7 +398,11 @@ class LocationPicker(ctk.CTkToplevel):
         self.bind("<Control-a>", self._on_ctrl_a)
         self.bind("<Control-A>", self._on_ctrl_a)
         self.bind("<KeyPress>", self._on_ctrl_a, add="+")   # layout-independent
-        self.tree.bind("<Button-3>", self._on_right_click)
+        if getattr(host, "IS_LINUX", False):
+            self.tree.bind("<Button-3>", lambda _e: "break")
+            self.tree.bind("<ButtonRelease-3>", self._on_right_click)
+        else:
+            self.tree.bind("<Button-3>", self._on_right_click)
         if host.platform.system() == "Darwin":
             self.tree.bind("<Button-2>", self._on_right_click)
 
@@ -636,8 +640,10 @@ class LocationPicker(ctk.CTkToplevel):
                        activeforeground=host.TEXT, bd=0, font=host.sans(10))
         menu.add_command(label=host.vis(host.t("picker_star")), command=self.star_selected_servers)
         menu.add_command(label=host.vis(host.t("picker_unstar")), command=self.unstar_selected_servers)
+        offset = 6 if getattr(host, "IS_LINUX", False) else 0
         try:
-            menu.tk_popup(event.x_root, event.y_root)
+            menu.tk_popup(getattr(event, "x_root", 0) + offset,
+                          getattr(event, "y_root", 0) + offset)
         finally:
             menu.grab_release()
         return "break"

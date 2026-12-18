@@ -259,21 +259,29 @@ def forget_client_favourites(app):
     app.client_favs = {k for k in app.client_favs if k in still}
 
 
-def schedule_search(app):
-    """Debounces typing in the Results search box."""
-    pending = app.__dict__.get("_search_after")
+def schedule_search(app, which="results"):
+    """Debounces typing in the Results or Starred search box."""
+    attr = "_search_after" if which == "results" else "_starred_search_after"
+    cb = app._run_scheduled_search if which == "results" else app._run_scheduled_starred_search
+    pending = app.__dict__.get(attr)
     if pending is not None:
         try:
             app.after_cancel(pending)
         except (tk.TclError, AttributeError):
             pass
-    app._search_after = app.after(app.SEARCH_DELAY_MS, app._run_scheduled_search)
+    app.__dict__[attr] = app.after(app.SEARCH_DELAY_MS, cb)
 
 
 def run_scheduled_search(app):
     """Executes a pending debounced Results search render."""
     app._search_after = None
     app.render_results()
+
+
+def run_scheduled_starred_search(app):
+    """Executes a pending debounced Starred search render."""
+    app._starred_search_after = None
+    app.render_starred()
 
 
 def visible_results(app):

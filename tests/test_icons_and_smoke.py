@@ -339,6 +339,7 @@ def test_restart_to_update_closes_other_instances_before_staging(monkeypatch):
         def on_close(self):
             order.append("on_close")
 
+    monkeypatch.setattr(main, "IS_WINDOWS", True)
     monkeypatch.setattr(main._updater, "close_other_instances", lambda: order.append("close_others") or 1)
     monkeypatch.setattr(main._updater, "stage_windows_swap", lambda s: order.append("stage") or "swap.cmd")
     monkeypatch.setattr(main._updater, "launch_swap", lambda s: order.append("launch") or True)

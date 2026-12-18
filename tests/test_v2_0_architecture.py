@@ -2503,6 +2503,121 @@ def test_installer_script_and_wm_class_wiring():
     assert "https://windscribe.com/yo/dblis5jh" in iss
 
 
+def test_posix_self_update_replaces_binary_and_relaunches_cleanly(tmp_path, monkeypatch):
+    import updater
+
+    app_dir = tmp_path / "bin"
+    app_dir.mkdir()
+    target = app_dir / "TunnelScout"
+    target.write_bytes(b"old-elf")
+    staged = app_dir / "TunnelScout.new"
+    staged.write_bytes(b"new-elf")
+
+    spawned = []
+    monkeypatch.setenv("_MEIPASS2", "/tmp/old_mei")
+    monkeypatch.setattr(updater.subprocess, "Popen", lambda cmd, **kw: spawned.append((cmd, kw)))
+    ok = updater.apply_posix_update(str(staged), app_dir=str(app_dir), system="Linux", relaunch=True)
+    assert ok is True
+    assert target.read_bytes() == b"new-elf"
+    assert not staged.exists()
+    assert spawned and spawned[0][0] == [str(target)]
+    assert "_MEIPASS2" not in spawned[0][1]["env"]
+    assert spawned[0][1]["env"].get("PYINSTALLER_RESET_ENVIRONMENT") == "1"
+
+    # Restart flow on non-Windows routes through apply_posix_update cleanly
+    order = []
+
+    class PosixApp:
+        restart_to_update = main.App.restart_to_update
+
+        def __init__(self):
+            self._staged_update = str(staged)
+
+        def worker_running(self):
+            return False
+
+        def on_close(self):
+            order.append("on_close")
+
+    monkeypatch.setattr(main, "IS_WINDOWS", False)
+    monkeypatch.setattr(main._updater, "apply_posix_update", lambda p: order.append(("posix", p)) or True)
+    PosixApp().restart_to_update()
+    assert order == [("posix", str(staged)), "on_close"]
+
+
+def test_linux_right_click_uses_release_and_popup_offset(monkeypatch):
+    src_main = inspect.getsource(main.App.build_results_card)
+    assert "<ButtonRelease-3>" in src_main
+    src_picker = inspect.getsource(main.LocationPicker.__init__)
+    assert "<ButtonRelease-3>" in src_picker
+
+    popped = []
+    monkeypatch.setattr(views.host, "IS_LINUX", True)
+    stub = type("A", (), {
+        "row_menu": type("M", (), {"tk_popup": lambda _s, x, y: popped.append((x, y)), "grab_release": lambda _s: None})(),
+        "result_at": lambda _s, _t, _r: {"city": "Vienna", "node": "Freud", "country": "Austria", "proto": "ikev2", "port": 500},
+        "results": [{"city": "Vienna", "node": "Freud", "country": "Austria", "proto": "ikev2", "port": 500}],
+        "starred": [],
+        "worker": type("W", (), {"running": False})(),
+        "build_row_menu": lambda *_a, **_k: None,
+    })()
+    tree = type("T", (), {
+        "identify_row": lambda _s, _y: "0",
+        "selection": lambda _s: ("0",),
+        "selection_set": lambda _s, _x: None,
+        "focus": lambda _s, _x: None,
+    })()
+    res = views.show_row_menu(stub, type("E", (), {"y": 10, "x_root": 100, "y_root": 200})(), tree)
+    assert res == "break"
+    assert popped == [(106, 206)]
+
+
+def test_starred_search_bar_filters_safely_and_ctrl_f_stays_in_starred(real_app):
+    real_app.starred = [
+        {"city": "Vienna", "node": "Couch of Freud", "country": "Austria", "proto": "ikev2", "port": 500, "ping": 120},
+        {"city": "Tirana", "node": "Besa", "country": "Albania", "proto": "wstunnel", "port": 443, "ping": 140},
+        {"city": "Berlin", "node": "Bier", "country": "Germany", "proto": "", "port": 0, "ping": None},
+    ]
+    try:
+        real_app.set_view("Starred")
+        real_app.entry_starred_search.delete(0, "end")
+        real_app.render_starred()
+        assert len(real_app.starred_tree.get_children()) == 3
+
+        real_app.entry_starred_search.insert(0, "tirana wstunnel")
+        real_app.render_starred()
+        assert len(real_app.starred_tree.get_children()) == 1
+
+        # Routeless favourited servers without a status must not crash search
+        real_app.entry_starred_search.delete(0, "end")
+        real_app.entry_starred_search.insert(0, "berlin")
+        real_app.render_starred()
+        assert len(real_app.starred_tree.get_children()) == 1
+
+        # Non-matching query displays empty_filter state
+        real_app.entry_starred_search.delete(0, "end")
+        real_app.entry_starred_search.insert(0, "no-such-city-xyz")
+        real_app.render_starred()
+        assert len(real_app.starred_tree.get_children()) == 0
+        assert main.t("empty_filter") in real_app.lbl_starred_empty.cget("text")
+
+        # Ctrl+F while viewing Starred focuses entry_starred_search cleanly
+        focused = []
+        real_app.entry_starred_search.focus_set = lambda: focused.append("starred_search")
+        real_app.view = "Starred"
+        real_app.focus_get = lambda: real_app.starred_tree
+        real_app._on_shortcut(type("E", (), {
+            "state": 0x4,
+            "keycode": real_app.SHORTCUT_KEYS and 70,
+            "widget": real_app.starred_tree,
+        })())
+        assert focused == ["starred_search"]
+    finally:
+        real_app.entry_starred_search.delete(0, "end")
+        real_app.starred = []
+        real_app.render_starred()
+
+
 
 
 

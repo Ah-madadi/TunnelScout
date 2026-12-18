@@ -5,6 +5,26 @@ All notable changes to TunnelScout, newest first. Versions follow
 app is used, a minor release adds features, a major release changes or removes something existing
 setups rely on.
 
+## Unreleased
+
+### Fixed
+
+- **Self-update across Linux and macOS frozen builds.** `updater.can_self_update()` now enables
+  in-app binary replacement on writable Linux and macOS installations (not only Windows) via
+  `updater.apply_posix_update()`, with clean executable permissions (`0o755`), atomic
+  `os.replace()`, and sanitized PyInstaller child environment relaunch.
+- **Linux X11 right-click row menu safety.** Deferred tree context menus in `Results`, `Best routes`,
+  `★ Starred`, and `Choose locations` to `<ButtonRelease-3>` with a small `+6 px` cursor offset on
+  Linux so right-clicking to star one or multiple routes never accidentally fires item 0
+  (`Connect`) on button release.
+- **Safe search on routeless starred servers.** `views.search_haystack()` safely handles starred
+  entries without an initial `status`, `proto`, or `port`.
+
+### Added
+
+- **Search bar in `★ Starred`.** Filters saved routes live by city, server, country, protocol:port,
+  or status; `Ctrl+F` focuses the active view's search bar cleanly when already on `★ Starred`.
+
 ## 1.8.1
 
 ### Added

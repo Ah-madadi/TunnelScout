@@ -161,6 +161,15 @@ def bind_shortcuts(app):
     app.bind_all("<KeyPress>", app._on_shortcut, add="+")
 
 
+def _focus_active_search(app):
+    """Focus Starred search when already viewing Starred, otherwise switch to Results search."""
+    if getattr(app, "view", None) == "Starred" and hasattr(app, "entry_starred_search"):
+        app.entry_starred_search.focus_set()
+    else:
+        app.set_view("Results")
+        app.entry_search.focus_set()
+
+
 def on_shortcut(app, host, event):
     """Dispatches Ctrl+letter shortcuts by virtual-key code across keyboard layouts."""
     if not (event.state & 0x4):
@@ -181,7 +190,7 @@ def on_shortcut(app, host, event):
         "save": app.ask_profile_name,
         "locations": app.open_location_picker,
         "sidebar": app.toggle_sidebar,
-        "find": lambda: (app.set_view("Results"), app.entry_search.focus_set()),
+        "find": lambda: _focus_active_search(app),
     }[action]()
     return "break"
 

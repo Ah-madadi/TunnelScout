@@ -201,13 +201,15 @@ def test_a_swap_without_a_staged_binary_is_refused(tmp_path):
     assert script is None
 
 
-def test_a_source_run_never_offers_to_replace_itself(monkeypatch):
-    """python main.py has no exe to swap; overwriting main.py's folder is not the button's job."""
+def test_a_source_run_never_offers_to_replace_itself(monkeypatch, tmp_path):
+    """python main.py has no binary to swap; frozen builds self-update on Windows and writable POSIX."""
     monkeypatch.setattr(updater.sys, "frozen", False, raising=False)
     assert updater.can_self_update("Windows") is False
+    assert updater.can_self_update("Linux", app_dir=str(tmp_path)) is False
     monkeypatch.setattr(updater.sys, "frozen", True, raising=False)
     assert updater.can_self_update("Windows") is True
-    assert updater.can_self_update("Linux") is False, "the swap script is Windows-only"
+    assert updater.can_self_update("Linux", app_dir=str(tmp_path)) is True
+    assert updater.can_self_update("Darwin", app_dir=str(tmp_path)) is True
 
 
 # ---------------------------------------------------------------------------

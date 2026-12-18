@@ -267,12 +267,16 @@ def search_haystack(app, r):
     Rebuilt only when the status text it was built from changed, because that text is part of what
     the query is matched against.
     """
-    status = app.status_text(r)
+    raw_status = r.get("status")
+    status = app.status_text(r) if raw_status else ""
     cached = r.get("_search_haystack")
     if cached is not None and cached[0] == status:
         return cached[1]
-    hay = " ".join((host.loc_name(r["city"], r["node"]), r["country"],
-                    f"{r['proto']}:{r['port']}", status)).lower()
+    proto = r.get("proto") or ""
+    port = r.get("port") or 0
+    route = f"{proto}:{port}" if proto and port else ""
+    hay = " ".join((host.loc_name(r.get("city", ""), r.get("node", "")), r.get("country", ""),
+                    route, status)).lower()
     r["_search_haystack"] = (status, hay)
     return hay
 
@@ -297,12 +301,13 @@ def render_starred(app):
     """Fills the Starred view: server, country, route, result, ping, loss, speed, and tested time."""
     if not hasattr(app, "starred_tree"):
         return
+    entry_w = app.__dict__.get("entry_starred_search")
+    query = entry_w.get().strip().lower() if entry_w is not None else ""
     app.starred_tree.delete(*app.starred_tree.get_children())
     if not app.starred:
         app.lbl_starred_empty.configure(text=host.t("starred_empty"))
         app.lbl_starred_empty.place(relx=0.5, rely=0.5, anchor="center")
         return
-    app.lbl_starred_empty.place_forget()
 
     # One star per route; it is merged with the newest test of that route, whichever
     # connection ran it - the table is a list of routes, not of connections.
@@ -323,8 +328,15 @@ def render_starred(app):
             for field in ("status", "ping", "loss", "speed_mbps", "tested_at", "reason"):
                 if row.get(field) is not None:
                     merged[field] = row.get(field)
-
+        if query and not search_matches(app, merged, query):
+            continue
         entries.append((orig, merged))
+
+    if not entries:
+        app.lbl_starred_empty.configure(text=host.t("empty_filter"))
+        app.lbl_starred_empty.place(relx=0.5, rely=0.5, anchor="center")
+        return
+    app.lbl_starred_empty.place_forget()
 
     starred_specs = _resolve_sort_specs(app, "starred_sort_specs", "starred_sort_col", "starred_sort_desc")
     use_custom_key = len(starred_specs) == 1 and hasattr(app, "starred_sort_key")
@@ -622,10 +634,15 @@ def show_row_menu(app, event, tree):
         connect_ok=not app.worker.running,
         test_label=host.vis(host.t("menu_test_n", n=host.num(runnable))) if runnable > 1 else None,
         star_label=host.vis(host.t(star_key, n=host.num(picked))))
+    # Offset slightly on X11 Linux so ButtonPress/Release at (x_root, y_root) never hits entry 0.
+    offset = 6 if getattr(host, "IS_LINUX", False) else 0
+    px = getattr(event, "x_root", 0) + offset
+    py = getattr(event, "y_root", 0) + offset
     try:
-        app.row_menu.tk_popup(event.x_root, event.y_root)
+        app.row_menu.tk_popup(px, py)
     finally:
         app.row_menu.grab_release()
+    return "break"
 
 
 def copy_selected(app, what):

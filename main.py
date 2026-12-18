@@ -2627,15 +2627,20 @@ class App(ctk.CTk):
             border_color=GOOD, text_color=GOOD_TEXT, font=sans(12, True))
         self.btn_connect_best.pack(side=start(), padx=pads(8, 0))
         Tooltip(self.btn_connect_best, t("connect_best_tip"))
+        self.entry_starred_search = entry(self.starred_tools, height=30, width=90, fg_color=DEEP,
+                                          placeholder_text=t("search_results"))
+        self.entry_starred_search.pack(side=start(), fill="x", expand=True, padx=pads(8, 8))
+        self.entry_starred_search.bind("<KeyRelease>", lambda _e: self.schedule_starred_search())
+        Tooltip(self.entry_starred_search, t("search_tip"))
         ghost_button(self.starred_tools, t("export_starred"), self.export_starred,
-                     width=w_ex, height=30).pack(side=end(), padx=pads(0, 6))
+                     width=w_ex, height=30).pack(side=end())
         ghost_button(self.starred_tools, t("import_starred"), self.import_starred,
-                     width=w_im, height=30).pack(side=end())
+                     width=w_im, height=30).pack(side=end(), padx=pads(0, 6))
 
         self._view_toolbars = {
             "Results": (self.results_tools, res_req_w),
             "Best routes": (self.best_tools, self.text_width(t("best_per_country"), sans(12)) + 52 + w_nf + 16),
-            "Starred": (self.starred_tools, w_ts + w_cb + w_ex + w_im + 24),
+            "Starred": (self.starred_tools, w_ts + w_cb + 110 + w_ex + w_im + 36),
             "Log": (self.log_tools, w_copy + w_clear + w_sr + w_fb + 34),
         }
         for _bar, _w in self._view_toolbars.values():
@@ -2694,7 +2699,12 @@ class App(ctk.CTk):
                 tree.bind(seq, lambda e, tr=tree, cb=sort_fn: self._on_heading_click(e, tr, cb, add=True))
             tree.bind("<Double-1>", lambda e, tr=tree, cb=sort_fn: self._on_heading_click(e, tr, cb)
                       if tr.identify_region(e.x, e.y) == "heading" else self.connect_selected(tr))
-            tree.bind("<Button-3>", lambda e, tr=tree: self.show_row_menu(e, tr))
+            if IS_LINUX:
+                # Delay posting row_menu until button release on X11 so release never fires item 0.
+                tree.bind("<Button-3>", lambda _e: "break")
+                tree.bind("<ButtonRelease-3>", lambda e, tr=tree: self.show_row_menu(e, tr))
+            else:
+                tree.bind("<Button-3>", lambda e, tr=tree: self.show_row_menu(e, tr))
             if platform.system() == "Darwin":
                 tree.bind("<Button-2>", lambda e, tr=tree: self.show_row_menu(e, tr))
         self.starred_tree.bind("<Delete>", lambda _e: self.unstar_selected(self.starred_tree))
@@ -3152,6 +3162,12 @@ class App(ctk.CTk):
 
     def _run_scheduled_search(self):
         _results_ops.run_scheduled_search(self)
+
+    def schedule_starred_search(self):
+        _results_ops.schedule_search(self, which="starred")
+
+    def _run_scheduled_starred_search(self):
+        _results_ops.run_scheduled_starred_search(self)
 
     def visible_results(self):
         return _results_ops.visible_results(self)

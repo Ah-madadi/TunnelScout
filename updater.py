@@ -375,9 +375,56 @@ def kill_script_for(pid, folder=None):
     return killed
 
 
-def can_self_update(system=None):
-    """A frozen build can replace itself; a source run must not overwrite main.py's folder."""
-    return bool(getattr(sys, "frozen", False)) and (system or platform.system()) == "Windows"
+def can_self_update(system=None, app_dir=None):
+    """A frozen build can replace itself when its install folder is writable; source runs cannot."""
+    if not getattr(sys, "frozen", False):
+        return False
+    sys_name = system or platform.system()
+    if sys_name == "Windows":
+        return True
+    if sys_name in ("Linux", "Darwin"):
+        folder = app_dir or os.path.dirname(sys.executable)
+        return bool(folder and os.access(folder, os.W_OK))
+    return False
+
+
+def _clean_relaunch_env():
+    """Clear one-file bootloader vars so a newly launched child unpacks cleanly."""
+    env = os.environ.copy()
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    for var in ("TCL_LIBRARY", "TK_LIBRARY", "_MEIPASS2", "_PYI_APPLICATION_HOME_DIR",
+                "_PYI_ARCHIVE_FILE", "_PYI_PARENT_PROCESS_LEVEL"):
+        env.pop(var, None)
+    return env
+
+
+def apply_posix_update(staged_binary, app_dir=None, system=None, relaunch=True):
+    """Atomically replace the running Linux/macOS binary and optionally relaunch it."""
+    if not staged_binary or not os.path.exists(staged_binary):
+        return False
+    sys_name = system or platform.system()
+    app_dir = app_dir or os.path.dirname(sys.executable)
+    target = os.path.join(app_dir, binary_name(sys_name))
+    try:
+        os.chmod(staged_binary, 0o755)
+        os.replace(staged_binary, target)
+    except OSError:
+        return False
+    if relaunch:
+        try:
+            subprocess.Popen(
+                [target],
+                cwd=app_dir,
+                env=_clean_relaunch_env(),
+                start_new_session=True,
+                close_fds=True,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except Exception:
+            return False
+    return True
 
 
 def stage_windows_swap(staged_binary, app_dir=None, pid=None, relaunch=True):
@@ -470,11 +517,7 @@ def launch_swap(script_path, detached=True):
     # The script starts a NEW TunnelScout. A one-file build unpacks itself to a temp folder that
     # is deleted when this process exits, and the child would inherit that folder's Tcl/Tk paths
     # and fail to start - the same trap main.restart() already handles.
-    env = os.environ.copy()
-    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
-    for var in ("TCL_LIBRARY", "TK_LIBRARY", "_MEIPASS2", "_PYI_APPLICATION_HOME_DIR",
-                "_PYI_ARCHIVE_FILE", "_PYI_PARENT_PROCESS_LEVEL"):
-        env.pop(var, None)
+    env = _clean_relaunch_env()
     try:
         subprocess.Popen(["cmd", "/c", script_path], creationflags=flags, env=env,
                          close_fds=True, stdin=subprocess.DEVNULL,

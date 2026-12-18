@@ -666,7 +666,7 @@ STRINGS = {
     "favourite_no_route": {"en": "This server was starred without a route; connect to it from the results table.",
                            "fa": "این سرور بدون مسیر ستاره شده؛ از جدول نتایج به آن وصل شو.",
                            "ru": "Сервер сохранён без маршрута; подключитесь к нему из таблицы результатов."},
-    "search_results": {"en": "Search city, country, protocol…", "fa": "جستجو در نتایج…", "ru": "Поиск…"},
+    "search_results": {"en": "Search city, country, protocol…", "fa": "جستجوی شهر، کشور، پروتکل…", "ru": "Поиск…"},
     "search_tip": {"en": "Filter the results  (Ctrl+F)", "fa": "فیلتر نتایج  (Ctrl+F)",
                    "ru": "Фильтр результатов  (Ctrl+F)"},
     "filter_all": {"en": "All", "fa": "همه", "ru": "Все"},
