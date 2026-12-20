@@ -2,23 +2,20 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QPushButton,
     QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
 from tunnelscout.core.i18n import LANGUAGES, t
-from tunnelscout.ui.icons import vector_icon
 from tunnelscout.ui.theme import THEME_ORDER, ThemePalette
-from tunnelscout.ui.widgets.controls import SegmentedControl, SettingRow, ToggleSwitch, esc_amp
+from tunnelscout.ui.widgets.controls import ActionButton, SegmentedControl, SettingRow, ToggleSwitch, VelvetComboBox, esc_amp
 
 
 class SettingsView(QWidget):
@@ -41,6 +38,7 @@ class SettingsView(QWidget):
         self._updating = False
         self._docker_ok = False
         self._running_locked = False
+        self._dividers: list[QFrame] = []
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -67,7 +65,7 @@ class SettingsView(QWidget):
         self.lang_seg.keySelected.connect(self.languageChanged.emit)
         self._row_lang = SettingRow(t("language"), "", self.lang_seg, c1)
 
-        self.combo_theme = QComboBox(c1)
+        self.combo_theme = VelvetComboBox(palette.MUTED, palette.DIM, c1)
         self.combo_theme.setMinimumWidth(180)
         for th in THEME_ORDER:
             self.combo_theme.addItem(t(f"theme_{th}"), th)
@@ -79,7 +77,9 @@ class SettingsView(QWidget):
         self._row_motion = SettingRow(t("opt_reduced_motion"), t("opt_reduced_motion_tip"), self.chk_reduced_motion, c1)
 
         c1_lay.addWidget(self._row_lang)
+        c1_lay.addWidget(self._make_divider(c1))
         c1_lay.addWidget(self._row_theme)
+        c1_lay.addWidget(self._make_divider(c1))
         c1_lay.addWidget(self._row_motion)
         lay.addWidget(c1)
 
@@ -100,7 +100,9 @@ class SettingsView(QWidget):
             (SettingRow(t("opt_shuffle"), t("opt_shuffle_tip"), self.chk_shuffle, c2), self.chk_shuffle, "opt_shuffle", "opt_shuffle_tip"),
             (SettingRow(t("opt_chaos"), t("opt_chaos_tip"), self.chk_chaos, c2), self.chk_chaos, "opt_chaos", "opt_chaos_tip"),
         ]
-        for row, sw, _k1, _k2 in self._behaviour_rows:
+        for i, (row, sw, _k1, _k2) in enumerate(self._behaviour_rows):
+            if i > 0:
+                c2_lay.addWidget(self._make_divider(c2))
             sw.toggled.connect(lambda on, s=sw: self._on_sw(s, on))
             c2_lay.addWidget(row)
         lay.addWidget(c2)
@@ -116,7 +118,9 @@ class SettingsView(QWidget):
             (SettingRow(t("opt_min_windscribe"), t("opt_min_windscribe_tip"), self.chk_min_ws, c3), self.chk_min_ws, "opt_min_windscribe", "opt_min_windscribe_tip"),
             (SettingRow(t("opt_tray"), t("opt_tray_tip"), self.chk_tray, c3), self.chk_tray, "opt_tray", "opt_tray_tip"),
         ]
-        for row, sw, _k1, _k2 in self._conn_rows:
+        for i, (row, sw, _k1, _k2) in enumerate(self._conn_rows):
+            if i > 0:
+                c3_lay.addWidget(self._make_divider(c3))
             sw.toggled.connect(lambda on, s=sw: self._on_sw(s, on))
             c3_lay.addWidget(row)
         lay.addWidget(c3)
@@ -128,18 +132,21 @@ class SettingsView(QWidget):
         self.entry_timeout = QLineEdit("25", c4)
         self.entry_settle = QLineEdit("1", c4)
         self._timing_rows: list[tuple[SettingRow, str]] = []
-        for lkey, le in (
+        for i, (lkey, le) in enumerate((
             ("ping_host", self.entry_ping_host),
             ("pings_per_test", self.entry_ping_count),
             ("connect_timeout", self.entry_timeout),
             ("settle_delay", self.entry_settle),
-        ):
+        )):
+            if i > 0:
+                c4_lay.addWidget(self._make_divider(c4))
             le.setFixedWidth(120)
             le.editingFinished.connect(self._emit_settings)
             row = SettingRow(t(lkey), "", le, c4)
             c4_lay.addWidget(row)
             self._timing_rows.append((row, lkey))
 
+        c4_lay.addWidget(self._make_divider(c4))
         cli_wrap = QWidget(c4)
         cw_lay = QHBoxLayout(cli_wrap)
         cw_lay.setContentsMargins(0, 0, 0, 0)
@@ -147,14 +154,16 @@ class SettingsView(QWidget):
         self.entry_cli = QLineEdit(cli_wrap)
         self.entry_cli.setMinimumWidth(220)
         self.entry_cli.editingFinished.connect(self._emit_settings)
-        self._btn_browse_cli = QPushButton(esc_amp(t("browse")), cli_wrap)
+        self._btn_browse_cli = ActionButton(esc_amp(t("browse")), "folder", palette.TEXT_2, 14, cli_wrap)
+        self._btn_browse_cli.setFixedHeight(30)
         self._btn_browse_cli.clicked.connect(self.browseCliRequested.emit)
         cw_lay.addWidget(self.entry_cli, 1)
         cw_lay.addWidget(self._btn_browse_cli)
         self._row_cli = SettingRow("Windscribe CLI", "", cli_wrap, c4)
         c4_lay.addWidget(self._row_cli)
 
-        self.combo_workers = QComboBox(c4)
+        c4_lay.addWidget(self._make_divider(c4))
+        self.combo_workers = VelvetComboBox(palette.MUTED, palette.DIM, c4)
         self.combo_workers.setFixedWidth(120)
         for n in (1, 2, 3, 4):
             self.combo_workers.addItem(str(n), n)
@@ -196,13 +205,24 @@ class SettingsView(QWidget):
         cl.addWidget(lbl)
         return card, cl, lbl
 
+    def _make_divider(self, parent: QWidget) -> QFrame:
+        line = QFrame(parent)
+        line.setFrameShape(QFrame.Shape.HLine)
+        line.setFixedHeight(1)
+        line.setStyleSheet(f"background-color: {self._palette.BORDER}; border: none;")
+        self._dividers.append(line)
+        return line
+
     def apply_palette(self, pal: ThemePalette) -> None:
         self._palette = pal
         self.lang_seg.apply_palette(pal)
+        self.combo_theme.apply_palette(pal)
+        self.combo_workers.apply_palette(pal)
         for sw in self._switches:
             sw.apply_palette(pal)
-        self._btn_browse_cli.setIcon(vector_icon("folder", pal.TEXT_2, 14))
-        self._btn_browse_cli.setIconSize(QSize(14, 14))
+        for div in self._dividers:
+            div.setStyleSheet(f"background-color: {pal.BORDER}; border: none;")
+        self._btn_browse_cli.set_vector_icon("folder", pal.TEXT_2, 14)
 
     def is_docker_ready(self) -> bool:
         return self._docker_ok

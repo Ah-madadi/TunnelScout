@@ -361,6 +361,12 @@ def build_qss(p: ThemePalette, lang: str = "") -> str:
         background-color: {p.HOVER};
         border-color: {p.ACCENT_LINE};
     }}
+    QPushButton:pressed {{
+        background-color: {p.DEEP};
+    }}
+    QPushButton:focus {{
+        border-color: {p.ACCENT_LINE};
+    }}
     QPushButton:disabled {{
         color: {p.DIM};
         border-color: {p.BORDER};
@@ -478,9 +484,15 @@ def build_qss(p: ThemePalette, lang: str = "") -> str:
         selection-color: {p.TEXT};
         outline: 0;
     }}
+    QTableView:focus, QTreeView:focus {{
+        border: 1px solid {p.ACCENT_LINE};
+    }}
     QTableView::item, QTreeView::item {{
         padding: 4px 5px;
         border-bottom: 1px solid {p.BORDER};
+    }}
+    QTableView::item:hover {{
+        background: transparent;
     }}
     QHeaderView::section {{
         background-color: {p.DEEP};

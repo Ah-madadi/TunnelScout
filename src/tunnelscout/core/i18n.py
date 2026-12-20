@@ -592,6 +592,31 @@ STRINGS: dict[str, dict[str, str]] = {
         "fa": "مرتب‌سازی بر اساس رتبهٔ هوشمند (سرعت، اتلاف، پینگ). برای لغو مرتب‌سازی دستی کلیک کنید.",
         "ru": "Сортировка по умному рейтингу (скорость, потери, пинг). Нажмите для сброса.",
     },
+    "stat_connected_tip": {
+        "en": "Click to filter Results to connected routes",
+        "fa": "برای نمایش فقط مسیرهای متصل در نتایج کلیک کنید",
+        "ru": "Нажмите, чтобы показать только успешные маршруты",
+    },
+    "stat_failed_tip": {
+        "en": "Click to filter Results to failed routes",
+        "fa": "برای نمایش فقط مسیرهای ناموفق در نتایج کلیک کنید",
+        "ru": "Нажмите, чтобы показать только неудачные маршруты",
+    },
+    "stat_best_tip": {
+        "en": "Click to open Best routes ranked by Smart Rank",
+        "fa": "برای رفتن به تب بهترین مسیرها کلیک کنید",
+        "ru": "Нажмите, чтобы открыть лучшие маршруты",
+    },
+    "log_search_ph": {
+        "en": "Search log...",
+        "fa": "جستجو در گزارش...",
+        "ru": "Поиск в журнале...",
+    },
+    "log_filter_errors": {
+        "en": "Errors",
+        "fa": "خطاها",
+        "ru": "Ошибки",
+    },
 
     # --- Feedback ---
     "feedback_btn": {"en": "Feedback", "fa": "ارسال نظر", "ru": "Отзыв"},

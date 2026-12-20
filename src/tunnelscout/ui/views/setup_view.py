@@ -6,7 +6,6 @@ from typing import Any
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -18,7 +17,7 @@ from PySide6.QtWidgets import (
 
 from tunnelscout.core.i18n import t
 from tunnelscout.ui.theme import ThemePalette
-from tunnelscout.ui.widgets.controls import ActionButton, SettingRow, ToggleSwitch, esc_amp
+from tunnelscout.ui.widgets.controls import ActionButton, SettingRow, ToggleSwitch, VelvetComboBox, esc_amp
 from tunnelscout.ui.widgets.insights_panel import InsightsPanel
 from tunnelscout.ui.widgets.protocol_list import ProtocolPriorityList
 
@@ -88,7 +87,7 @@ class SetupView(QWidget):
 
         p_row = QHBoxLayout()
         p_row.setSpacing(8)
-        self.combo_profiles = QComboBox(prof_card)
+        self.combo_profiles = VelvetComboBox(palette.MUTED, palette.DIM, prof_card)
         self.combo_profiles.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.combo_profiles.currentTextChanged.connect(self._on_profile_pick)
 
@@ -206,6 +205,7 @@ class SetupView(QWidget):
 
     def apply_palette(self, pal: ThemePalette) -> None:
         self._palette = pal
+        self.combo_profiles.apply_palette(pal)
         self.insights.apply_palette(pal)
         self.protocol_list.apply_palette(pal)
         self.chk_filter_favs.apply_palette(pal)

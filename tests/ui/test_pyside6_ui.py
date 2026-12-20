@@ -465,3 +465,77 @@ def test_collapsed_sidebar_dot_centering_vector_star_and_referral_card(qtbot, tm
         assert sv.combo_workers.currentData() == 1
     finally:
         win._shutdown()
+
+
+def test_v2_ui_polish_stats_click_log_filter_hover_table_and_combos(qtbot, tmp_path):
+    from tunnelscout.ui.widgets.controls import VelvetComboBox
+
+    win = _make_window(qtbot, tmp_path)
+    try:
+        win.resize(1240, 800)
+        win.show()
+        rows = [
+            {
+                "city": "Frankfurt",
+                "node": "Castle",
+                "country": "Germany",
+                "proto": "stealth",
+                "port": 443,
+                "status": "SUCCESS",
+                "duration": 8.0,
+                "ping": 110.0,
+                "loss": 0.0,
+                "speed_mbps": 15.0,
+            },
+            {
+                "city": "Paris",
+                "node": "Seine",
+                "country": "France",
+                "proto": "udp",
+                "port": 53,
+                "status": "FAILURE",
+                "duration": 20.0,
+                "ping": None,
+                "loss": None,
+                "speed_mbps": None,
+            },
+        ]
+        for r in rows:
+            win._on_result_added(r)
+
+        # StatsStrip click-to-filter and jump to Best routes
+        win.stats_strip.cellClicked.emit("stat_connected")
+        assert win.results_view.proxy.rowCount() == 1
+        assert "Frankfurt" in str(win.results_view.proxy.index(0, 0).data())
+        win.stats_strip.cellClicked.emit("stat_failed")
+        assert win.results_view.proxy.rowCount() == 1
+        assert "Paris" in str(win.results_view.proxy.index(0, 0).data())
+        win.stats_strip.cellClicked.emit("stat_best")
+        assert win.tab_bar.currentIndex() == 1
+
+        # HoverTableView hover row state updates cleanly
+        win.results_view.table._set_hovered_row(0)
+        assert win.results_view.table.hovered_row() == 0
+        assert win.results_view.table.property("hoveredRow") == 0
+
+        # VelvetComboBox unified across Setup, Settings, and Network scope
+        assert isinstance(win.setup_view.combo_profiles, VelvetComboBox)
+        assert isinstance(win.settings_view.combo_theme, VelvetComboBox)
+        assert isinstance(win.settings_view.combo_workers, VelvetComboBox)
+        assert isinstance(win.network_scope._combo, VelvetComboBox)
+
+        # LogView live search and Errors filter
+        win.log_view.append_line("Connected to Frankfurt", "SUCCESS")
+        win.log_view.append_line("Timeout on Paris", "FAILURE")
+        win.log_view._on_filter("errors")
+        txt_err = win.log_view.txt.toPlainText()
+        assert "Timeout on Paris" in txt_err
+        assert "Connected to Frankfurt" not in txt_err
+        win.log_view._on_filter("all")
+        win.log_view.entry_search.setText("frankfurt")
+        assert "Connected to Frankfurt" in win.log_view.txt.toPlainText()
+        assert "Timeout on Paris" not in win.log_view.txt.toPlainText()
+        win.log_view.clear_log()
+        assert win.log_view.txt.toPlainText() == ""
+    finally:
+        win._shutdown()

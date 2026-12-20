@@ -393,6 +393,7 @@ class MainWindow(QMainWindow):
         self._tour_overlay.finished.connect(lambda: self.switch_page(0))
 
         self.tab_bar.currentChanged.connect(self._on_tab_changed)
+        self.stats_strip.cellClicked.connect(self._on_stat_cell_clicked)
 
         self.setup_view.saveProfileRequested.connect(self.prompt_save_profile)
         self.setup_view.loadProfileRequested.connect(self.load_profile)
@@ -489,6 +490,17 @@ class MainWindow(QMainWindow):
     def _on_tab_changed(self, idx: int) -> None:
         self.tab_stack.setCurrentIndex(idx)
         self.toolbar_stack.setCurrentIndex(idx)
+
+    def _on_stat_cell_clicked(self, key: str) -> None:
+        self.switch_page(0)
+        if key == "stat_connected":
+            self.tab_bar.setCurrentIndex(0, emit=True)
+            self.results_view.set_status_filter("connected")
+        elif key == "stat_failed":
+            self.tab_bar.setCurrentIndex(0, emit=True)
+            self.results_view.set_status_filter("failed")
+        elif key == "stat_best":
+            self.tab_bar.setCurrentIndex(1, emit=True)
 
     def _load_initial_data(self) -> None:
         self._apply_settings_to_ui(self.config_data.get("last_settings", {}))

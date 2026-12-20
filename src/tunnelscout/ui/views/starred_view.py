@@ -13,13 +13,12 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMenu,
-    QTableView,
     QVBoxLayout,
     QWidget,
 )
 
 from tunnelscout.core.i18n import t
-from tunnelscout.ui.delegates.status_delegate import StatusDotDelegate
+from tunnelscout.ui.delegates.status_delegate import HoverTableView, RouteCellDelegate, RowHoverDelegate, StatusDotDelegate
 from tunnelscout.ui.models.starred_model import STARRED_COL_KEYS, StarredFilterProxyModel, StarredTableModel
 from tunnelscout.ui.theme import THEMES, ThemePalette
 from tunnelscout.ui.widgets.controls import ActionButton, esc_amp
@@ -107,7 +106,7 @@ class StarredView(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(6)
 
-        self.table = QTableView(self)
+        self.table = HoverTableView(self)
         self.table.setModel(self.proxy)
         self.table.setShowGrid(False)
         self.table.setAlternatingRowColors(True)
@@ -116,13 +115,19 @@ class StarredView(QWidget):
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.table.verticalHeader().setVisible(False)
+        self.table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
         self.table.verticalHeader().setDefaultSectionSize(34)
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._open_context_menu)
         self.table.doubleClicked.connect(self._on_double_click)
+        self.table.activateRequested.connect(self._on_activate_selected)
 
-        delegate = StatusDotDelegate(self.table)
-        self.table.setItemDelegateForColumn(STARRED_COL_KEYS.index("location"), delegate)
+        self._row_hover_delegate = RowHoverDelegate(self.table, self._palette)
+        self.table.setItemDelegate(self._row_hover_delegate)
+        self._dot_delegate = StatusDotDelegate(self.table, self._palette)
+        self.table.setItemDelegateForColumn(STARRED_COL_KEYS.index("location"), self._dot_delegate)
+        self._route_delegate = RouteCellDelegate(self.table, self._palette)
+        self.table.setItemDelegateForColumn(STARRED_COL_KEYS.index("route"), self._route_delegate)
 
         hdr = self.table.horizontalHeader()
         hdr.setSectionsClickable(True)
@@ -130,7 +135,7 @@ class StarredView(QWidget):
         hdr.setMinimumSectionSize(44)
         hdr.sectionClicked.connect(self._on_header_click)
         hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        col_widths = {1: 132, 2: 114, 3: 116, 4: 74, 5: 58, 6: 96, 7: 102}
+        col_widths = {1: 128, 2: 140, 3: 108, 4: 74, 5: 56, 6: 92, 7: 96}
         for c, w in col_widths.items():
             hdr.setSectionResizeMode(c, QHeaderView.ResizeMode.Interactive)
             self.table.setColumnWidth(c, w)
@@ -150,6 +155,9 @@ class StarredView(QWidget):
 
     def apply_palette(self, pal: ThemePalette) -> None:
         self._palette = pal
+        self._row_hover_delegate.apply_palette(pal)
+        self._dot_delegate.apply_palette(pal)
+        self._route_delegate.apply_palette(pal)
         self.btn_reset_sort.set_vector_icon("zap", pal.CHIP_TEXT, 12)
         self.btn_connect_best.set_vector_icon("play", pal.ON_ACCENT, 14)
         self.btn_test_starred.set_vector_icon("refresh", pal.TEXT_2, 14)
@@ -229,6 +237,13 @@ class StarredView(QWidget):
         self._lbl_empty.setVisible(not has_visible)
         if not has_visible:
             self._lbl_empty.setText(t("empty_filter") if self._model.rowCount() > 0 else t("starred_empty"))
+
+    def _on_activate_selected(self) -> None:
+        if self._running:
+            return
+        sel = self.selected_rows()
+        if sel:
+            self.connectRequested.emit(sel[0])
 
     def _on_double_click(self, idx) -> None:
         if self._running:

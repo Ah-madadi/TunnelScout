@@ -18,6 +18,7 @@ from PySide6.QtGui import QColor, QFont, QFontMetricsF, QIcon, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractButton,
     QCheckBox,
+    QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -312,8 +313,61 @@ class VelvetCheckBox(QCheckBox):
         painter.end()
 
 
+class _StatCell(QWidget):
+    """Lightweight KPI cell with optional hover surface and click action."""
+
+    clicked = Signal(str)
+
+    def __init__(self, key: str, interactive: bool, palette: ThemePalette, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._key = key
+        self._interactive = interactive
+        self._palette = palette
+        self._hovered = False
+        if interactive:
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def apply_palette(self, pal: ThemePalette) -> None:
+        self._palette = pal
+        self.update()
+
+    def enterEvent(self, event) -> None:
+        if self._interactive:
+            self._hovered = True
+            self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        if self._interactive:
+            self._hovered = False
+            self.update()
+        super().leaveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if self._interactive and event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit(self._key)
+        super().mouseReleaseEvent(event)
+
+    def paintEvent(self, _event) -> None:
+        if self._interactive and self._hovered:
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(self._palette.HOVER))
+            painter.drawRoundedRect(QRectF(2.0, 0.0, max(0.0, self.width() - 4.0), float(self.height())), 8.0, 8.0)
+            painter.end()
+
+
 class StatsStrip(QFrame):
-    """5-column live KPI strip with crisp vertical hairline dividers."""
+    """5-column live KPI strip with crisp vertical hairline dividers and clickable filter cells."""
+
+    cellClicked = Signal(str)
+
+    _INTERACTIVE_TIPS: dict[str, str] = {
+        "stat_connected": "stat_connected_tip",
+        "stat_failed": "stat_failed_tip",
+        "stat_best": "stat_best_tip",
+    }
 
     def __init__(self, palette: ThemePalette, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -322,16 +376,21 @@ class StatsStrip(QFrame):
         self.setMaximumHeight(66)
 
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(16, 10, 16, 10)
+        lay.setContentsMargins(12, 8, 12, 8)
         lay.setSpacing(0)
 
         self._cells: dict[str, tuple[QLabel, QLabel]] = {}
+        self._cell_widgets: list[_StatCell] = []
         self._dividers: list[QFrame] = []
         keys = ("stat_connected", "stat_failed", "stat_rate", "stat_best", "stat_avg")
         for idx, key in enumerate(keys):
-            cell = QWidget(self)
+            interactive = key in self._INTERACTIVE_TIPS
+            cell = _StatCell(key, interactive, palette, self)
+            if interactive:
+                cell.setToolTip(t(self._INTERACTIVE_TIPS[key]))
+                cell.clicked.connect(self.cellClicked.emit)
             col = QVBoxLayout(cell)
-            col.setContentsMargins(12 if idx > 0 else 2, 0, 12, 0)
+            col.setContentsMargins(12, 2, 12, 2)
             col.setSpacing(2)
             lbl_k = QLabel(t(key), cell)
             lbl_k.setProperty("role", "muted")
@@ -343,6 +402,7 @@ class StatsStrip(QFrame):
             col.addWidget(lbl_v)
             lay.addWidget(cell, 1)
             self._cells[key] = (lbl_k, lbl_v)
+            self._cell_widgets.append(cell)
 
             if idx < len(keys) - 1:
                 div = QFrame(self)
@@ -355,6 +415,8 @@ class StatsStrip(QFrame):
 
     def apply_palette(self, pal: ThemePalette) -> None:
         self._palette = pal
+        for cell in self._cell_widgets:
+            cell.apply_palette(pal)
         self._cells["stat_connected"][1].setStyleSheet(f"font-size: 16.5px; font-weight: 700; color: {pal.GOOD};")
         self._cells["stat_failed"][1].setStyleSheet(f"font-size: 16.5px; font-weight: 700; color: {pal.BAD};")
         self._cells["stat_rate"][1].setStyleSheet(f"font-size: 16.5px; font-weight: 700; color: {pal.ACCENT};")
@@ -384,6 +446,9 @@ class StatsStrip(QFrame):
     def retranslate(self) -> None:
         for key, (lbl_k, _) in self._cells.items():
             lbl_k.setText(t(key))
+        for cell in self._cell_widgets:
+            if cell._key in self._INTERACTIVE_TIPS:
+                cell.setToolTip(t(self._INTERACTIVE_TIPS[cell._key]))
 
 
 class _SegButton(QPushButton):
@@ -717,7 +782,8 @@ class ActionButton(QPushButton):
         iw = float(self._icon_size) if has_icon else 0.0
         total_w = iw + gap + tw
         start_x = (float(self.width()) - total_w) / 2.0
-        cy = optical_text_cy(0.0, float(self.height()), self.font())
+        press_dy = 1.0 if (self.isDown() and enabled and not is_reduced_motion()) else 0.0
+        cy = optical_text_cy(0.0, float(self.height()), self.font()) + press_dy
         iy = cy - iw / 2.0
         is_rtl = self.layoutDirection() == Qt.LayoutDirection.RightToLeft
 
@@ -725,7 +791,7 @@ class ActionButton(QPushButton):
             pm = vector_pixmap(self._icon_name, icon_hex, size=self._icon_size, dpr=2.0)
             if not txt:
                 ix = (float(self.width()) - iw) / 2.0
-                sp.drawPixmap(QPointF(ix, (float(self.height()) - iw) / 2.0), pm)
+                sp.drawPixmap(QPointF(ix, (float(self.height()) - iw) / 2.0 + press_dy), pm)
                 sp.restore()
                 sp.end()
                 return
@@ -742,7 +808,39 @@ class ActionButton(QPushButton):
         if txt:
             sp.setFont(self.font())
             sp.setPen(fg)
-            trect = QRectF(tx, 0.0, tw + 2.0, float(self.height()))
+            trect = QRectF(tx, press_dy, tw + 2.0, float(self.height()))
             sp.drawText(trect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, txt)
         sp.restore()
         sp.end()
+
+
+class VelvetComboBox(QComboBox):
+    """QComboBox with a crisp vector chevron aligned for both LTR and RTL and dimmed when disabled."""
+
+    def __init__(self, chevron_hex: str = "#A39C92", disabled_hex: str = "#6B6763", parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._chevron_hex = chevron_hex
+        self._disabled_hex = disabled_hex
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def set_chevron_color(self, color_hex: str, disabled_hex: str | None = None) -> None:
+        self._chevron_hex = color_hex
+        if disabled_hex is not None:
+            self._disabled_hex = disabled_hex
+        self.update()
+
+    def apply_palette(self, pal: ThemePalette) -> None:
+        self.set_chevron_color(pal.MUTED, pal.DIM)
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        col = self._chevron_hex if self.isEnabled() else self._disabled_hex
+        pm = vector_pixmap("chevron_down", col, size=12, dpr=2.0)
+        is_rtl = self.layoutDirection() == Qt.LayoutDirection.RightToLeft
+        x = 9.0 if is_rtl else float(self.width()) - 21.0
+        y = (float(self.height()) - 12.0) / 2.0
+        painter.drawPixmap(QPointF(x, y), pm)
+        painter.end()

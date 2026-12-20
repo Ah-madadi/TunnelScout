@@ -2,37 +2,13 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPointF, QSize, Qt, Signal
-from PySide6.QtGui import QPainter
+from PySide6.QtCore import QSize, Signal
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QPushButton, QSizePolicy, QWidget
 
 from tunnelscout.core.i18n import t
-from tunnelscout.ui.icons import vector_icon, vector_pixmap
+from tunnelscout.ui.icons import vector_icon
 from tunnelscout.ui.theme import THEMES, ThemePalette
-
-
-class _ChevronComboBox(QComboBox):
-    """QComboBox with a crisp vector chevron aligned for both LTR and RTL."""
-
-    def __init__(self, chevron_hex: str, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self._chevron_hex = chevron_hex
-
-    def set_chevron_color(self, color_hex: str) -> None:
-        self._chevron_hex = color_hex
-        self.update()
-
-    def paintEvent(self, event) -> None:
-        super().paintEvent(event)
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-        pm = vector_pixmap("chevron_down", self._chevron_hex, size=12, dpr=2.0)
-        is_rtl = self.layoutDirection() == Qt.LayoutDirection.RightToLeft
-        x = 9.0 if is_rtl else float(self.width()) - 21.0
-        y = (float(self.height()) - 12.0) / 2.0
-        painter.drawPixmap(QPointF(x, y), pm)
-        painter.end()
+from tunnelscout.ui.widgets.controls import VelvetComboBox
 
 
 class NetworkScopeWidget(QWidget):
@@ -52,7 +28,7 @@ class NetworkScopeWidget(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(6)
 
-        self._combo = _ChevronComboBox(self._palette.MUTED, self)
+        self._combo = VelvetComboBox(self._palette.MUTED, self._palette.DIM, self)
         self._combo.setToolTip(t("net_scope_tip"))
         self._combo.setAccessibleName(t("net_manage_title"))
         self._combo.setMinimumWidth(164)
@@ -77,7 +53,7 @@ class NetworkScopeWidget(QWidget):
 
     def apply_palette(self, pal: ThemePalette) -> None:
         self._palette = pal
-        self._combo.set_chevron_color(pal.MUTED)
+        self._combo.apply_palette(pal)
         self._btn_manage.setIcon(vector_icon("sliders", pal.TEXT_2, 15))
         self._btn_manage.setIconSize(QSize(15, 15))
 

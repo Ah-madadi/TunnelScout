@@ -13,14 +13,13 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMenu,
-    QTableView,
     QVBoxLayout,
     QWidget,
 )
 
 from tunnelscout.core.config import route_key
 from tunnelscout.core.i18n import t
-from tunnelscout.ui.delegates.status_delegate import StatusDotDelegate
+from tunnelscout.ui.delegates.status_delegate import HoverTableView, RouteCellDelegate, RowHoverDelegate, StatusDotDelegate
 from tunnelscout.ui.models.results_model import COL_KEYS, ResultsTableModel, RouteFilterProxyModel
 from tunnelscout.ui.theme import THEMES, ThemePalette
 from tunnelscout.ui.widgets.controls import ActionButton, SegmentedControl, VelvetCheckBox, esc_amp
@@ -100,7 +99,7 @@ class ResultsView(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(6)
 
-        self.table = QTableView(self)
+        self.table = HoverTableView(self)
         self.table.setModel(self.proxy)
         self.table.setShowGrid(False)
         self.table.setAlternatingRowColors(True)
@@ -110,13 +109,20 @@ class ResultsView(QWidget):
         self.table.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.table.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.table.verticalHeader().setVisible(False)
+        self.table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
         self.table.verticalHeader().setDefaultSectionSize(34)
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._open_context_menu)
         self.table.doubleClicked.connect(self._on_double_click)
+        self.table.activateRequested.connect(self._on_activate_selected)
+        self.table.starShortcutRequested.connect(self._on_star_selected)
 
-        delegate = StatusDotDelegate(self.table)
-        self.table.setItemDelegateForColumn(COL_KEYS.index("location"), delegate)
+        self._row_hover_delegate = RowHoverDelegate(self.table, self._palette)
+        self.table.setItemDelegate(self._row_hover_delegate)
+        self._dot_delegate = StatusDotDelegate(self.table, self._palette)
+        self.table.setItemDelegateForColumn(COL_KEYS.index("location"), self._dot_delegate)
+        self._route_delegate = RouteCellDelegate(self.table, self._palette)
+        self.table.setItemDelegateForColumn(COL_KEYS.index("route"), self._route_delegate)
 
         hdr = self.table.horizontalHeader()
         hdr.setSectionsClickable(True)
@@ -124,7 +130,7 @@ class ResultsView(QWidget):
         hdr.setMinimumSectionSize(44)
         hdr.sectionClicked.connect(self._on_header_click)
         hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        col_widths = {1: 132, 2: 114, 3: 116, 4: 72, 5: 74, 6: 58, 7: 96, 8: 102}
+        col_widths = {1: 128, 2: 140, 3: 108, 4: 70, 5: 74, 6: 56, 7: 92, 8: 96}
         for c, w in col_widths.items():
             hdr.setSectionResizeMode(c, QHeaderView.ResizeMode.Interactive)
             self.table.setColumnWidth(c, w)
@@ -146,6 +152,9 @@ class ResultsView(QWidget):
 
     def apply_palette(self, pal: ThemePalette) -> None:
         self._palette = pal
+        self._row_hover_delegate.apply_palette(pal)
+        self._dot_delegate.apply_palette(pal)
+        self._route_delegate.apply_palette(pal)
         self.btn_reset_sort.set_vector_icon("zap", pal.CHIP_TEXT, 12)
         if self.filter_seg is not None:
             self.filter_seg.apply_palette(pal)
@@ -200,9 +209,28 @@ class ResultsView(QWidget):
         self.proxy.set_search_query(text)
         self._update_empty_state()
 
+    def set_status_filter(self, kind: str) -> None:
+        if self.filter_seg is not None:
+            self.filter_seg.set_active_key(kind, emit=False)
+        self._set_filter(kind)
+
     def _set_filter(self, kind: str) -> None:
         self.proxy.set_status_filter(kind)
         self._update_empty_state()
+
+    def _on_activate_selected(self) -> None:
+        if self._running:
+            return
+        sel = self.selected_rows()
+        if sel:
+            self.connectRequested.emit(sel[0])
+
+    def _on_star_selected(self) -> None:
+        sel = self.selected_rows()
+        if not sel:
+            return
+        all_starred = all(route_key(r) in self._starred_keys for r in sel)
+        self.starToggleRequested.emit(sel, not all_starred)
 
     def reset_to_smart_rank(self) -> None:
         self.proxy.reset_sort()
