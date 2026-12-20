@@ -18,7 +18,13 @@ from PySide6.QtWidgets import (
 )
 
 from tunnelscout.core.i18n import t
-from tunnelscout.ui.delegates.status_delegate import HoverTableView, RouteCellDelegate, RowHoverDelegate, StatusDotDelegate
+from tunnelscout.ui.delegates.status_delegate import (
+    HoverTableView,
+    RouteCellDelegate,
+    RowHoverDelegate,
+    SortableHeaderView,
+    StatusDotDelegate,
+)
 from tunnelscout.ui.models.starred_model import STARRED_COL_KEYS, StarredFilterProxyModel, StarredTableModel
 from tunnelscout.ui.theme import THEMES, ThemePalette
 from tunnelscout.ui.widgets.controls import ActionButton, esc_amp
@@ -87,15 +93,7 @@ class StarredView(QWidget):
         self.btn_import.setAccessibleName(t("import_starred"))
         self.btn_import.clicked.connect(self.importRequested.emit)
 
-        self.btn_reset_sort = ActionButton(esc_amp(t("smart_rank_btn")), "zap", self._palette.CHIP_TEXT, 12, self.toolbar)
-        self.btn_reset_sort.setProperty("variant", "pill")
-        self.btn_reset_sort.setFixedHeight(28)
-        self.btn_reset_sort.setToolTip(t("smart_rank_tip"))
-        self.btn_reset_sort.setVisible(False)
-        self.btn_reset_sort.clicked.connect(self.reset_to_smart_rank)
-
         bar.addWidget(self.entry_search, 1)
-        bar.addWidget(self.btn_reset_sort)
         bar.addWidget(self.btn_connect_best)
         bar.addWidget(self.btn_test_starred)
         bar.addWidget(self.btn_sync_ws)
@@ -114,6 +112,7 @@ class StarredView(QWidget):
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
         self.table.verticalHeader().setVisible(False)
         self.table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
         self.table.verticalHeader().setDefaultSectionSize(34)
@@ -129,16 +128,17 @@ class StarredView(QWidget):
         self._route_delegate = RouteCellDelegate(self.table, self._palette)
         self.table.setItemDelegateForColumn(STARRED_COL_KEYS.index("route"), self._route_delegate)
 
-        hdr = self.table.horizontalHeader()
-        hdr.setSectionsClickable(True)
-        hdr.setStretchLastSection(False)
+        self._compact_cols: bool | None = None
+        hdr = SortableHeaderView(Qt.Orientation.Horizontal, self.table, self._palette)
+        hdr.setToolTip(t("sort_header_tip"))
         hdr.setMinimumSectionSize(44)
-        hdr.sectionClicked.connect(self._on_header_click)
+        hdr.sectionSortClicked.connect(self._on_header_click)
+        self.table.setHorizontalHeader(hdr)
+        self._header = hdr
         hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        col_widths = {1: 128, 2: 140, 3: 108, 4: 74, 5: 56, 6: 92, 7: 96}
-        for c, w in col_widths.items():
+        for c in range(1, len(STARRED_COL_KEYS)):
             hdr.setSectionResizeMode(c, QHeaderView.ResizeMode.Interactive)
-            self.table.setColumnWidth(c, w)
+        self._sync_column_widths()
         root.addWidget(self.table, 1)
         self.apply_palette(self._palette)
 
@@ -153,12 +153,30 @@ class StarredView(QWidget):
         self.proxy.rowsRemoved.connect(self._update_empty_state)
         self._update_empty_state()
 
+    def _sync_column_widths(self) -> None:
+        compact = self.table.width() > 0 and self.table.width() < 860
+        if compact == self._compact_cols:
+            return
+        self._compact_cols = compact
+        tested_idx = STARRED_COL_KEYS.index("tested")
+        self.table.setColumnHidden(tested_idx, compact)
+        if compact:
+            col_widths = {1: 102, 2: 120, 3: 88, 4: 66, 5: 52, 6: 78}
+        else:
+            col_widths = {1: 126, 2: 138, 3: 108, 4: 76, 5: 64, 6: 92, 7: 98}
+        for c, w in col_widths.items():
+            self.table.setColumnWidth(c, w)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._sync_column_widths()
+
     def apply_palette(self, pal: ThemePalette) -> None:
         self._palette = pal
+        self._header.apply_palette(pal)
         self._row_hover_delegate.apply_palette(pal)
         self._dot_delegate.apply_palette(pal)
         self._route_delegate.apply_palette(pal)
-        self.btn_reset_sort.set_vector_icon("zap", pal.CHIP_TEXT, 12)
         self.btn_connect_best.set_vector_icon("play", pal.ON_ACCENT, 14)
         self.btn_test_starred.set_vector_icon("refresh", pal.TEXT_2, 14)
         self.btn_sync_ws.set_vector_icon("globe", pal.TEXT_2, 14)
@@ -199,8 +217,7 @@ class StarredView(QWidget):
     def retranslate(self) -> None:
         self.entry_search.setPlaceholderText(t("search_results"))
         self.entry_search.setToolTip(t("search_tip"))
-        self.btn_reset_sort.setText(esc_amp(t("smart_rank_btn")))
-        self.btn_reset_sort.setToolTip(t("smart_rank_tip"))
+        self._header.setToolTip(t("sort_header_tip"))
         self.btn_connect_best.setText(esc_amp(t("connect_best")))
         self.btn_connect_best.setToolTip(t("connect_best_tip"))
         self.btn_test_starred.setText(esc_amp(t("test_starred")))
@@ -219,17 +236,11 @@ class StarredView(QWidget):
 
     def reset_to_smart_rank(self) -> None:
         self.proxy.reset_sort()
-        hdr = self.table.horizontalHeader()
-        hdr.setSortIndicatorShown(False)
-        self.btn_reset_sort.setVisible(False)
+        self._header.set_sort_specs(STARRED_COL_KEYS, [])
 
-    def _on_header_click(self, col: int) -> None:
-        sort_col, order = self.proxy.cycle_sort(col)
-        hdr = self.table.horizontalHeader()
-        hdr.setSortIndicatorShown(sort_col >= 0)
-        if sort_col >= 0:
-            hdr.setSortIndicator(sort_col, order)
-        self.btn_reset_sort.setVisible(sort_col >= 0)
+    def _on_header_click(self, col: int, shift: bool = False) -> None:
+        self.proxy.cycle_sort(col, shift=shift)
+        self._header.set_sort_specs(STARRED_COL_KEYS, self.proxy.sort_specs())
 
     def _update_empty_state(self) -> None:
         has_visible = self.proxy.rowCount() > 0

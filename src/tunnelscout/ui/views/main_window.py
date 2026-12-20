@@ -10,10 +10,11 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from PySide6.QtCore import QObject, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QCloseEvent, QDesktopServices, QKeyEvent
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QCloseEvent, QDesktopServices, QFontMetricsF, QKeyEvent
 from PySide6.QtWidgets import (
     QApplication,
+    QBoxLayout,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -141,7 +142,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(APP_NAME)
         self.setWindowIcon(app_icon(paths.assets_dir))
         self.resize(1240, 820)
-        self.setMinimumSize(940, 620)
+        self.setMinimumSize(1040, 640)
         self._apply_direction()
 
         self._async = _AsyncSignalHelper(self)
@@ -174,6 +175,11 @@ class MainWindow(QMainWindow):
         self._last_wd_log_offset = self.backend.read_client_log_offset()
         self._last_firewall_state: bool | None = None
         self._poll_disconnect_streak = 0
+        self._poll_in_flight = False
+        self._last_poll_ts = 0.0
+        self._connected_pill_full = ""
+        self._compact_chrome: bool | None = None
+        self._active_update_dlg: UpdateDialog | None = None
         self._scope_summary_line = ""
         self._remaining_tests = 0
 
@@ -206,7 +212,7 @@ class MainWindow(QMainWindow):
 
         self._poll_timer = QTimer(self)
         self._poll_timer.timeout.connect(self._on_poll_tick)
-        self._poll_timer.start(15000)
+        self._poll_timer.start(4000)
 
         if start_minimized and self.tray.is_supported():
             QTimer.singleShot(0, self.hide)
@@ -273,6 +279,7 @@ class MainWindow(QMainWindow):
 
         self._btn_connected_pill = QPushButton("", self._top_bar)
         self._btn_connected_pill.setProperty("variant", "good")
+        self._btn_connected_pill.setMaximumWidth(185)
         self._btn_connected_pill.setVisible(False)
         self._btn_connected_pill.clicked.connect(self._on_connected_pill_clicked)
         hdr.addWidget(self._btn_connected_pill)
@@ -321,8 +328,9 @@ class MainWindow(QMainWindow):
         self.stats_strip = StatsStrip(pal, dash)
         dash_lay.addWidget(self.stats_strip)
 
-        bar_row = QHBoxLayout()
-        bar_row.setSpacing(12)
+        self._bar_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self._bar_layout.setContentsMargins(0, 0, 0, 0)
+        self._bar_layout.setSpacing(10)
         self.tab_bar = SegmentedControl(
             pal,
             dash,
@@ -348,9 +356,9 @@ class MainWindow(QMainWindow):
             self.tab_stack.addWidget(view)
             self.toolbar_stack.addWidget(view.toolbar)
 
-        bar_row.addWidget(self.tab_bar, 0)
-        bar_row.addWidget(self.toolbar_stack, 1)
-        dash_lay.addLayout(bar_row)
+        self._bar_layout.addWidget(self.tab_bar, 0)
+        self._bar_layout.addWidget(self.toolbar_stack, 1)
+        dash_lay.addLayout(self._bar_layout)
         dash_lay.addWidget(self.tab_stack, 1)
 
         # Pages 1..2
@@ -415,7 +423,9 @@ class MainWindow(QMainWindow):
         self.settings_view.watchdogToggled.connect(self._on_watchdog_toggled)
         self.settings_view.qualityToggled.connect(self._on_quality_toggled)
         self.settings_view.trayToggled.connect(lambda on: self.tray.set_visible(on))
-        self.settings_view.reducedMotionToggled.connect(set_reduced_motion)
+        self.settings_view.reducedMotionToggled.connect(self._on_reduced_motion_toggled)
+        self.settings_view.checkUpdatesRequested.connect(self.handle_update_pill_click)
+        self.settings_view.openReleasesRequested.connect(lambda: QDesktopServices.openUrl(QUrl(RELEASES_PAGE_URL)))
 
         self.btn_quick.clicked.connect(self.start_quick_find)
         self.btn_start.clicked.connect(self.start_manual_run)
@@ -483,8 +493,49 @@ class MainWindow(QMainWindow):
         else:
             self._lbl_header_sub.setText("")
 
+    def _on_reduced_motion_toggled(self, on: bool) -> None:
+        set_reduced_motion(on)
+        self.hero.sync_motion_state()
+
+    def _sync_connected_pill_text(self) -> None:
+        if not self._connected_pill_full:
+            return
+        short = self._connected_pill_full.split(" · ", 1)[0]
+        fm = QFontMetricsF(self._btn_connected_pill.font())
+        max_px = 148 if not self._compact_chrome else 124
+        elided = fm.elidedText(short, Qt.TextElideMode.ElideRight, max_px)
+        self._btn_connected_pill.setText(f"●  {elided}")
+
+    def _sync_responsive_chrome(self, *, force: bool = False) -> None:
+        sidebar_w = 216 if self.nav.is_expanded() else 58
+        avail_w = self.width() - sidebar_w
+        compact = avail_w < 930
+        if not force and compact == self._compact_chrome:
+            return
+        self._compact_chrome = compact
+        # Note: Qt6 automatically mirrors QBoxLayout.LeftToRight when layoutDirection is RightToLeft.
+        self._bar_layout.setDirection(QBoxLayout.Direction.TopToBottom if compact else QBoxLayout.Direction.LeftToRight)
+        self._lbl_header_sub.setVisible(not compact)
+        if compact:
+            self.btn_disconnect.setText("")
+            self.btn_disconnect.setFixedWidth(36)
+            self.btn_start.set_reserved_texts((t("start"),))
+            self.btn_start.setText(esc_amp(t("start")))
+            tip_cnt = t("start_n", n=num(self._remaining_tests)) if self._remaining_tests > 0 else t("start")
+            self.btn_start.setToolTip(f"{tip_cnt} · {t('start_tip')}")
+        else:
+            self.btn_disconnect.setMinimumWidth(0)
+            self.btn_disconnect.setMaximumWidth(16777215)
+            self.btn_disconnect.setText(esc_amp(t("disconnect")))
+            self._sync_topbar_widths()
+            start_lbl = t("start_n", n=num(self._remaining_tests)) if self._remaining_tests > 0 else t("start")
+            self.btn_start.setText(esc_amp(start_lbl))
+            self.btn_start.setToolTip(t("start_tip"))
+        self._sync_connected_pill_text()
+
     def _on_nav_collapsed(self, expanded: bool) -> None:
         self.config_data["sidebar_open"] = expanded
+        self._sync_responsive_chrome(force=True)
         self.save_all_config()
 
     def _on_tab_changed(self, idx: int) -> None:
@@ -581,8 +632,21 @@ class MainWindow(QMainWindow):
             return
         super().keyPressEvent(event)
 
+    def changeEvent(self, event: QEvent) -> None:
+        super().changeEvent(event)
+        if (
+            event.type() == QEvent.Type.ActivationChange
+            and self.isActiveWindow()
+            and not self._disable_bg_io
+            and not self.runner.running
+            and (time.monotonic() - self._last_poll_ts) >= 1.2
+        ):
+            self._on_poll_tick()
+
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
+        if hasattr(self, "_bar_layout"):
+            self._sync_responsive_chrome()
         if hasattr(self, "toast"):
             self.toast.reposition()
 
@@ -778,6 +842,7 @@ class MainWindow(QMainWindow):
         self.btn_stop.setToolTip(t("stop_tip"))
         self.btn_disconnect.setText(esc_amp(t("disconnect")))
         self._sync_topbar_widths()
+        self._sync_responsive_chrome(force=True)
         self._update_scope_preview()
         self._refresh_cli_status()
         self._refresh_hero_and_insights()
@@ -835,7 +900,7 @@ class MainWindow(QMainWindow):
         self.setup_view.set_scope_summary(f"{summary}\n{math_str}")
         self._scope_summary_line = summary
         self._remaining_tests = remaining
-        self.btn_start.setText(esc_amp(t("start_n", n=num(remaining)) if remaining > 0 else t("start")))
+        self._sync_responsive_chrome(force=True)
         self._refresh_page_header()
 
     def open_location_picker(self) -> None:
@@ -1335,12 +1400,13 @@ class MainWindow(QMainWindow):
         self._connected_label = label
         self._active_route = route
         if label:
-            short = label.split(" · ", 1)[0]
-            self._btn_connected_pill.setText(f"●  {short}")
+            self._connected_pill_full = label
+            self._sync_connected_pill_text()
             self._btn_connected_pill.setToolTip(t("connected_chip", x=label))
             self._btn_connected_pill.setVisible(True)
             self.tray.update_tooltip(f"{APP_NAME} — {label}")
         else:
+            self._connected_pill_full = ""
             self._btn_connected_pill.setVisible(False)
             self.tray.update_tooltip(APP_NAME)
         self.nav.set_windscribe_status(bool(label), self._last_firewall_state, "", "")
@@ -1391,13 +1457,19 @@ class MainWindow(QMainWindow):
             self.show_toast(t("watchdog_exhausted"), "warn")
 
     def _on_poll_tick(self) -> None:
-        if self._disable_bg_io or self.runner.running:
+        if self._disable_bg_io or self.runner.running or self._poll_in_flight:
             return
-        self._poll_timer.setInterval(15000 if self.isVisible() else 30000)
+        self._poll_timer.setInterval(4000 if self.isVisible() else 12000)
+        self._poll_in_flight = True
+        self._last_poll_ts = time.monotonic()
 
         def work() -> None:
-            raw = self.backend.probe_status_raw(timeout=5.0)
-            parsed = diag.parse_cli_status(raw)
+            parsed: dict[str, Any] = {"connected": False, "transient": True, "explicit_disconnected": False}
+            try:
+                raw = self.backend.probe_status_raw(timeout=4.0)
+                parsed = diag.parse_cli_status(raw)
+            finally:
+                self._poll_in_flight = False
             self._async.invoke.emit(lambda: self._apply_polled_status(parsed))
 
         threading.Thread(target=work, daemon=True).start()
@@ -1440,7 +1512,7 @@ class MainWindow(QMainWindow):
                 self._poll_disconnect_streak = 0
                 self._set_connected(None, None)
             else:
-                QTimer.singleShot(2500, self._on_poll_tick)
+                QTimer.singleShot(900, self._on_poll_tick)
 
     def _resolve_external_route(self, srv: str, proto_raw: str) -> dict[str, Any] | None:
         raw = srv.strip()
@@ -2025,21 +2097,19 @@ class MainWindow(QMainWindow):
 
     def handle_update_pill_click(self) -> None:
         if self._update_downloading:
+            if self._pending_update is not None and self._active_update_dlg is None:
+                self._prompt_and_download_update(self._pending_update, already_downloading=True)
             return
         if self._staged_update_path is not None:
-            if self.runner.running:
-                self.show_toast(t("update_busy"), "warn")
+            if self._pending_update is not None and self._active_update_dlg is None:
+                self._prompt_and_download_update(self._pending_update, staged=True)
                 return
-            close_other_windows_instances()
-            ok, mode = apply_downloaded_update(self._staged_update_path)
-            if ok:
-                self._force_quit()
-            else:
-                self.show_toast(mode, "error")
+            self._apply_staged_update()
             return
 
         if self._pending_update is None:
             self.nav.set_update_pill(t("update_checking"))
+            self.settings_view.set_update_busy(True)
 
             def check_work() -> None:
                 rel, reason = check_for_update(APP_VERSION)
@@ -2050,7 +2120,21 @@ class MainWindow(QMainWindow):
 
         self._prompt_and_download_update(self._pending_update)
 
+    def _apply_staged_update(self) -> None:
+        if self._staged_update_path is None:
+            return
+        if self.runner.running:
+            self.show_toast(t("update_busy"), "warn")
+            return
+        close_other_windows_instances()
+        ok, mode = apply_downloaded_update(self._staged_update_path)
+        if ok:
+            self._force_quit()
+        else:
+            self.show_toast(mode, "error")
+
     def _on_manual_update_checked(self, rel: dict[str, Any] | None, reason: str) -> None:
+        self.settings_view.set_update_busy(False)
         self.nav.set_update_pill(f"v{APP_VERSION}", highlight=False)
         if reason == "newer" and rel:
             self._pending_update = rel
@@ -2061,16 +2145,40 @@ class MainWindow(QMainWindow):
         else:
             self.show_toast(t("update_unreachable"), "warn")
 
-    def _prompt_and_download_update(self, rel: dict[str, Any]) -> None:
+    def _prompt_and_download_update(
+        self,
+        rel: dict[str, Any],
+        *,
+        staged: bool = False,
+        already_downloading: bool = False,
+    ) -> None:
         tag = str(rel.get("tag_name") or "")
         kind = detect_install_kind()
         can_auto = can_self_update(kind)
-        dlg = UpdateDialog(self, tag, release_notes(rel), can_auto)
-        if not self.modal_host.exec_dialog(dlg):
+        dlg = UpdateDialog(
+            self,
+            tag,
+            release_notes(rel),
+            can_auto,
+            palette=self.theme_mgr.palette,
+            current_version=APP_VERSION,
+            staged=staged,
+        )
+        if already_downloading:
+            dlg.set_downloading()
+        self._active_update_dlg = dlg
+        dlg.startDownloadRequested.connect(lambda: self._begin_update_download(rel, kind))
+        dlg.applyUpdateRequested.connect(self._apply_staged_update)
+        try:
+            self.modal_host.exec_dialog(dlg)
+        finally:
+            if self._active_update_dlg is dlg:
+                self._active_update_dlg = None
+
+    def _begin_update_download(self, rel: dict[str, Any], kind: InstallKind) -> None:
+        if self._update_downloading:
             return
-        if not can_auto or kind == InstallKind.SOURCE:
-            QDesktopServices.openUrl(QUrl(RELEASES_PAGE_URL))
-            return
+        tag = str(rel.get("tag_name") or "")
         asset_name, asset_url = select_release_asset(rel, kind)
         if not asset_name or not asset_url:
             QDesktopServices.openUrl(QUrl(RELEASES_PAGE_URL))
@@ -2079,12 +2187,19 @@ class MainWindow(QMainWindow):
         self._update_downloading = True
         self.nav.set_update_pill(t("update_pill_downloading", v=tag), highlight=True)
 
+        def on_prog(done: int, total: int) -> None:
+            def _ui() -> None:
+                if self._active_update_dlg is not None:
+                    self._active_update_dlg.set_progress(done, total)
+            self._async.invoke.emit(_ui)
+
         def dl_work() -> None:
             import tempfile
 
             dest = Path(tempfile.gettempdir()) / asset_name
-            ok = download_asset(asset_url, dest)
+            ok = download_asset(asset_url, dest, on_progress=on_prog)
             if ok and sums_url:
+                self._async.invoke.emit(lambda: self._active_update_dlg.set_verifying() if self._active_update_dlg is not None else None)
                 sums_path = Path(tempfile.gettempdir()) / f"SHA256SUMS_{tag}.txt"
                 if download_asset(sums_url, sums_path, timeout=20.0):
                     mapping = parse_sha256sums(sums_path.read_text(encoding="utf-8", errors="replace"))
@@ -2100,16 +2215,22 @@ class MainWindow(QMainWindow):
         self._update_downloading = False
         if not ok:
             self.nav.set_update_pill(t("update_pill_version", v=tag), highlight=True)
-            self.show_toast(t("update_download_failed"), "error")
+            if self._active_update_dlg is not None:
+                self._active_update_dlg.set_failed(t("update_download_failed"))
+            else:
+                self.show_toast(t("update_download_failed"), "error")
             return
         self._staged_update_path = dest
         self.nav.set_update_pill(t("restart_to_update_pill"), highlight=True)
-        self.show_toast(
-            t("update_ready", v=tag),
-            "success",
-            action_text=t("restart_to_update"),
-            action_cb=self.handle_update_pill_click,
-        )
+        if self._active_update_dlg is not None:
+            self._active_update_dlg.set_ready()
+        else:
+            self.show_toast(
+                t("update_ready", v=tag),
+                "success",
+                action_text=t("restart_to_update"),
+                action_cb=self._apply_staged_update,
+            )
 
     def show_toast(
         self,

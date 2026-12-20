@@ -364,9 +364,6 @@ def build_qss(p: ThemePalette, lang: str = "") -> str:
     QPushButton:pressed {{
         background-color: {p.DEEP};
     }}
-    QPushButton:focus {{
-        border-color: {p.ACCENT_LINE};
-    }}
     QPushButton:disabled {{
         color: {p.DIM};
         border-color: {p.BORDER};

@@ -366,3 +366,50 @@ def test_resolve_app_paths_inno_install_migrates_v18_data_instead_of_portable_tr
     assert paths.data_dir == local_data
     assert (local_data / "config.json").read_text(encoding="utf-8") == '{"language":"fa"}'
     assert (local_data / "windscribe_results.db").read_bytes() == b"sqlite-test"
+
+
+def test_download_asset_progress_and_multi_sort_helpers(tmp_path):
+    from tunnelscout.core.updater import download_asset
+    from tunnelscout.ui.models.results_model import apply_multi_sort, cycle_multi_sort
+
+    seen: list[tuple[int, int]] = []
+    dest = tmp_path / "pkg.bin"
+    ok = download_asset(
+        "https://example.com/pkg.bin",
+        dest,
+        fetcher=lambda _u, _t: b"hello world",
+        on_progress=lambda d, t: seen.append((d, t)),
+    )
+    assert ok is True
+    assert seen == [(11, 11)]
+
+    # Single-column 3-state cycle: Speed starts desc -> asc -> reset
+    specs = cycle_multi_sort([], "speed", shift=False)
+    assert specs == [("speed", True)]
+    specs = cycle_multi_sort(specs, "speed", shift=False)
+    assert specs == [("speed", False)]
+    specs = cycle_multi_sort(specs, "speed", shift=False)
+    assert specs == []
+
+    # Shift+Click multi-column sort appends tie-breaker, toggles it, then removes it
+    specs = cycle_multi_sort([], "country", shift=False)
+    specs = cycle_multi_sort(specs, "connect", shift=True)
+    assert specs == [("country", False), ("connect", False)]
+    specs = cycle_multi_sort(specs, "connect", shift=True)
+    assert specs == [("country", False), ("connect", True)]
+    specs = cycle_multi_sort(specs, "connect", shift=True)
+    assert specs == [("country", False)]
+
+    rows = [
+        {"city": "B", "country": "DE", "connect": 12.0},
+        {"city": "A", "country": "DE", "connect": 5.0},
+        {"city": "M", "country": "DE", "connect": None},
+        {"city": "C", "country": "AT", "connect": 9.0},
+    ]
+    sorted_rows = apply_multi_sort(
+        rows,
+        [("country", False), ("connect", False)],
+        lambda c, r: r.get(c) is not None,
+        lambda c, r: r.get(c) or "",
+    )
+    assert [r["city"] for r in sorted_rows] == ["C", "A", "B", "M"]

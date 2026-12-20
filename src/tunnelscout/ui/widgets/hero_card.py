@@ -164,6 +164,16 @@ class PhaseProgressBar(QWidget):
             else:
                 self._tick.stop()
 
+    def sync_motion_state(self) -> None:
+        any_active = any(p._state == "active" for p in self._pills)
+        if any_active and not is_reduced_motion():
+            if not self._tick.isActive():
+                self._tick.start()
+        else:
+            self._tick.stop()
+        for p in self._pills:
+            p.update()
+
     def retranslate(self) -> None:
         for p in self._pills:
             p.update()
@@ -195,6 +205,7 @@ class HeroStatusCard(QFrame):
         self._running = False
         self._speed_visible = True
         self._pulse_phase = 0.0
+        self._compact_hero = False
         self._cached_flag: tuple[tuple[str, int, int, bool], QPixmap] | None = None
 
         self.setObjectName("HeroCard")
@@ -392,8 +403,52 @@ class HeroStatusCard(QFrame):
         self.apply_palette(palette)
 
     def _sync_star_button_width(self) -> None:
-        self._btn_star.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        self._btn_star.set_reserved_texts((t("star_btn"), t("starred_btn")))
+        if self._compact_hero:
+            self._btn_star.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+            self._btn_star.set_reserved_texts(())
+            self._btn_star.setText("")
+            self._btn_star.setFixedWidth(36)
+        else:
+            self._btn_star.setMinimumWidth(0)
+            self._btn_star.setMaximumWidth(16777215)
+            self._btn_star.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+            self._btn_star.set_reserved_texts((t("star_btn"), t("starred_btn")))
+            self._btn_star.setText(esc_amp(t("starred_btn") if self._is_starred else t("star_btn")))
+        self._btn_star.setToolTip(t("starred_btn") if self._is_starred else t("star_btn"))
+
+    def _sync_compact_hero(self) -> None:
+        compact = self.width() > 0 and self.width() < 890
+        if compact == self._compact_hero:
+            return
+        self._compact_hero = compact
+        self._lbl_title.setStyleSheet(f"font-size: {'16.5px' if compact else '20px'}; font-weight: 700;")
+        if self._metrics_widget.layout() is not None:
+            m = (10, 6, 10, 6) if compact else (14, 8, 14, 8)
+            self._metrics_widget.layout().setContentsMargins(*m)
+            self._metrics_widget.layout().setSpacing(8 if compact else 12)
+        if self._metrics_widget.isVisible():
+            self._metrics_widget.setMinimumWidth(0)
+            self._metrics_widget.adjustSize()
+            self._metrics_widget.setMinimumWidth(self._metrics_widget.sizeHint().width())
+        if compact:
+            self._btn_faster.set_reserved_texts(())
+            self._btn_faster.setText("")
+            self._btn_faster.setFixedWidth(36)
+        else:
+            self._btn_faster.setMinimumWidth(0)
+            self._btn_faster.setMaximumWidth(16777215)
+            self._btn_faster.setText(esc_amp(t("next_faster")))
+        self._btn_faster.setToolTip(t("next_faster_tip"))
+        self._sync_star_button_width()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._sync_compact_hero()
+
+    def sync_motion_state(self) -> None:
+        self._sync_pulse()
+        self.phase_bar.sync_motion_state()
+        self.update()
 
     def _tick_pulse(self) -> None:
         self._pulse_phase = (self._pulse_phase + 0.12) % 6.28318
@@ -704,6 +759,7 @@ class HeroStatusCard(QFrame):
             self._lbl_footer_hint.setText(t("hero_footer_idle"))
             self._lbl_flag_small.setVisible(False)
             self._lbl_route_pill.setVisible(False)
+            self._metrics_widget.setMinimumWidth(0)
             self._metrics_widget.setVisible(False)
             self._idle_actions.setVisible(True)
             self._btn_connect.setVisible(False)
@@ -750,15 +806,18 @@ class HeroStatusCard(QFrame):
         spd_col = p.GOOD if (spd_val is not None and float(spd_val) >= 1.0) else (p.BAD if (spd_val is not None and float(spd_val) < 0.5) else p.MUTED)
         spd_lbl.setStyleSheet(f"font-size: 15.5px; font-weight: 700; color: {spd_col}; border: none; background: transparent;")
 
+        self._metrics_widget.setMinimumWidth(0)
         self._metrics_widget.setVisible(True)
         self._metrics_widget.adjustSize()
+        self._metrics_widget.setMinimumWidth(self._metrics_widget.sizeHint().width())
 
         self._btn_star.setVisible(True)
-        self._btn_star.setText(esc_amp(t("starred_btn") if is_starred else t("star_btn")))
+        self._sync_star_button_width()
         self._refresh_star_icon()
         self._btn_connect.setVisible(not is_conn)
         self._btn_disconnect_hero.setVisible(is_conn)
         self._btn_faster.setVisible(has_faster)
+        self._sync_compact_hero()
         self._refresh_mode_chrome()
         self._sync_pulse()
         self.update()
@@ -778,11 +837,10 @@ class HeroStatusCard(QFrame):
         self._btn_hero_probe.setText(esc_amp(t("smart_probe")))
         self._btn_connect.setText(esc_amp(t("connect_btn")))
         self._btn_disconnect_hero.setText(esc_amp(t("disconnect")))
-        self._btn_faster.setText(esc_amp(t("next_faster")))
+        self._btn_faster.setText("" if self._compact_hero else esc_amp(t("next_faster")))
         self._btn_faster.setToolTip(t("next_faster_tip"))
         self._btn_stop_hero.setText(esc_amp(t("stop")))
         self._btn_stop_hero.setToolTip(t("stop_tip"))
-        self._btn_star.setText(esc_amp(t("starred_btn") if self._is_starred else t("star_btn")))
         self._sync_star_button_width()
         for mkey, (lk, _) in self._metric_labels.items():
             lk.setText(t(mkey))

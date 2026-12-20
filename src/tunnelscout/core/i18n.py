@@ -412,9 +412,9 @@ STRINGS: dict[str, dict[str, str]] = {
     },
     "update_source_run": {"en": "Running from source: download the new version from the releases page", "fa": "اجرا از سورس: نسخهٔ تازه را از صفحهٔ انتشارات بگیرید", "ru": "Запуск из исходников: скачайте новую версию со страницы релизов"},
     "open_release_page": {"en": "Open releases", "fa": "صفحهٔ انتشارات", "ru": "Страница релизов"},
-    "restart_to_update_pill": {"en": "Restart to Update →", "fa": "← راه‌اندازی دوباره برای آپدیت", "ru": "Перезапустить для обновления →"},
+    "restart_to_update_pill": {"en": "Restart to Update", "fa": "راه‌اندازی دوباره برای آپدیت", "ru": "Перезапустить для обновления"},
     "update_pill_downloading": {"en": "Downloading {v}...", "fa": "در حال دانلود {v}...", "ru": "Скачиваем {v}..."},
-    "update_pill_version": {"en": "Update {v} →", "fa": "← آپدیت به {v}", "ru": "Обновить до {v} →"},
+    "update_pill_version": {"en": "Update {v}", "fa": "آپدیت به {v}", "ru": "Обновить до {v}"},
 
     # --- Timing & CLI ---
     "timing_summary": {"en": "Ping & timing · {host} · {count} pings · {timeout} s", "fa": "پینگ و زمان‌بندی · {host} · {count} پینگ · {timeout} ثانیه", "ru": "Пинг и тайминги · {host} · пингов: {count} · {timeout} с"},
@@ -617,6 +617,53 @@ STRINGS: dict[str, dict[str, str]] = {
         "fa": "خطاها",
         "ru": "Ошибки",
     },
+    "sort_header_tip": {
+        "en": "Click to sort · Shift+Click to multi-sort · 3rd click returns to Smart Rank",
+        "fa": "کلیک: مرتب‌سازی · Shift+Click: مرتب‌سازی چندستونه · کلیک سوم: بازگشت به رتبهٔ هوشمند",
+        "ru": "Клик: сортировка · Shift+Клик: по нескольким столбцам · 3-й клик: умный рейтинг",
+    },
+    "settings_group_about": {"en": "About & Updates", "fa": "درباره و به‌روزرسانی", "ru": "О программе и обновления"},
+    "about_version_sub": {
+        "en": "TunnelScout v{v} · Open-source · MIT License",
+        "fa": "تانل‌اسکات v{v} · متن‌باز · لایسنس MIT",
+        "ru": "TunnelScout v{v} · Open-source · MIT License",
+    },
+    "check_updates_btn": {"en": "Check for updates", "fa": "بررسی آپدیت", "ru": "Проверить обновления"},
+    "update_modal_sub_auto": {
+        "en": "Downloads in the background and verifies SHA-256 before installing.",
+        "fa": "در پس‌زمینه دانلود می‌شود و پیش از نصب با SHA-256 بررسی امنیتی می‌شود.",
+        "ru": "Скачивается в фоне и проверяется по SHA-256 перед установкой.",
+    },
+    "update_modal_sub_manual": {
+        "en": "Download the new release directly from GitHub Releases.",
+        "fa": "نسخهٔ تازه را مستقیم از صفحهٔ انتشارات گیت‌هاب دریافت کنید.",
+        "ru": "Скачайте новую версию напрямую со страницы релизов GitHub.",
+    },
+    "update_whats_new": {"en": "WHAT'S NEW", "fa": "تغییرات نسخهٔ جدید", "ru": "ЧТО НОВОГО"},
+    "update_no_notes": {
+        "en": "Performance improvements, bug fixes, and updated reliability.",
+        "fa": "بهبود عملکرد، رفع ایرادات و افزایش پایداری.",
+        "ru": "Улучшения производительности, исправления ошибок и стабильность.",
+    },
+    "update_later": {"en": "Later", "fa": "بعداً", "ru": "Позже"},
+    "update_dl_install": {"en": "Download & Install", "fa": "دانلود و نصب", "ru": "Скачать и установить"},
+    "update_bg_btn": {"en": "Run in background", "fa": "ادامه در پس‌زمینه", "ru": "В фоновом режиме"},
+    "update_dl_progress": {
+        "en": "Downloading… {done:.1f} / {total:.1f} MB ({pct}%)",
+        "fa": "در حال دانلود… {done:.1f} از {total:.1f} مگابایت ({pct}%)",
+        "ru": "Загрузка… {done:.1f} / {total:.1f} МБ ({pct}%)",
+    },
+    "update_dl_progress_unknown": {
+        "en": "Downloading… {done:.1f} MB",
+        "fa": "در حال دانلود… {done:.1f} مگابایت",
+        "ru": "Загрузка… {done:.1f} МБ",
+    },
+    "update_verifying_sha": {
+        "en": "Verifying SHA-256 checksum…",
+        "fa": "در حال بررسی امنیتی SHA-256…",
+        "ru": "Проверка контрольной суммы SHA-256…",
+    },
+    "update_retry": {"en": "Retry", "fa": "تلاش دوباره", "ru": "Повторить"},
 
     # --- Feedback ---
     "feedback_btn": {"en": "Feedback", "fa": "ارسال نظر", "ru": "Отзыв"},

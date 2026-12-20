@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QModelIndex, QPointF, QRect, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFontMetricsF, QKeyEvent, QMouseEvent, QPainter, QPen, QPixmap
-from PySide6.QtWidgets import QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTableView, QWidget
+from PySide6.QtWidgets import QHeaderView, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTableView, QWidget
 
 from tunnelscout.ui.icons import vector_pixmap
 from tunnelscout.ui.models.results_model import ROLE_DOT_COLOR, ROLE_IS_STARRED, ROLE_STAR_COLOR
@@ -22,6 +22,148 @@ def _paint_row_bg(painter: QPainter, opt: QStyleOptionViewItem, index: QModelInd
         tint = QColor(pal.HOVER)
         tint.setAlpha(190)
         painter.fillRect(opt.rect, tint)
+
+
+class SortableHeaderView(QHeaderView):
+    """Crisp custom-painted table header supporting Shift+Click multi-sort without clipping text."""
+
+    sectionSortClicked = Signal(int, bool)  # (logical_index, shift_held)
+
+    def __init__(self, orientation: Qt.Orientation, parent: QWidget | None = None, palette: ThemePalette | None = None) -> None:
+        super().__init__(orientation, parent)
+        self._palette = palette or THEMES["velvet"]
+        self._specs_by_col: dict[int, tuple[int, bool]] = {}
+        self._col_keys: tuple[str, ...] = ()
+        self._pressed_sec = -1
+        self._hover_sec = -1
+        self.setSectionsClickable(True)
+        self.setHighlightSections(False)
+        self.setSortIndicatorShown(False)
+        self.setStretchLastSection(False)
+        self.setMouseTracking(True)
+        self.viewport().setMouseTracking(True)
+
+    def apply_palette(self, pal: ThemePalette) -> None:
+        self._palette = pal
+        self.viewport().update()
+
+    def set_sort_specs(self, col_keys: tuple[str, ...], specs: list[tuple[str, bool]]) -> None:
+        self._col_keys = col_keys
+        self._specs_by_col = {}
+        for rank, (k, desc) in enumerate(specs, 1):
+            if k in col_keys:
+                self._specs_by_col[col_keys.index(k)] = (rank, desc)
+        self.viewport().update()
+
+    def _is_resize_cursor(self) -> bool:
+        return self.cursor().shape() in (Qt.CursorShape.SplitHCursor, Qt.CursorShape.SizeHorCursor)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and not self._is_resize_cursor():
+            self._pressed_sec = self.logicalIndexAt(event.position().toPoint())
+        else:
+            self._pressed_sec = -1
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        sec = self.logicalIndexAt(event.position().toPoint())
+        if sec != self._hover_sec:
+            self._hover_sec = sec
+            self.viewport().update()
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        if self._hover_sec != -1:
+            self._hover_sec = -1
+            self.viewport().update()
+        super().leaveEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        sec_down = self._pressed_sec
+        self._pressed_sec = -1
+        if (
+            event.button() == Qt.MouseButton.LeftButton
+            and sec_down >= 0
+            and not self._is_resize_cursor()
+            and self.logicalIndexAt(event.position().toPoint()) == sec_down
+        ):
+            shift = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+            super().mouseReleaseEvent(event)
+            self.sectionSortClicked.emit(sec_down, shift)
+            return
+        super().mouseReleaseEvent(event)
+
+    def paintSection(self, painter: QPainter, rect: QRect, logicalIndex: int) -> None:
+        p = self._palette
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+
+        bg = QColor(p.HOVER if logicalIndex == self._hover_sec else p.DEEP)
+        painter.fillRect(rect, bg)
+        painter.setPen(QPen(QColor(p.BORDER_2), 1.0))
+        painter.drawLine(rect.left(), rect.bottom(), rect.right(), rect.bottom())
+
+        model = self.model()
+        title = str(model.headerData(logicalIndex, Qt.Orientation.Horizontal, Qt.ItemDataRole.DisplayRole) or "") if model else ""
+        sort_info = self._specs_by_col.get(logicalIndex)
+        multi = len(self._specs_by_col) > 1
+
+        f = self.font()
+        f.setPointSize(max(8, f.pointSize() - 1))
+        f.setBold(True)
+        painter.setFont(f)
+        fm = QFontMetricsF(f)
+
+        badge_w = 0.0
+        rank_txt = ""
+        if sort_info is not None:
+            rank, desc = sort_info
+            rank_txt = str(rank) if multi else ""
+            badge_w = 4.0 + 10.0 + (fm.horizontalAdvance(rank_txt) + 1.0 if rank_txt else 0.0)
+
+        pad_x = 6.0
+        avail_w = max(8.0, float(rect.width()) - pad_x * 2.0)
+        text_avail = max(8.0, avail_w - badge_w)
+        elided = fm.elidedText(title, Qt.TextElideMode.ElideRight, int(text_avail))
+        tw = fm.horizontalAdvance(elided)
+        total_w = tw + badge_w
+
+        is_rtl = self.layoutDirection() == Qt.LayoutDirection.RightToLeft
+        start_x = float(rect.left()) + (float(rect.width()) - total_w) / 2.0
+        start_x = max(float(rect.left()) + pad_x, start_x)
+
+        painter.setPen(QColor(p.TEXT if sort_info is not None else p.MUTED))
+        cy = optical_text_cy(float(rect.top()), float(rect.height()), f)
+
+        if sort_info is not None:
+            rank, desc = sort_info
+            icon_name = "arrow_down" if desc else "arrow_up"
+            pm = vector_pixmap(icon_name, p.ACCENT, size=10, dpr=2.0)
+            if is_rtl:
+                ix = start_x + (fm.horizontalAdvance(rank_txt) + 1.0 if rank_txt else 0.0)
+                tx = ix + 14.0
+                if rank_txt:
+                    rf = f
+                    rf.setPointSize(max(7, f.pointSize() - 1))
+                    painter.setFont(rf)
+                    painter.setPen(QColor(p.ACCENT))
+                    painter.drawText(QRectF(start_x, float(rect.top()), fm.horizontalAdvance(rank_txt) + 2.0, float(rect.height())), Qt.AlignmentFlag.AlignCenter, rank_txt)
+                    painter.setFont(f)
+                    painter.setPen(QColor(p.TEXT))
+            else:
+                tx = start_x
+                ix = tx + tw + 4.0
+                if rank_txt:
+                    painter.setPen(QColor(p.ACCENT))
+                    painter.drawText(QRectF(ix + 11.0, float(rect.top()), fm.horizontalAdvance(rank_txt) + 2.0, float(rect.height())), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, rank_txt)
+                    painter.setPen(QColor(p.TEXT))
+            painter.drawPixmap(QPointF(ix, cy - 5.0), pm)
+            painter.drawText(QRectF(tx, float(rect.top()), tw + 2.0, float(rect.height())), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, elided)
+        else:
+            painter.drawText(QRectF(start_x, float(rect.top()), tw + 2.0, float(rect.height())), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, elided)
+
+        painter.restore()
 
 
 class HoverTableView(QTableView):

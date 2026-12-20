@@ -15,6 +15,8 @@ from tunnelscout.ui.models.results_model import (
     ROLE_HAS_VALUE,
     ROLE_ROW_DICT,
     ROLE_SORT_KEY,
+    apply_multi_sort,
+    cycle_multi_sort,
     dot_color_for_row,
     format_tested_display,
     status_label,
@@ -36,7 +38,63 @@ class StarredTableModel(QAbstractTableModel):
         self._palette = palette
         self._assets_dir = assets_dir
         self._country_codes = country_codes or {}
+        self._raw_rows: list[dict[str, Any]] = []
         self._rows: list[dict[str, Any]] = []
+        self._sort_specs: list[tuple[str, bool]] = []
+
+    def sort_specs(self) -> list[tuple[str, bool]]:
+        return list(self._sort_specs)
+
+    def cycle_sort_column(self, col_idx: int, shift: bool = False) -> list[tuple[str, bool]]:
+        if 0 <= col_idx < len(STARRED_COL_KEYS):
+            self._sort_specs = cycle_multi_sort(self._sort_specs, STARRED_COL_KEYS[col_idx], shift=shift)
+            self._rebuild_projection()
+        return list(self._sort_specs)
+
+    def reset_sort(self) -> None:
+        if self._sort_specs:
+            self._sort_specs.clear()
+            self._rebuild_projection()
+
+    @staticmethod
+    def _has_sort_value(col: str, r: dict[str, Any]) -> bool:
+        if col == "ping":
+            return r.get("ping") is not None
+        if col == "loss":
+            return r.get("loss") is not None
+        if col == "speed":
+            return r.get("speed_mbps") is not None
+        if col == "tested":
+            return bool(r.get("tested_at"))
+        return True
+
+    @staticmethod
+    def _sort_value(col: str, r: dict[str, Any]) -> Any:
+        if col == "location":
+            return (str(r.get("city", "")).lower(), str(r.get("node", "")).lower())
+        if col == "country":
+            return str(r.get("country", "")).lower()
+        if col == "route":
+            return (str(r.get("proto", "")).lower(), int(r.get("port") or 0))
+        if col == "result":
+            return str(r.get("status") or "")
+        if col == "ping":
+            return float(r.get("ping") or 0.0)
+        if col == "loss":
+            return float(r.get("loss") or 0.0)
+        if col == "speed":
+            return float(r.get("speed_mbps") or 0.0)
+        if col == "tested":
+            return str(r.get("tested_at") or "")
+        return ""
+
+    def _rebuild_projection(self) -> None:
+        self.beginResetModel()
+        ordered = smart_rank_starred([dict(r) for r in self._raw_rows])
+        if self._sort_specs:
+            ordered = apply_multi_sort(ordered, self._sort_specs, self._has_sort_value, self._sort_value)
+        self._rows = ordered
+        self.endResetModel()
 
     def set_palette(self, pal: ThemePalette) -> None:
         self._palette = pal
@@ -47,9 +105,8 @@ class StarredTableModel(QAbstractTableModel):
         self._country_codes = dict(mapping)
 
     def set_rows(self, rows: list[dict[str, Any]]) -> None:
-        self.beginResetModel()
-        self._rows = smart_rank_starred([dict(r) for r in rows])
-        self.endResetModel()
+        self._raw_rows = [dict(r) for r in rows]
+        self._rebuild_projection()
 
     def row_at(self, idx: int) -> dict[str, Any] | None:
         return self._rows[idx] if 0 <= idx < len(self._rows) else None
@@ -174,14 +231,39 @@ class StarredFilterProxyModel(QSortFilterProxyModel):
         self.invalidateFilter()
 
     def sort_column(self) -> int:
+        src = self.sourceModel()
+        if isinstance(src, StarredTableModel):
+            specs = src.sort_specs()
+            if specs and specs[0][0] in STARRED_COL_KEYS:
+                return STARRED_COL_KEYS.index(specs[0][0])
+            return -1
         return self._sort_col
+
+    def sort_specs(self) -> list[tuple[str, bool]]:
+        src = self.sourceModel()
+        if isinstance(src, StarredTableModel):
+            return src.sort_specs()
+        return []
 
     def reset_sort(self) -> None:
         self._sort_col = -1
         self._sort_order = Qt.SortOrder.AscendingOrder
-        self.sort(-1, Qt.SortOrder.AscendingOrder)
+        src = self.sourceModel()
+        if isinstance(src, StarredTableModel):
+            src.reset_sort()
 
-    def cycle_sort(self, column: int) -> tuple[int, Qt.SortOrder]:
+    def cycle_sort(self, column: int, shift: bool = False) -> tuple[int, Qt.SortOrder]:
+        src = self.sourceModel()
+        if isinstance(src, StarredTableModel):
+            specs = src.cycle_sort_column(column, shift=shift)
+            if not specs:
+                self._sort_col = -1
+                self._sort_order = Qt.SortOrder.AscendingOrder
+                return -1, Qt.SortOrder.AscendingOrder
+            first_key, first_desc = specs[0]
+            self._sort_col = STARRED_COL_KEYS.index(first_key)
+            self._sort_order = Qt.SortOrder.DescendingOrder if first_desc else Qt.SortOrder.AscendingOrder
+            return self._sort_col, self._sort_order
         col_key = STARRED_COL_KEYS[column]
         default_desc = col_key == "speed"
         if self._sort_col != column:

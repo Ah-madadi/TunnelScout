@@ -61,7 +61,7 @@ class ProtocolPriorityList(QWidget):
         lbl.setText(f"{num(pct)}% ({ok}/{total})")
         lbl.setStyleSheet(
             f"background-color: {bg}; color: {fg}; border: 1px solid {bd}; "
-            f"border-radius: 7px; padding: 2px 7px; font-size: 10.5px; font-weight: 600;"
+            f"border-radius: 7px; padding: 0px 4px; font-size: 10.5px; font-weight: 600;"
         )
         lbl.setVisible(True)
 
@@ -205,16 +205,16 @@ class ProtocolPriorityList(QWidget):
             chk.toggled.connect(lambda on, pr=proto: self._on_toggle(pr, on))
 
             lbl_yield = QLabel("", row)
+            lbl_yield.setFixedSize(96, 24)
             lbl_yield.setProperty("mono", "true")
             lbl_yield.setAlignment(Qt.AlignmentFlag.AlignCenter)
             self._style_yield_label(lbl_yield, *self._yields.get(proto, (0, 0)))
 
             btn_ports = QPushButton(row)
-            btn_ports.setFixedHeight(26)
-            btn_ports.setMinimumWidth(68)
+            btn_ports.setFixedSize(72, 26)
             btn_ports.setProperty("mono", "true")
             btn_ports.setToolTip(t("ports_tip"))
-            btn_ports.setStyleSheet("padding: 2px 10px; font-size: 11.5px;")
+            btn_ports.setStyleSheet("padding: 2px 6px; font-size: 11.5px;")
             btn_ports.clicked.connect(lambda _=False, pr=proto: self.portsRequested.emit(pr))
 
             btn_up = QPushButton("", row)

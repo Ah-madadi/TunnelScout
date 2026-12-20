@@ -19,7 +19,13 @@ from PySide6.QtWidgets import (
 
 from tunnelscout.core.config import route_key
 from tunnelscout.core.i18n import t
-from tunnelscout.ui.delegates.status_delegate import HoverTableView, RouteCellDelegate, RowHoverDelegate, StatusDotDelegate
+from tunnelscout.ui.delegates.status_delegate import (
+    HoverTableView,
+    RouteCellDelegate,
+    RowHoverDelegate,
+    SortableHeaderView,
+    StatusDotDelegate,
+)
 from tunnelscout.ui.models.results_model import COL_KEYS, ResultsTableModel, RouteFilterProxyModel
 from tunnelscout.ui.theme import THEMES, ThemePalette
 from tunnelscout.ui.widgets.controls import ActionButton, SegmentedControl, VelvetCheckBox, esc_amp
@@ -65,14 +71,6 @@ class ResultsView(QWidget):
         self.entry_search.textChanged.connect(self._on_search)
         bar.addWidget(self.entry_search, 1)
 
-        self.btn_reset_sort = ActionButton(esc_amp(t("smart_rank_btn")), "zap", self._palette.CHIP_TEXT, 12, self.toolbar)
-        self.btn_reset_sort.setProperty("variant", "pill")
-        self.btn_reset_sort.setFixedHeight(28)
-        self.btn_reset_sort.setToolTip(t("smart_rank_tip"))
-        self.btn_reset_sort.setVisible(False)
-        self.btn_reset_sort.clicked.connect(self.reset_to_smart_rank)
-        bar.addWidget(self.btn_reset_sort)
-
         self.filter_seg: SegmentedControl | None = None
         self.chk_per_country: VelvetCheckBox | None = None
         self._btn_export: ActionButton | None = None
@@ -108,6 +106,7 @@ class ResultsView(QWidget):
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.table.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
         self.table.verticalHeader().setVisible(False)
         self.table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
         self.table.verticalHeader().setDefaultSectionSize(34)
@@ -124,16 +123,17 @@ class ResultsView(QWidget):
         self._route_delegate = RouteCellDelegate(self.table, self._palette)
         self.table.setItemDelegateForColumn(COL_KEYS.index("route"), self._route_delegate)
 
-        hdr = self.table.horizontalHeader()
-        hdr.setSectionsClickable(True)
-        hdr.setStretchLastSection(False)
+        self._compact_cols: bool | None = None
+        hdr = SortableHeaderView(Qt.Orientation.Horizontal, self.table, self._palette)
+        hdr.setToolTip(t("sort_header_tip"))
         hdr.setMinimumSectionSize(44)
-        hdr.sectionClicked.connect(self._on_header_click)
+        hdr.sectionSortClicked.connect(self._on_header_click)
+        self.table.setHorizontalHeader(hdr)
+        self._header = hdr
         hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        col_widths = {1: 128, 2: 140, 3: 108, 4: 70, 5: 74, 6: 56, 7: 92, 8: 96}
-        for c, w in col_widths.items():
+        for c in range(1, len(COL_KEYS)):
             hdr.setSectionResizeMode(c, QHeaderView.ResizeMode.Interactive)
-            self.table.setColumnWidth(c, w)
+        self._sync_column_widths()
 
         root.addWidget(self.table, 1)
 
@@ -150,12 +150,30 @@ class ResultsView(QWidget):
         self._update_empty_state()
         self.apply_palette(self._palette)
 
+    def _sync_column_widths(self) -> None:
+        compact = self.table.width() > 0 and self.table.width() < 860
+        if compact == self._compact_cols:
+            return
+        self._compact_cols = compact
+        tested_idx = COL_KEYS.index("tested")
+        self.table.setColumnHidden(tested_idx, compact)
+        if compact:
+            col_widths = {1: 102, 2: 120, 3: 88, 4: 74, 5: 66, 6: 52, 7: 78}
+        else:
+            col_widths = {1: 126, 2: 138, 3: 108, 4: 86, 5: 76, 6: 64, 7: 92, 8: 98}
+        for c, w in col_widths.items():
+            self.table.setColumnWidth(c, w)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._sync_column_widths()
+
     def apply_palette(self, pal: ThemePalette) -> None:
         self._palette = pal
+        self._header.apply_palette(pal)
         self._row_hover_delegate.apply_palette(pal)
         self._dot_delegate.apply_palette(pal)
         self._route_delegate.apply_palette(pal)
-        self.btn_reset_sort.set_vector_icon("zap", pal.CHIP_TEXT, 12)
         if self.filter_seg is not None:
             self.filter_seg.apply_palette(pal)
         if self.chk_per_country is not None:
@@ -192,8 +210,7 @@ class ResultsView(QWidget):
     def retranslate(self) -> None:
         self.entry_search.setPlaceholderText(t("search_results"))
         self.entry_search.setToolTip(t("search_tip"))
-        self.btn_reset_sort.setText(esc_amp(t("smart_rank_btn")))
-        self.btn_reset_sort.setToolTip(t("smart_rank_tip"))
+        self._header.setToolTip(t("sort_header_tip"))
         if self.chk_per_country is not None:
             self.chk_per_country.setText(t("best_per_country"))
         if self.filter_seg is not None:
@@ -234,17 +251,11 @@ class ResultsView(QWidget):
 
     def reset_to_smart_rank(self) -> None:
         self.proxy.reset_sort()
-        hdr = self.table.horizontalHeader()
-        hdr.setSortIndicatorShown(False)
-        self.btn_reset_sort.setVisible(False)
+        self._header.set_sort_specs(COL_KEYS, [])
 
-    def _on_header_click(self, col: int) -> None:
-        sort_col, order = self.proxy.cycle_sort(col)
-        hdr = self.table.horizontalHeader()
-        hdr.setSortIndicatorShown(sort_col >= 0)
-        if sort_col >= 0:
-            hdr.setSortIndicator(sort_col, order)
-        self.btn_reset_sort.setVisible(sort_col >= 0)
+    def _on_header_click(self, col: int, shift: bool = False) -> None:
+        self.proxy.cycle_sort(col, shift=shift)
+        self._header.set_sort_specs(COL_KEYS, self.proxy.sort_specs())
 
     def _update_empty_state(self) -> None:
         has_visible = self.proxy.rowCount() > 0

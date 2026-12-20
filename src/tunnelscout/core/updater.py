@@ -223,6 +223,7 @@ def download_asset(
     timeout: float = 90.0,
     fetcher: Callable[[str, float], bytes] | None = None,
     limit: int = MAX_DOWNLOAD_BYTES,
+    on_progress: Callable[[int, int], None] | None = None,
 ) -> bool:
     target = Path(target_path)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -234,11 +235,17 @@ def download_asset(
                 return False
             tmp.write_bytes(blob)
             os.replace(tmp, target)
+            if on_progress is not None:
+                on_progress(len(blob), len(blob))
             return True
 
         req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
         total = 0
         with urllib.request.urlopen(req, timeout=timeout) as resp, open(tmp, "wb") as f:
+            try:
+                content_len = int(resp.headers.get("Content-Length") or 0)
+            except (TypeError, ValueError):
+                content_len = 0
             while True:
                 chunk = resp.read(CHUNK)
                 if not chunk:
@@ -247,6 +254,8 @@ def download_asset(
                 if total > limit:
                     raise ValueError(f"download exceeded {limit} bytes")
                 f.write(chunk)
+                if on_progress is not None:
+                    on_progress(total, content_len)
         if total == 0:
             raise ValueError("empty download")
         os.replace(tmp, target)

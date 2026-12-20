@@ -345,24 +345,31 @@ def test_constant_hero_height_widths_stage_reset_and_sort_stability(qtbot, tmp_p
         win.btn_start.setText(i18n.t("start_n", n="7,020"))
         assert win.btn_start.width() == start_w0
 
-        # 3. Table column widths stay identical when sorting & Smart rank reset pill toggles cleanly
+        # 3. Table column widths stay identical on sort & Best per country; Shift+Click multi-sort works
         tbl = win.results_view.table
         before_widths = [tbl.columnWidth(c) for c in range(tbl.model().columnCount())]
-        assert win.results_view.btn_reset_sort.isHidden()
-        win.results_view._on_header_click(0)
-        assert not win.results_view.btn_reset_sort.isHidden()
+        win.results_view._on_header_click(0, shift=False)
         after_widths = [tbl.columnWidth(c) for c in range(tbl.model().columnCount())]
         assert after_widths == before_widths
-        win.results_view.btn_reset_sort.click()
-        assert win.results_view.btn_reset_sort.isHidden()
+        assert win.results_view.proxy.sort_specs() == [("location", False)]
+        win.results_view._on_header_click(4, shift=True)
+        assert win.results_view.proxy.sort_specs() == [("location", False), ("connect", False)]
+        win.results_view.reset_to_smart_rank()
         assert win.results_view.proxy.sort_column() == -1
 
-        assert win.starred_view.btn_reset_sort.isHidden()
-        win.starred_view._on_header_click(0)
-        assert not win.starred_view.btn_reset_sort.isHidden()
-        win.starred_view.btn_reset_sort.click()
-        assert win.starred_view.btn_reset_sort.isHidden()
+        win.starred_view._on_header_click(0, shift=False)
+        win.starred_view._on_header_click(1, shift=True)
+        assert win.starred_view.proxy.sort_specs() == [("location", False), ("country", False)]
+        win.starred_view.reset_to_smart_rank()
         assert win.starred_view.proxy.sort_column() == -1
+
+        # Best routes Location column width invariant when toggling Best per country
+        best_tbl = win.best_view.table
+        w_b0 = best_tbl.columnWidth(0)
+        win._on_best_per_country_toggled(True)
+        assert best_tbl.columnWidth(0) == w_b0
+        win._on_best_per_country_toggled(False)
+        assert best_tbl.columnWidth(0) == w_b0
 
         # 4. Transient poll never drops connected Hero state; 2 explicit disconnects do
         win._set_connected("Frankfurt — Castle · stealth:443", sample)
@@ -537,5 +544,72 @@ def test_v2_ui_polish_stats_click_log_filter_hover_table_and_combos(qtbot, tmp_p
         assert "Timeout on Paris" not in win.log_view.txt.toPlainText()
         win.log_view.clear_log()
         assert win.log_view.txt.toPlainText() == ""
+    finally:
+        win._shutdown()
+
+
+def test_responsive_narrow_layout_live_motion_uniform_yields_and_update_dialog(qtbot, tmp_path):
+    from PySide6.QtWidgets import QBoxLayout
+
+    from tunnelscout.ui.dialogs.update_dialog import UpdateDialog
+    from tunnelscout.ui.motion import set_reduced_motion
+
+    win = _make_window(qtbot, tmp_path)
+    try:
+        sample = {
+            "city": "Ashburn",
+            "node": "Bles Park",
+            "country": "US East",
+            "proto": "udp",
+            "port": 53,
+            "status": "SUCCESS",
+            "duration": 10.1,
+            "ping": 215.0,
+            "loss": 15.0,
+            "speed_mbps": 2.2,
+        }
+        win._on_result_added(sample)
+        win._set_connected("Ashburn — Bles Park · udp:53", sample)
+
+        # Narrow window (1040x660) stacks tab bar & search cleanly and collapses secondary buttons
+        win.resize(1040, 660)
+        win.show()
+        qtbot.wait(40)
+        assert win._bar_layout.direction() == QBoxLayout.Direction.TopToBottom
+        assert win.btn_disconnect.text() == ""
+        assert win.nav._btn_collapse.focusPolicy() == Qt.FocusPolicy.NoFocus
+
+        # Wide window restores single-row layout and full labels
+        win.resize(1240, 800)
+        qtbot.wait(40)
+        assert win._bar_layout.direction() == QBoxLayout.Direction.LeftToRight
+        assert win.btn_disconnect.text() != ""
+
+        # Uniform protocol yield badge & port button sizes
+        yield_sizes = {entry[2].size() for entry in win.setup_view.protocol_list._row_widgets.values()}
+        port_sizes = {entry[3].size() for entry in win.setup_view.protocol_list._row_widgets.values()}
+        assert len(yield_sizes) == 1
+        assert len(port_sizes) == 1
+
+        # Live Reduce animations stops Hero pulse timer immediately mid-connection
+        win.hero.set_connecting(sample, country_code="us")
+        set_reduced_motion(True)
+        win._on_reduced_motion_toggled(True)
+        assert not win.hero._pulse_timer.isActive()
+        set_reduced_motion(False)
+
+        # UpdateDialog 3-state transitions (Notes -> Downloading -> Ready -> Retry)
+        dlg = UpdateDialog(win, "v2.1.0", "## Changes\n- Faster sorting", True, palette=win.theme_mgr.palette)
+        assert dlg._footer_stack.currentIndex() == 0
+        dlg.set_progress(12 * 1024 * 1024, 24 * 1024 * 1024)
+        assert dlg._footer_stack.currentIndex() == 1
+        assert dlg._progress.value() == 50
+        dlg.set_verifying()
+        assert "SHA-256" in dlg._lbl_prog.text()
+        dlg.set_ready()
+        assert dlg._footer_stack.currentIndex() == 2
+        dlg.set_failed("Checksum mismatch")
+        assert dlg._failed is True
+        dlg.close()
     finally:
         win._shutdown()

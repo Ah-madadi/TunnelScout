@@ -232,6 +232,7 @@ class NavigationSidebar(QFrame):
 
         self._btn_collapse = QPushButton("", self)
         self._btn_collapse.setFixedSize(28, 28)
+        self._btn_collapse.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._btn_collapse.setProperty("variant", "ghost")
         self._btn_collapse.setStyleSheet("padding: 0px;")
         self._btn_collapse.clicked.connect(lambda: self.set_expanded(not self._expanded, emit=True))
@@ -241,8 +242,13 @@ class NavigationSidebar(QFrame):
         hdr.addWidget(self._btn_collapse)
         root.addLayout(hdr)
 
-        # Optional Update Pill
-        self._btn_update = QPushButton(f"v{APP_VERSION}", self)
+        # Optional Update Pill (stays visible as icon badge when collapsed if update available)
+        self._has_update = False
+        self._update_text = f"v{APP_VERSION}"
+        self._update_highlight = False
+        self._btn_update = ActionButton(self._update_text, "download", palette.UPDATE_TEXT, 13, self)
+        self._btn_update.setFixedHeight(30)
+        self._btn_update.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._btn_update.setVisible(False)
         self._btn_update.setToolTip(t("check_updates_tip"))
         self._btn_update.clicked.connect(self.updatePillClicked.emit)
@@ -340,12 +346,14 @@ class NavigationSidebar(QFrame):
         util_row = QHBoxLayout()
         util_row.setSpacing(6)
         self._btn_fb = ActionButton(esc_amp(t("feedback_btn")), "message", palette.TEXT_2, 14, self)
+        self._btn_fb.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._btn_fb.setProperty("variant", "ghost")
         self._btn_fb.setToolTip(t("feedback_tip"))
         self._btn_fb.clicked.connect(self.feedbackRequested.emit)
 
         self._btn_help = ActionButton("", "help", palette.TEXT_2, 15, self)
         self._btn_help.setFixedSize(32, 30)
+        self._btn_help.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._btn_help.setProperty("variant", "ghost")
         self._btn_help.setToolTip(t("welcome_open_tip"))
         self._btn_help.clicked.connect(self.welcomeRequested.emit)
@@ -384,8 +392,7 @@ class NavigationSidebar(QFrame):
             self._cli_row.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._btn_fb.setText(esc_amp(t("feedback_btn")) if self._expanded else "")
         self._btn_help.setVisible(self._expanded)
-        if not self._expanded:
-            self._btn_update.setVisible(False)
+        self._sync_update_pill()
         for b in self._nav_btns:
             b.set_expanded(self._expanded)
         self._refresh_icons()
@@ -505,18 +512,35 @@ class NavigationSidebar(QFrame):
     def set_windscribe_meta(self, vpn_ip: str, data_usage: str) -> None:
         self.set_windscribe_status(self._ws_connected, self._ws_firewall, vpn_ip, data_usage)
 
-    def set_update_pill(self, text: str, highlight: bool = False) -> None:
-        self._btn_update.setVisible(self._expanded)
-        self._btn_update.setText(esc_amp(text))
-        self._btn_update.setProperty("variant", "update" if highlight else "ghost")
+    def _sync_update_pill(self) -> None:
+        if not self._has_update:
+            self._btn_update.setVisible(False)
+            return
+        p = self._palette
+        self._btn_update.setVisible(True)
+        self._btn_update.setText(esc_amp(self._update_text) if self._expanded else "")
+        self._btn_update.setToolTip(self._update_text if not self._expanded else t("check_updates_tip"))
+        self._btn_update.setProperty("variant", "update" if self._update_highlight else "ghost")
+        self._btn_update.set_vector_icon(
+            "download" if self._update_highlight else "refresh",
+            p.UPDATE_TEXT if self._update_highlight else p.TEXT_2,
+            13,
+        )
         self._btn_update.style().unpolish(self._btn_update)
         self._btn_update.style().polish(self._btn_update)
+
+    def set_update_pill(self, text: str, highlight: bool = False) -> None:
+        self._has_update = True
+        self._update_text = text
+        self._update_highlight = bool(highlight)
+        self._sync_update_pill()
 
     def apply_palette(self, pal: ThemePalette) -> None:
         self._palette = pal
         for b in self._nav_btns:
             b.apply_palette(pal)
         self._refresh_icons()
+        self._sync_update_pill()
         self.set_cli_ready(self._cli_ok)
         self.update()
 
@@ -547,5 +571,6 @@ class NavigationSidebar(QFrame):
         self._btn_help.setToolTip(t("welcome_open_tip"))
         self._btn_update.setToolTip(t("check_updates_tip"))
         self._refresh_icons()
+        self._sync_update_pill()
         self.set_cli_ready(self._cli_ok)
         self.set_windscribe_status(self._ws_connected, self._ws_firewall, self._ws_ip, self._ws_data)

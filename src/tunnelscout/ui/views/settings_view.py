@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from tunnelscout import APP_VERSION
 from tunnelscout.core.i18n import LANGUAGES, t
 from tunnelscout.ui.theme import THEME_ORDER, ThemePalette
 from tunnelscout.ui.widgets.controls import ActionButton, SegmentedControl, SettingRow, ToggleSwitch, VelvetComboBox, esc_amp
@@ -31,6 +32,8 @@ class SettingsView(QWidget):
     qualityToggled = Signal(bool)
     trayToggled = Signal(bool)
     reducedMotionToggled = Signal(bool)
+    checkUpdatesRequested = Signal()
+    openReleasesRequested = Signal()
 
     def __init__(self, palette: ThemePalette, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -178,6 +181,25 @@ class SettingsView(QWidget):
         c4_lay.addWidget(self._lbl_docker_status)
         lay.addWidget(c4)
 
+        # --- Group 5: About & Updates ---
+        c5, c5_lay, self._hdr_about = self._make_card(body, "settings_group_about")
+        upd_wrap = QWidget(c5)
+        uw_lay = QHBoxLayout(upd_wrap)
+        uw_lay.setContentsMargins(0, 0, 0, 0)
+        uw_lay.setSpacing(8)
+        self.btn_check_updates = ActionButton(esc_amp(t("check_updates_btn")), "refresh", palette.TEXT_2, 14, upd_wrap)
+        self.btn_check_updates.setFixedHeight(32)
+        self.btn_check_updates.clicked.connect(self.checkUpdatesRequested.emit)
+        self.btn_open_releases = ActionButton(esc_amp(t("open_release_page")), "external", palette.TEXT_2, 13, upd_wrap)
+        self.btn_open_releases.setProperty("variant", "ghost")
+        self.btn_open_releases.setFixedHeight(32)
+        self.btn_open_releases.clicked.connect(self.openReleasesRequested.emit)
+        uw_lay.addWidget(self.btn_check_updates)
+        uw_lay.addWidget(self.btn_open_releases)
+        self._row_about = SettingRow(f"TunnelScout v{APP_VERSION}", t("about_version_sub", v=APP_VERSION), upd_wrap, c5)
+        c5_lay.addWidget(self._row_about)
+        lay.addWidget(c5)
+
         lay.addStretch(1)
         self._switches = [
             self.chk_reduced_motion,
@@ -223,6 +245,12 @@ class SettingsView(QWidget):
         for div in self._dividers:
             div.setStyleSheet(f"background-color: {pal.BORDER}; border: none;")
         self._btn_browse_cli.set_vector_icon("folder", pal.TEXT_2, 14)
+        self.btn_check_updates.set_vector_icon("refresh", pal.TEXT_2, 14)
+        self.btn_open_releases.set_vector_icon("external", pal.TEXT_2, 13)
+
+    def set_update_busy(self, busy: bool) -> None:
+        self.btn_check_updates.setEnabled(not busy)
+        self.btn_check_updates.setText(esc_amp(t("update_checking") if busy else t("check_updates_btn")))
 
     def is_docker_ready(self) -> bool:
         return self._docker_ok
@@ -284,6 +312,10 @@ class SettingsView(QWidget):
         self._hdr_test.setText(t("settings_group_testing"))
         self._hdr_conn.setText(t("settings_group_connection"))
         self._hdr_eng.setText(t("settings_group_engine"))
+        self._hdr_about.setText(t("settings_group_about"))
+        self._row_about.set_texts(f"TunnelScout v{APP_VERSION}", t("about_version_sub", v=APP_VERSION))
+        self.btn_check_updates.setText(esc_amp(t("check_updates_btn")))
+        self.btn_open_releases.setText(esc_amp(t("open_release_page")))
 
         self._row_lang.set_texts(t("language"))
         self._row_theme.set_texts(t("opt_theme"))

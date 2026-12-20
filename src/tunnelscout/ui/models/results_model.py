@@ -24,6 +24,47 @@ ROLE_STAR_COLOR = Qt.ItemDataRole.UserRole + 6
 COL_KEYS = ("location", "country", "route", "result", "connect", "ping", "loss", "speed", "tested")
 
 
+def cycle_multi_sort(specs: list[tuple[str, bool]], col_key: str, shift: bool = False) -> list[tuple[str, bool]]:
+    """Update ordered `(col_key, desc)` sort specs.
+
+    Plain click replaces with a 3-state single-column cycle (`Speed` opens desc, others asc, 3rd click resets).
+    Shift+Click appends a tie-breaker or toggles/removes an existing tie-breaker cleanly.
+    """
+    cur = list(specs or ())
+    default_desc = col_key == "speed"
+    if not shift:
+        if len(cur) > 1 or not cur or cur[0][0] != col_key:
+            return [(col_key, default_desc)]
+        if cur[0][1] == default_desc:
+            return [(col_key, not default_desc)]
+        return []
+    for idx, (k, desc) in enumerate(cur):
+        if k == col_key:
+            if desc == default_desc:
+                cur[idx] = (k, not default_desc)
+            else:
+                cur.pop(idx)
+            return cur
+    cur.append((col_key, default_desc))
+    return cur
+
+
+def apply_multi_sort(
+    rows: list[dict[str, Any]],
+    specs: list[tuple[str, bool]],
+    has_val_fn,
+    key_fn,
+) -> list[dict[str, Any]]:
+    """Apply stable multi-column Python Timsort keeping missing values strictly at the bottom."""
+    out = list(rows)
+    for col, desc in reversed(specs):
+        present = [r for r in out if has_val_fn(col, r)]
+        missing = [r for r in out if not has_val_fn(col, r)]
+        present.sort(key=lambda r, c=col: key_fn(c, r), reverse=desc)
+        out = present + missing
+    return out
+
+
 def format_tested_display(ts: str) -> str:
     if not ts:
         return t("never_tested")
@@ -97,6 +138,21 @@ class ResultsTableModel(QAbstractTableModel):
         self._network_scope: str = "all"
         self._best_per_country: bool = False
         self._starred_keys: set[tuple[str, str, str, str, int]] = set()
+        self._sort_specs: list[tuple[str, bool]] = []
+
+    def sort_specs(self) -> list[tuple[str, bool]]:
+        return list(self._sort_specs)
+
+    def cycle_sort_column(self, col_idx: int, shift: bool = False) -> list[tuple[str, bool]]:
+        if 0 <= col_idx < len(COL_KEYS):
+            self._sort_specs = cycle_multi_sort(self._sort_specs, COL_KEYS[col_idx], shift=shift)
+            self._rebuild_projection()
+        return list(self._sort_specs)
+
+    def reset_sort(self) -> None:
+        if self._sort_specs:
+            self._sort_specs.clear()
+            self._rebuild_projection()
 
     def set_palette(self, pal: ThemePalette) -> None:
         self._palette = pal
@@ -207,6 +263,9 @@ class ResultsTableModel(QAbstractTableModel):
                 filtered = dedup
         else:
             filtered = smart_rank_results(filtered)
+
+        if self._sort_specs:
+            filtered = apply_multi_sort(filtered, self._sort_specs, self._has_sort_value, self._sort_value)
 
         self._rows = filtered
         self.endResetModel()
@@ -373,15 +432,40 @@ class RouteFilterProxyModel(QSortFilterProxyModel):
         self.invalidateFilter()
 
     def sort_column(self) -> int:
+        src = self.sourceModel()
+        if isinstance(src, ResultsTableModel):
+            specs = src.sort_specs()
+            if specs and specs[0][0] in COL_KEYS:
+                return COL_KEYS.index(specs[0][0])
+            return -1
         return self._sort_col
+
+    def sort_specs(self) -> list[tuple[str, bool]]:
+        src = self.sourceModel()
+        if isinstance(src, ResultsTableModel):
+            return src.sort_specs()
+        return []
 
     def reset_sort(self) -> None:
         self._sort_col = -1
         self._sort_order = Qt.SortOrder.AscendingOrder
-        self.sort(-1, Qt.SortOrder.AscendingOrder)
+        src = self.sourceModel()
+        if isinstance(src, ResultsTableModel):
+            src.reset_sort()
 
-    def cycle_sort(self, column: int) -> tuple[int, Qt.SortOrder]:
-        """3-state sort cycle (`Speed` opens descending, others ascending, 3rd click resets)."""
+    def cycle_sort(self, column: int, shift: bool = False) -> tuple[int, Qt.SortOrder]:
+        """Instant Python Timsort single- or Shift+Click multi-column sort (3rd click resets)."""
+        src = self.sourceModel()
+        if isinstance(src, ResultsTableModel):
+            specs = src.cycle_sort_column(column, shift=shift)
+            if not specs:
+                self._sort_col = -1
+                self._sort_order = Qt.SortOrder.AscendingOrder
+                return -1, Qt.SortOrder.AscendingOrder
+            first_key, first_desc = specs[0]
+            self._sort_col = COL_KEYS.index(first_key)
+            self._sort_order = Qt.SortOrder.DescendingOrder if first_desc else Qt.SortOrder.AscendingOrder
+            return self._sort_col, self._sort_order
         col_key = COL_KEYS[column]
         default_desc = col_key == "speed"
         if self._sort_col != column:
