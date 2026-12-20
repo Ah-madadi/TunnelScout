@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=TunnelScout
+Comment=Find the Windscribe servers, protocols, and speeds that actually work on your network
+Exec=tunnelscout
+Icon=tunnelscout
+Terminal=false
+Categories=Network;Utility;
+StartupWMClass=TunnelScout

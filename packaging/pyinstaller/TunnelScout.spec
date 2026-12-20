@@ -1,0 +1,172 @@
+# -*- mode: python ; coding: utf-8 -*-
+import os
+import platform
+
+ROOT = os.path.abspath(os.path.join(SPECPATH, "..", ".."))
+SYS = platform.system()
+
+icon_file = os.path.join(ROOT, "assets", "icons", "tunnelscout.ico")
+if SYS == "Darwin":
+    icon_file = os.path.join(ROOT, "assets", "icons", "tunnelscout.icns")
+elif SYS == "Linux":
+    icon_file = os.path.join(ROOT, "assets", "icons", "tunnelscout.png")
+
+datas = [
+    (os.path.join(ROOT, "assets", "fonts"), os.path.join("assets", "fonts")),
+    (os.path.join(ROOT, "assets", "icons"), os.path.join("assets", "icons")),
+    (os.path.join(ROOT, "assets", "flags"), os.path.join("assets", "flags")),
+    (os.path.join(ROOT, "locations.json"), "."),
+]
+
+a = Analysis(
+    [os.path.join(SPECPATH, "entry.py")],
+    pathex=[os.path.join(ROOT, "src")],
+    binaries=[],
+    datas=datas,
+    hiddenimports=[],
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=[
+        "tkinter",
+        "_tkinter",
+        "customtkinter",
+        "pytest",
+        "_pytest",
+        "unittest",
+        "pydoc",
+        "doctest",
+        "PySide6.QtQml",
+        "PySide6.QtQmlModels",
+        "PySide6.QtQmlCore",
+        "PySide6.QtQuick",
+        "PySide6.QtQuickWidgets",
+        "PySide6.QtQuickControls2",
+        "PySide6.QtWebEngineCore",
+        "PySide6.QtWebEngineWidgets",
+        "PySide6.QtWebChannel",
+        "PySide6.QtPdf",
+        "PySide6.QtPdfWidgets",
+        "PySide6.QtMultimedia",
+        "PySide6.QtMultimediaWidgets",
+        "PySide6.QtSpatialAudio",
+        "PySide6.QtNetwork",
+        "PySide6.QtSql",
+        "PySide6.QtTest",
+        "PySide6.QtXml",
+        "PySide6.QtDesigner",
+        "PySide6.QtHelp",
+        "PySide6.QtUiTools",
+        "PySide6.QtOpenGL",
+        "PySide6.QtOpenGLWidgets",
+        "PySide6.QtSvg",
+        "PySide6.QtSvgWidgets",
+        "PySide6.Qt3DCore",
+        "PySide6.Qt3DRender",
+        "PySide6.Qt3DInput",
+        "PySide6.Qt3DLogic",
+        "PySide6.Qt3DAnimation",
+        "PySide6.Qt3DExtras",
+        "PySide6.QtCharts",
+        "PySide6.QtDataVisualization",
+        "PySide6.QtGraphs",
+        "PySide6.QtBluetooth",
+        "PySide6.QtNfc",
+        "PySide6.QtPositioning",
+        "PySide6.QtLocation",
+        "PySide6.QtSensors",
+        "PySide6.QtSerialPort",
+        "PySide6.QtSerialBus",
+        "PySide6.QtRemoteObjects",
+        "PySide6.QtScxml",
+        "PySide6.QtStateMachine",
+        "PySide6.QtTextToSpeech",
+        "PySide6.QtVirtualKeyboard",
+        "PySide6.QtDBus",
+    ],
+    noarchive=False,
+    optimize=0,
+)
+
+# Strip unused giant Qt6 binaries, plugins, and translation catalogs while keeping Core/Gui/Widgets + ICO/JPEG/PNG.
+_DROP_BINARY_SUBSTRS = (
+    "opengl32sw.dll",
+    "d3dcompiler_47.dll",
+    "qt6opengl",
+    "qt6qml",
+    "qt6quick",
+    "qt6pdf",
+    "qt6svg",
+    "qt6network",
+    "qt6virtualkeyboard",
+    "qsvg",
+    "qgif",
+    "qwebp",
+    "qtiff",
+)
+_DROP_DATA_SUBSTRS = (
+    "pyside6/translations/",
+    "pyside6/qml/",
+    "pyside6\\translations\\",
+    "pyside6\\qml\\",
+    "qt6/translations/",
+    "qt6/qml/",
+)
+
+
+def _keep_toc_entry(entry, drop_substrs):
+    dest = entry[0].lower().replace("\\", "/")
+    src = (entry[1] if len(entry) > 1 and isinstance(entry[1], str) else "").lower().replace("\\", "/")
+    if dest.startswith(("assets/", "locations.json")):
+        return True
+    for needle in drop_substrs:
+        n = needle.replace("\\", "/")
+        if n in dest or n in src:
+            return False
+    return True
+
+
+a.binaries = [e for e in a.binaries if _keep_toc_entry(e, _DROP_BINARY_SUBSTRS)]
+a.datas = [e for e in a.datas if _keep_toc_entry(e, _DROP_DATA_SUBSTRS)]
+pyz = PYZ(a.pure)
+
+exe = EXE(
+    pyz,
+    a.scripts,
+    [],
+    exclude_binaries=True,
+    name="TunnelScout",
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=False,
+    console=False,
+    disable_windowed_traceback=False,
+    argv_emulation=False,
+    target_arch=None,
+    codesign_identity=None,
+    entitlements_file=None,
+    icon=icon_file,
+)
+
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.datas,
+    strip=False,
+    upx=False,
+    name="TunnelScout",
+)
+
+if SYS == "Darwin":
+    app = BUNDLE(
+        coll,
+        name="TunnelScout.app",
+        icon=icon_file,
+        bundle_identifier="com.ahmadadi.tunnelscout",
+        info_plist={
+            "CFBundleShortVersionString": "2.0.0",
+            "CFBundleVersion": "2.0.0",
+            "NSHighResolutionCapable": True,
+        },
+    )

@@ -1,0 +1,467 @@
+"""Headless PySide6 UI tests (pytest-qt + QT_QPA_PLATFORM=offscreen)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide6.QtCore import Qt
+
+from tunnelscout.constants import resolve_app_paths
+from tunnelscout.core import i18n
+from tunnelscout.core.config import ConfigManager
+from tunnelscout.core.database import DatabaseManager
+from tunnelscout.core.locations import LocationManager
+from tunnelscout.ui.dialogs.location_picker import LocationPickerDialog
+from tunnelscout.ui.dialogs.port_selector import PortSelectorDialog
+from tunnelscout.ui.dialogs.welcome_wizard import WelcomeWizardDialog
+from tunnelscout.ui.icons import vector_icon
+from tunnelscout.ui.models.results_model import ResultsTableModel, RouteFilterProxyModel
+from tunnelscout.ui.models.starred_model import StarredTableModel
+from tunnelscout.ui.theme import THEME_ORDER, THEMES, ThemeManager
+from tunnelscout.ui.views.main_window import MainWindow
+from tunnelscout.ui.widgets.controls import VelvetCheckBox
+
+
+def _make_window(qtbot, tmp_path: Path) -> MainWindow:
+    paths = resolve_app_paths(data_dir_override=tmp_path)
+    cfg_mgr = ConfigManager(paths.config_file)
+    cfg_data = cfg_mgr.load()
+    cfg_data["welcome_seen"] = True
+    db = DatabaseManager(paths.db_file, paths.reports_dir)
+    loc_mgr = LocationManager(paths.locations_file)
+    theme_mgr = ThemeManager("velvet")
+    win = MainWindow(
+        paths,
+        cfg_mgr,
+        db,
+        loc_mgr,
+        theme_mgr,
+        cfg_data,
+        disable_background_io=True,
+    )
+    qtbot.addWidget(win)
+    return win
+
+
+def test_main_window_live_theme_and_rtl_language_switch(qtbot, tmp_path):
+    win = _make_window(qtbot, tmp_path)
+    try:
+        # Live theme switch across all 7 themes without restart
+        for theme_name in THEME_ORDER:
+            win.switch_theme(theme_name)
+            assert win.theme_mgr.name == theme_name
+
+        # Live switch to Persian (full RTL) and back to English (LTR)
+        win.switch_language("fa")
+        assert win.layoutDirection() == Qt.LayoutDirection.RightToLeft
+        assert win.tab_bar.tabText(0) == i18n.STRINGS["tab_results"]["fa"]
+        assert win.setup_view.combo_profiles.itemText(0) == i18n.STRINGS["choose_profile"]["fa"]
+
+        # Verify all 3 focused pages and 4 Dashboard workspace tabs switch cleanly
+        assert win.page_stack.count() == 3
+        for p_idx in range(3):
+            win.switch_page(p_idx)
+            assert win.page_stack.currentIndex() == p_idx
+        win.switch_page(0)
+        assert win.tab_stack.count() == 4
+        for t_idx in range(4):
+            win.tab_bar.setCurrentIndex(t_idx, emit=True)
+            assert win.tab_stack.currentIndex() == t_idx
+            assert win.toolbar_stack.currentIndex() == t_idx
+        win.tab_bar.setCurrentIndex(0, emit=True)
+
+        win.switch_language("ru")
+        assert win.layoutDirection() == Qt.LayoutDirection.LeftToRight
+        assert win.tab_bar.tabText(0) == i18n.STRINGS["tab_results"]["ru"]
+
+        win.switch_language("en")
+        assert win.layoutDirection() == Qt.LayoutDirection.LeftToRight
+        assert hasattr(win, "stats_strip")
+    finally:
+        win._shutdown()
+
+
+def test_results_model_sorting_keeps_missing_last_and_updates_in_place():
+    model = ResultsTableModel(THEMES["velvet"])
+    model.load_rows(
+        [
+            {"city": "Slow", "node": "a", "country": "DE", "proto": "tcp", "port": 443, "status": "SUCCESS", "duration": 10.0, "ping": 200.0, "loss": 5.0, "speed_mbps": 4.0},
+            {"city": "Missing", "node": "b", "country": "DE", "proto": "tcp", "port": 80, "status": "FAILURE", "duration": 0.0, "ping": None, "loss": None, "speed_mbps": None},
+            {"city": "Fast", "node": "c", "country": "NL", "proto": "udp", "port": 53, "status": "SUCCESS", "duration": 5.0, "ping": 60.0, "loss": 0.0, "speed_mbps": 28.0},
+        ]
+    )
+    proxy = RouteFilterProxyModel()
+    proxy.setSourceModel(model)
+
+    # Default unsorted order is Smart Rank (Fast -> Slow -> Missing)
+    assert [proxy.index(r, 0).data() for r in range(3)] == ["Fast — c", "Slow — a", "Missing — b"]
+
+    speed_col = 7
+    col, order = proxy.cycle_sort(speed_col)
+    assert col == speed_col and order == Qt.SortOrder.DescendingOrder
+    assert [proxy.index(r, 0).data() for r in range(3)] == ["Fast — c", "Slow — a", "Missing — b"]
+
+    col, order = proxy.cycle_sort(speed_col)
+    assert order == Qt.SortOrder.AscendingOrder
+    assert [proxy.index(r, 0).data() for r in range(3)] == ["Slow — a", "Fast — c", "Missing — b"]
+
+    # 3rd click resets back to Smart Rank
+    col, _order = proxy.cycle_sort(speed_col)
+    assert col == -1
+    assert [proxy.index(r, 0).data() for r in range(3)] == ["Fast — c", "Slow — a", "Missing — b"]
+
+
+def test_location_picker_tree_tristate_and_search(qtbot, tmp_path):
+    paths = resolve_app_paths(data_dir_override=tmp_path)
+    locs = [
+        {"city": "Frankfurt", "location": "Castle", "country": "Germany", "country_code": "de", "continent": "Europe", "is_free": True},
+        {"city": "Berlin", "location": "Wall", "country": "Germany", "country_code": "de", "continent": "Europe", "is_free": False},
+        {"city": "Miami", "location": "Vice", "country": "US East", "country_code": "us", "continent": "North America", "is_free": False},
+    ]
+    dlg = LocationPickerDialog(None, paths.assets_dir, locs, {"Frankfurt|Castle"}, set())
+    qtbot.addWidget(dlg)
+    assert dlg.model.rowCount() == 2
+    dlg._select_region("USA")
+    assert dlg.model.rowCount() == 1
+    dlg._select_region("All")
+    dlg.entry_search.setText("Miami")
+    assert dlg.model.rowCount() == 1
+    assert dlg.selected_keys() == {"Frankfurt|Castle"}
+
+
+def test_welcome_wizard_slides_and_lang_switch(qtbot):
+    wiz = WelcomeWizardDialog(None, cli_ok=True, diag_opt_in=True, dont_show_again=False)
+    qtbot.addWidget(wiz)
+    assert wiz.stack.currentIndex() == 0
+    wiz.btn_next.click()
+    assert wiz.stack.currentIndex() == 1
+    wiz._switch_lang("fa")
+    assert wiz.layoutDirection() == Qt.LayoutDirection.RightToLeft
+    wiz._switch_lang("en")
+    assert wiz.layoutDirection() == Qt.LayoutDirection.LeftToRight
+    wiz.btn_next.click()
+    assert wiz.stack.currentIndex() == 2
+
+
+def test_location_picker_star_selected_and_port_selector_velvet_checkbox(qtbot, tmp_path):
+    paths = resolve_app_paths(data_dir_override=tmp_path)
+    locs = [
+        {"city": "Frankfurt", "location": "Castle", "country": "Germany", "country_code": "de", "continent": "Europe", "is_free": True},
+    ]
+    starred_capture: list[tuple[list[dict], bool]] = []
+    dlg = LocationPickerDialog(
+        None,
+        paths.assets_dir,
+        locs,
+        {"Frankfurt|Castle"},
+        set(),
+        on_star_keys=lambda items, flag: starred_capture.append((items, flag)),
+    )
+    qtbot.addWidget(dlg)
+    dlg._star_selected()
+    assert len(starred_capture) == 1
+    assert starred_capture[0][1] is True
+    assert starred_capture[0][0][0]["city"] == "Frankfurt"
+
+    s_model = StarredTableModel(THEMES["velvet"])
+    s_model.set_rows([{"city": "Frankfurt", "node": "Castle", "country": "Germany", "proto": "", "port": 0}])
+    assert s_model.index(0, 2).data() == i18n.t("route_auto")
+
+    pdlg = PortSelectorDialog(dlg, "udp", {53: True, 443: False}, THEMES["velvet"])
+    qtbot.addWidget(pdlg)
+    assert isinstance(pdlg._checks[53], VelvetCheckBox)
+    assert pdlg.result_ports() == {53: True, 443: False}
+
+
+def test_interactive_spotlight_tour_steps(qtbot, tmp_path):
+    win = _make_window(qtbot, tmp_path)
+    try:
+        win.show()
+        win._start_tour()
+        assert win._tour_overlay.isVisible()
+        assert len(win._tour_overlay._steps) == 4
+        assert win.page_stack.currentIndex() == 1  # Setup page (scope_box)
+        win._tour_overlay.next_step()
+        assert win._tour_overlay._idx == 1
+        assert win.page_stack.currentIndex() == 1  # Setup page (proto_card)
+        win._tour_overlay.next_step()
+        assert win.page_stack.currentIndex() == 0  # Dashboard (btn_quick)
+        win._tour_overlay.next_step()
+        assert win._tour_overlay._idx == 3
+        assert win.page_stack.currentIndex() == 2  # Settings (chk_watchdog)
+        win._tour_overlay.next_step()
+        assert not win._tour_overlay.isVisible()
+        assert win.page_stack.currentIndex() == 0  # Returns to Dashboard
+        assert win.runner.running is False
+    finally:
+        win._shutdown()
+
+
+def test_vector_icons_and_motion_skip_scrollarea(qtbot):
+    from PySide6.QtWidgets import QTableView
+    from tunnelscout.ui.motion import fade_in_widget
+
+    for name in ("compass", "globe", "star", "star_filled", "activity", "terminal", "settings", "zap", "play", "shield"):
+        ic = vector_icon(name, "#E5D9C5", 16)
+        assert not ic.isNull()
+
+    tbl = QTableView()
+    qtbot.addWidget(tbl)
+    tbl.show()
+    assert fade_in_widget(tbl, duration=150) is None
+    assert tbl.graphicsEffect() is None
+
+
+def test_live_animations_do_not_crash_after_completion(qtbot, tmp_path, monkeypatch):
+    from tunnelscout.ui.motion import set_reduced_motion
+
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    set_reduced_motion(False)
+    win = _make_window(qtbot, tmp_path)
+    try:
+        win.show()
+
+        # 1. ToggleSwitch animation across completion boundary
+        sw = win.setup_view.chk_filter_favs
+        sw.setChecked(True)
+        qtbot.wait(190)
+        sw.setChecked(False)
+        qtbot.wait(50)
+
+        # 2. NavigationSidebar + SegmentedControl animations across completion boundary
+        win.nav.nav_button(1).click()
+        qtbot.wait(210)
+        win.nav.nav_button(2).click()
+        qtbot.wait(210)
+        win.nav.nav_button(0).click()
+        qtbot.wait(50)
+        win.tab_bar.setCurrentIndex(2, emit=True)
+        qtbot.wait(190)
+        win.tab_bar.setCurrentIndex(0, emit=True)
+        qtbot.wait(40)
+
+        # 2b. HeroStatusCard state transitions (connecting -> phase -> connected -> best disconnected)
+        sample_route = {
+            "city": "Frankfurt",
+            "node": "Castle",
+            "country": "Germany",
+            "proto": "stealth",
+            "port": 443,
+            "ping": 118.0,
+            "loss": 0.0,
+            "duration": 9.2,
+            "speed_mbps": 14.2,
+        }
+        win.hero.set_connecting(sample_route, country_code="de")
+        win.hero.phase_bar.set_phase(0, "done", 0.4)
+        win.hero.phase_bar.set_phase(1, "active")
+        qtbot.wait(120)
+        win.hero.set_idle_best(sample_route, sample_route, country_code="de", is_starred=True, has_faster=False)
+        qtbot.wait(40)
+        win.hero.set_idle_best(sample_route, None, country_code="de", is_starred=True, has_faster=False)
+        assert win.hero._mode == "best"
+
+        # 3. AnimatedYieldBar animation across completion boundary
+        win.insights.update_results(
+            [
+                {"proto": "wireguard", "port": 1194, "status": "SUCCESS"},
+                {"proto": "udp", "port": 53, "status": "FAILURE"},
+            ]
+        )
+        qtbot.wait(270)
+        win.insights.update_results(
+            [
+                {"proto": "wireguard", "port": 1194, "status": "FAILURE"},
+                {"proto": "udp", "port": 53, "status": "SUCCESS"},
+            ]
+        )
+        qtbot.wait(50)
+
+        # 4. SpotlightTourOverlay spotlight rect animation across completion boundary
+        win._start_tour()
+        win._tour_overlay.next_step()
+        qtbot.wait(270)
+        win._tour_overlay.next_step()
+        qtbot.wait(50)
+        win._tour_overlay.stop()
+    finally:
+        set_reduced_motion(False)
+        win._shutdown()
+
+
+def test_constant_hero_height_widths_stage_reset_and_sort_stability(qtbot, tmp_path):
+    win = _make_window(qtbot, tmp_path)
+    try:
+        win.resize(1240, 800)
+        win.show()
+        sample = {
+            "city": "Frankfurt",
+            "node": "Castle",
+            "country": "Germany",
+            "proto": "stealth",
+            "port": 443,
+            "status": "SUCCESS",
+            "duration": 9.2,
+            "ping": 118.0,
+            "loss": 0.0,
+            "speed_mbps": 14.2,
+        }
+        win._on_result_added(sample)
+        win._on_result_added(
+            {
+                "city": "Zurich",
+                "node": "Alphorn",
+                "country": "Switzerland",
+                "proto": "udp",
+                "port": 53,
+                "status": "FAILURE",
+                "duration": 10.0,
+                "ping": None,
+                "loss": None,
+                "speed_mbps": None,
+            }
+        )
+
+        # 1. Constant 148px Hero height across all states
+        assert win.hero.height() == 148
+        win.hero.set_connecting(sample, country_code="de")
+        assert win.hero.height() == 148
+        win.hero.phase_bar.set_phase(0, "done", 0.5)
+        win.hero.phase_bar.set_phase(1, "fail")
+        win.hero.set_running_progress(2, 10, "Zurich", "Alphorn", "Switzerland", "udp:53", country_code="ch")
+        assert win.hero.height() == 148
+        # Verify stage reset cleared stale previous test colors
+        assert [p._state for p in win.hero.phase_bar._pills] == ["idle", "idle", "idle", "idle", "idle"]
+
+        win.hero.set_idle_best(sample, sample, country_code="de", is_starred=False, has_faster=True)
+        assert win.hero.height() == 148
+        w_unstarred = win.hero._btn_star.width()
+        win.hero.set_idle_best(sample, sample, country_code="de", is_starred=True, has_faster=True)
+        assert win.hero._btn_star.width() == w_unstarred
+        assert win.hero.height() == 148
+
+        # 2. Fixed Start button width when test count changes
+        start_w0 = win.btn_start.width()
+        win.btn_start.setText(i18n.t("start_n", n="7,020"))
+        assert win.btn_start.width() == start_w0
+
+        # 3. Table column widths stay identical when sorting & Smart rank reset pill toggles cleanly
+        tbl = win.results_view.table
+        before_widths = [tbl.columnWidth(c) for c in range(tbl.model().columnCount())]
+        assert win.results_view.btn_reset_sort.isHidden()
+        win.results_view._on_header_click(0)
+        assert not win.results_view.btn_reset_sort.isHidden()
+        after_widths = [tbl.columnWidth(c) for c in range(tbl.model().columnCount())]
+        assert after_widths == before_widths
+        win.results_view.btn_reset_sort.click()
+        assert win.results_view.btn_reset_sort.isHidden()
+        assert win.results_view.proxy.sort_column() == -1
+
+        assert win.starred_view.btn_reset_sort.isHidden()
+        win.starred_view._on_header_click(0)
+        assert not win.starred_view.btn_reset_sort.isHidden()
+        win.starred_view.btn_reset_sort.click()
+        assert win.starred_view.btn_reset_sort.isHidden()
+        assert win.starred_view.proxy.sort_column() == -1
+
+        # 4. Transient poll never drops connected Hero state; 2 explicit disconnects do
+        win._set_connected("Frankfurt — Castle · stealth:443", sample)
+        win._apply_polled_status({"connected": False, "transient": True, "explicit_disconnected": False})
+        assert win._connected_label is not None
+        win._apply_polled_status({"connected": False, "transient": False, "explicit_disconnected": True})
+        assert win._connected_label is not None
+        win._apply_polled_status({"connected": False, "transient": False, "explicit_disconnected": True})
+        assert win._connected_label is None
+
+        # 5. Green pill switches to Dashboard without disconnecting
+        win._set_connected("Frankfurt — Castle · stealth:443", sample)
+        win.switch_page(2)
+        win._btn_connected_pill.click()
+        assert win.page_stack.currentIndex() == 0
+        assert win._connected_label is not None
+
+        # 6. Inline DB count/clear work cleanly for Skip already tested OFF
+        assert win.db.count_results() == 0
+        win.db.record_result("Castle", "Frankfurt", "Germany", "stealth", 443, "SUCCESS", 3.0, 110.0, 0.0, "Manual", net_fp="n1")
+        assert win.db.count_results("n1") == 1
+        win.db.clear_results("n1")
+        assert win.db.count_results("n1") == 0
+
+        # 7. ModalOverlayHost frosted backdrop & centered card positioning
+        win.modal_host.setGeometry(win.rect())
+        win.modal_host._capture_blurred_backdrop()
+        assert not win.modal_host._backdrop_pm.isNull()
+    finally:
+        win._shutdown()
+
+
+def test_collapsed_sidebar_dot_centering_vector_star_and_referral_card(qtbot, tmp_path):
+    from PySide6.QtWidgets import QLabel
+
+    from tunnelscout.ui.models.results_model import ROLE_IS_STARRED
+
+    win = _make_window(qtbot, tmp_path)
+    try:
+        win.resize(1240, 800)
+        win.show()
+        sample = {
+            "city": "Frankfurt",
+            "node": "Castle",
+            "country": "Germany",
+            "proto": "stealth",
+            "port": 443,
+            "status": "SUCCESS",
+            "duration": 9.2,
+            "ping": 118.0,
+            "loss": 0.0,
+            "speed_mbps": 14.2,
+        }
+        win._on_result_added(sample)
+        win._set_routes_starred([sample], True)
+        idx0 = win.results_model.index(0, 0)
+        assert win.results_model.data(idx0, ROLE_IS_STARRED) is True
+        assert "★" not in str(win.results_model.data(idx0, Qt.ItemDataRole.DisplayRole))
+
+        # Collapsed sidebar dot sits dead-center inside the 38x38 dock card
+        win.nav.set_cli_ready(True)
+        win.nav.set_expanded(False)
+        qtbot.wait(30)
+        dot_center = win.nav._cli_dot.geometry().center()
+        dock_center = win.nav._dock_card.rect().center()
+        assert abs(dot_center.x() - dock_center.x()) <= 1
+        assert abs(dot_center.y() - dock_center.y()) <= 1
+
+        # Welcome referral card uses a single focusable surface + passive CTA badge label
+        wiz = WelcomeWizardDialog(
+            win,
+            cli_ok=True,
+            diag_opt_in=True,
+            dont_show_again=False,
+            palette=win.theme_mgr.palette,
+            current_lang="en",
+        )
+        wiz._go(2)
+        assert isinstance(wiz._lbl_ref_cta, QLabel)
+        assert wiz._lbl_ref_cta.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        wiz._ref_card._apply_style(True)
+        assert win.theme_mgr.palette.ACCENT in wiz._lbl_ref_cta.styleSheet()
+        wiz._ref_card._apply_style(False)
+        assert win.theme_mgr.palette.ACCENT_SOFT in wiz._lbl_ref_cta.styleSheet()
+        wiz.close()
+
+        # Parallel Docker workers combo stays locked at 1 when Docker is unavailable
+        sv = win.settings_view
+        assert not sv.combo_workers.isEnabled()
+        assert sv.combo_workers.currentData() == 1
+        sv.set_running_locked(True)
+        sv.set_running_locked(False)
+        assert not sv.combo_workers.isEnabled()
+        sv.set_docker_status(True, "27.1.1")
+        assert sv.combo_workers.isEnabled()
+        sv.combo_workers.setCurrentIndex(2)
+        assert sv.combo_workers.currentData() == 3
+        sv.set_docker_status(False, "")
+        assert not sv.combo_workers.isEnabled()
+        assert sv.combo_workers.currentData() == 1
+    finally:
+        win._shutdown()

@@ -5,6 +5,43 @@ All notable changes to TunnelScout, newest first. Versions follow
 app is used, a minor release adds features, a major release changes or removes something existing
 setups rely on.
 
+## 2.0.0 (v2-pyside6 rewrite)
+
+### Changed
+
+- **Complete PySide6 (Qt6) ground-up rewrite (`src/tunnelscout/`).** Removed CustomTkinter/Tkinter
+  and separated the codebase cleanly into `core/`, `backends/` (`VpnBackend` abstraction with
+  `WindscribeCliBackend` + `ParallelDockerPool`), and `ui/` (Model/View tables, QSS theme engine,
+  native `QSystemTrayIcon`, and `RunnerSignalBridge`).
+- **Native Arabic/Persian shaping, full RTL tables & live switching.** Qt6 + HarfBuzz renders
+  `Vazirmatn` natively across Windows, Linux, and macOS without `vis()` hacks; `StatusDotDelegate`
+  places health dots on the right in RTL; all 7 themes (**Velvet** default) and all 3 languages
+  (**EN / FA / RU**) switch live in-place without restarting.
+- **License transition to pure MIT.** Clean v2.0 rewrite licensed under the standard MIT License
+  attributed to Amir Hossein Madadi.
+- **Dual-mode data directory.** Uses OS standard data directories (`%LOCALAPPDATA%\TunnelScout`,
+  `~/.local/share/TunnelScout`, `~/Library/Application Support/TunnelScout`) for system installs
+  with automatic v1.8 import, while keeping portable mode when `.portable` or adjacent
+  `config.json` is present.
+
+### Added
+
+- **Zero-permission, zero-CMD physical network identification.** Uses Win32 `iphlpapi.dll`
+  (`GetIpForwardTable` + `GetIfEntry` + `SendARP`) on Windows and `/proc/net/*` + `/sys/class/net`
+  on Linux (filtering out virtual VPN adapters) to identify physical networks without Location
+  Permissions or console popups, backed by a `networks` SQLite table with user-friendly renaming and
+  a **Network Scope** selector (`All networks` vs `This network`).
+- **Dynamic Community ISP Protocol+Port Advisory (48h & 7d).** Added anonymized `GET /advisory`
+  aggregation to `tools/telemetry_worker/worker.mjs` with k-anonymity thresholds (`tried >= 5`,
+  `unique_clients >= 2`), Wilson-score ranking, and strict `ISP + proto:port` whitelisting (never
+  exposing server names or IPs). Integrated `IspAdvisoryClient` with SQLite caching, Insights card
+  with `48h / 7d` toggle, one-click priority apply, and Quick Find boosting.
+- **Modern cross-platform packaging & SHA-256 verified auto-updater.** Added Windows Inno Setup
+  (`--onedir`), Windows Portable ZIP, Linux **AppImage** & **`.deb`**, and macOS **`.dmg`**, with
+  `SHA256SUMS.txt` checksum verification in `core/updater.py`.
+- **Qt6 Accessibility & Reduced Motion.** Native `QAccessible` roles, `accessibleName`/`Description`,
+  OS High Contrast auto-detection on first run, and **Reduce animations** toggle.
+
 ## 1.8.2
 
 ### Fixed

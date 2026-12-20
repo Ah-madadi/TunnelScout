@@ -1,0 +1,275 @@
+"""★ Starred tab with inline-capable toolbar, live search, Connect Best, Test Starred, and Export/Import."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QMenu,
+    QTableView,
+    QVBoxLayout,
+    QWidget,
+)
+
+from tunnelscout.core.i18n import t
+from tunnelscout.ui.delegates.status_delegate import StatusDotDelegate
+from tunnelscout.ui.models.starred_model import STARRED_COL_KEYS, StarredFilterProxyModel, StarredTableModel
+from tunnelscout.ui.theme import THEMES, ThemePalette
+from tunnelscout.ui.widgets.controls import ActionButton, esc_amp
+
+
+class StarredView(QWidget):
+    connectRequested = Signal(object)
+    connectBestRequested = Signal()
+    testStarredRequested = Signal(list)
+    syncWindscribeRequested = Signal()
+    unstarRequested = Signal(list)
+    exportRequested = Signal()
+    importRequested = Signal()
+    toastRequested = Signal(str, str, int)
+
+    def __init__(
+        self,
+        model: StarredTableModel,
+        palette: ThemePalette | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._model = model
+        self._palette = palette or THEMES["velvet"]
+        self._running = False
+
+        self.proxy = StarredFilterProxyModel()
+        self.proxy.setSourceModel(model)
+
+        self.toolbar = QWidget(self)
+        bar = QHBoxLayout(self.toolbar)
+        bar.setContentsMargins(0, 0, 0, 0)
+        bar.setSpacing(8)
+        self.entry_search = QLineEdit(self.toolbar)
+        self.entry_search.setPlaceholderText(t("search_results"))
+        self.entry_search.setToolTip(t("search_tip"))
+        self.entry_search.setAccessibleName(t("search_results"))
+        self.entry_search.textChanged.connect(self._on_search)
+
+        self.btn_connect_best = ActionButton(esc_amp(t("connect_best")), "play", self._palette.ON_ACCENT, 14, self.toolbar)
+        self.btn_connect_best.setProperty("variant", "primary")
+        self.btn_connect_best.setToolTip(t("connect_best_tip"))
+        self.btn_connect_best.clicked.connect(self.connectBestRequested.emit)
+
+        self.btn_test_starred = ActionButton(esc_amp(t("test_starred")), "refresh", self._palette.TEXT_2, 14, self.toolbar)
+        self.btn_test_starred.clicked.connect(lambda: self.testStarredRequested.emit([]))
+
+        self.btn_sync_ws = ActionButton("", "globe", self._palette.TEXT_2, 14, self.toolbar)
+        self.btn_sync_ws.setFixedSize(32, 32)
+        self.btn_sync_ws.setProperty("variant", "ghost")
+        self.btn_sync_ws.setToolTip(t("sync_favs_tip"))
+        self.btn_sync_ws.setAccessibleName(t("refresh_favourites"))
+        self.btn_sync_ws.clicked.connect(self.syncWindscribeRequested.emit)
+
+        self.btn_export = ActionButton("", "download", self._palette.TEXT_2, 14, self.toolbar)
+        self.btn_export.setFixedSize(32, 32)
+        self.btn_export.setProperty("variant", "ghost")
+        self.btn_export.setToolTip(t("export_starred"))
+        self.btn_export.setAccessibleName(t("export_starred"))
+        self.btn_export.clicked.connect(self.exportRequested.emit)
+
+        self.btn_import = ActionButton("", "upload", self._palette.TEXT_2, 14, self.toolbar)
+        self.btn_import.setFixedSize(32, 32)
+        self.btn_import.setProperty("variant", "ghost")
+        self.btn_import.setToolTip(t("import_starred"))
+        self.btn_import.setAccessibleName(t("import_starred"))
+        self.btn_import.clicked.connect(self.importRequested.emit)
+
+        self.btn_reset_sort = ActionButton(esc_amp(t("smart_rank_btn")), "zap", self._palette.CHIP_TEXT, 12, self.toolbar)
+        self.btn_reset_sort.setProperty("variant", "pill")
+        self.btn_reset_sort.setFixedHeight(28)
+        self.btn_reset_sort.setToolTip(t("smart_rank_tip"))
+        self.btn_reset_sort.setVisible(False)
+        self.btn_reset_sort.clicked.connect(self.reset_to_smart_rank)
+
+        bar.addWidget(self.entry_search, 1)
+        bar.addWidget(self.btn_reset_sort)
+        bar.addWidget(self.btn_connect_best)
+        bar.addWidget(self.btn_test_starred)
+        bar.addWidget(self.btn_sync_ws)
+        bar.addWidget(self.btn_export)
+        bar.addWidget(self.btn_import)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(6)
+
+        self.table = QTableView(self)
+        self.table.setModel(self.proxy)
+        self.table.setShowGrid(False)
+        self.table.setAlternatingRowColors(True)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.table.verticalHeader().setVisible(False)
+        self.table.verticalHeader().setDefaultSectionSize(34)
+        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._open_context_menu)
+        self.table.doubleClicked.connect(self._on_double_click)
+
+        delegate = StatusDotDelegate(self.table)
+        self.table.setItemDelegateForColumn(STARRED_COL_KEYS.index("location"), delegate)
+
+        hdr = self.table.horizontalHeader()
+        hdr.setSectionsClickable(True)
+        hdr.setStretchLastSection(False)
+        hdr.setMinimumSectionSize(44)
+        hdr.sectionClicked.connect(self._on_header_click)
+        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        col_widths = {1: 132, 2: 114, 3: 116, 4: 74, 5: 58, 6: 96, 7: 102}
+        for c, w in col_widths.items():
+            hdr.setSectionResizeMode(c, QHeaderView.ResizeMode.Interactive)
+            self.table.setColumnWidth(c, w)
+        root.addWidget(self.table, 1)
+        self.apply_palette(self._palette)
+
+        self._lbl_empty = QLabel(t("starred_empty"), self)
+        self._lbl_empty.setProperty("role", "muted")
+        self._lbl_empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._lbl_empty.setWordWrap(True)
+        root.addWidget(self._lbl_empty)
+
+        self._model.modelReset.connect(self._update_empty_state)
+        self.proxy.rowsInserted.connect(self._update_empty_state)
+        self.proxy.rowsRemoved.connect(self._update_empty_state)
+        self._update_empty_state()
+
+    def apply_palette(self, pal: ThemePalette) -> None:
+        self._palette = pal
+        self.btn_reset_sort.set_vector_icon("zap", pal.CHIP_TEXT, 12)
+        self.btn_connect_best.set_vector_icon("play", pal.ON_ACCENT, 14)
+        self.btn_test_starred.set_vector_icon("refresh", pal.TEXT_2, 14)
+        self.btn_sync_ws.set_vector_icon("globe", pal.TEXT_2, 14)
+        self.btn_export.set_vector_icon("download", pal.TEXT_2, 14)
+        self.btn_import.set_vector_icon("upload", pal.TEXT_2, 14)
+        self.table.viewport().update()
+
+    def set_running(self, running: bool) -> None:
+        self._running = bool(running)
+        self.btn_connect_best.setEnabled(not self._running)
+        self.btn_test_starred.setEnabled(not self._running)
+        self.btn_sync_ws.setEnabled(not self._running)
+
+    def set_speed_visible(self, visible: bool) -> None:
+        self.table.setColumnHidden(STARRED_COL_KEYS.index("speed"), not visible)
+
+    def selected_rows(self) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for idx in self.table.selectionModel().selectedRows():
+            src = self.proxy.mapToSource(idx)
+            row = self._model.row_at(src.row())
+            if isinstance(row, dict):
+                out.append(row)
+        return out
+
+    def select_all_rows(self) -> None:
+        self.table.selectAll()
+
+    def focus_search(self) -> None:
+        self.entry_search.setFocus()
+        self.entry_search.selectAll()
+
+    def delete_selected(self) -> None:
+        sel = self.selected_rows()
+        if sel:
+            self.unstarRequested.emit(sel)
+
+    def retranslate(self) -> None:
+        self.entry_search.setPlaceholderText(t("search_results"))
+        self.entry_search.setToolTip(t("search_tip"))
+        self.btn_reset_sort.setText(esc_amp(t("smart_rank_btn")))
+        self.btn_reset_sort.setToolTip(t("smart_rank_tip"))
+        self.btn_connect_best.setText(esc_amp(t("connect_best")))
+        self.btn_connect_best.setToolTip(t("connect_best_tip"))
+        self.btn_test_starred.setText(esc_amp(t("test_starred")))
+        self.btn_sync_ws.setToolTip(t("sync_favs_tip"))
+        self.btn_sync_ws.setAccessibleName(t("refresh_favourites"))
+        self.btn_export.setToolTip(t("export_starred"))
+        self.btn_export.setAccessibleName(t("export_starred"))
+        self.btn_import.setToolTip(t("import_starred"))
+        self.btn_import.setAccessibleName(t("import_starred"))
+        self._model.refresh_translations()
+        self._update_empty_state()
+
+    def _on_search(self, text: str) -> None:
+        self.proxy.set_search_query(text)
+        self._update_empty_state()
+
+    def reset_to_smart_rank(self) -> None:
+        self.proxy.reset_sort()
+        hdr = self.table.horizontalHeader()
+        hdr.setSortIndicatorShown(False)
+        self.btn_reset_sort.setVisible(False)
+
+    def _on_header_click(self, col: int) -> None:
+        sort_col, order = self.proxy.cycle_sort(col)
+        hdr = self.table.horizontalHeader()
+        hdr.setSortIndicatorShown(sort_col >= 0)
+        if sort_col >= 0:
+            hdr.setSortIndicator(sort_col, order)
+        self.btn_reset_sort.setVisible(sort_col >= 0)
+
+    def _update_empty_state(self) -> None:
+        has_visible = self.proxy.rowCount() > 0
+        self.table.setVisible(has_visible)
+        self._lbl_empty.setVisible(not has_visible)
+        if not has_visible:
+            self._lbl_empty.setText(t("empty_filter") if self._model.rowCount() > 0 else t("starred_empty"))
+
+    def _on_double_click(self, idx) -> None:
+        if self._running:
+            return
+        src = self.proxy.mapToSource(idx)
+        row = self._model.row_at(src.row())
+        if row:
+            self.connectRequested.emit(row)
+
+    def _open_context_menu(self, pos) -> None:
+        idx = self.table.indexAt(pos)
+        selected = self.selected_rows()
+        if not selected and idx.isValid():
+            src = self.proxy.mapToSource(idx)
+            row = self._model.row_at(src.row())
+            if row:
+                selected = [row]
+        if not selected:
+            return
+
+        primary = selected[0]
+        menu = QMenu(self)
+        act_conn = menu.addAction(t("menu_connect", place=primary.get("city") or t("this_route")))
+        act_conn.setEnabled(not self._running)
+        testable = list(selected)
+        act_test = menu.addAction(t("menu_test_n", n=len(testable)))
+        act_test.setEnabled(not self._running and bool(testable))
+        menu.addSeparator()
+        act_unstar = menu.addAction(t("menu_unstar") if len(selected) == 1 else t("menu_unstar_n", n=len(selected)))
+        menu.addSeparator()
+        act_copy = menu.addAction(t("menu_copy_route"))
+
+        chosen = menu.exec(self.table.viewport().mapToGlobal(pos))
+        if chosen is None:
+            return
+        if chosen is act_conn:
+            self.connectRequested.emit(primary)
+        elif chosen is act_test:
+            self.testSelectedRequested.emit(testable)
+        elif chosen is act_unstar:
+            self.unstarRequested.emit(selected)
+        elif chosen is act_copy:
+            QGuiApplication.clipboard().setText(f"{primary.get('proto', '')}:{primary.get('port', '')}")
+            self.toastRequested.emit(t("copied"), "info", 2000)

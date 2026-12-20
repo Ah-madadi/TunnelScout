@@ -1,0 +1,107 @@
+"""PySide6 application entrypoint supporting `--smoke-test`, `--minimized`, and packaged builds."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+import tempfile
+
+from PySide6.QtWidgets import QApplication
+
+from tunnelscout import APP_NAME, APP_VERSION
+from tunnelscout.constants import resolve_app_paths
+from tunnelscout.core.config import ConfigManager
+from tunnelscout.core.database import DatabaseManager
+from tunnelscout.core.locations import LocationManager
+from tunnelscout.ui.resources import app_icon, load_bundled_fonts
+from tunnelscout.ui.theme import ThemeManager
+from tunnelscout.ui.views.main_window import MainWindow
+
+
+_APP_MUTEX_HANDLE = None
+
+
+def _acquire_windows_app_mutex() -> None:
+    """Register a named mutex so Inno Setup & Restart Manager detect running instances cleanly."""
+    global _APP_MUTEX_HANDLE
+    if os.name != "nt" or _APP_MUTEX_HANDLE is not None:
+        return
+    try:
+        import ctypes
+
+        _APP_MUTEX_HANDLE = ctypes.windll.kernel32.CreateMutexW(None, False, "TunnelScoutAppMutex")
+    except Exception:
+        pass
+
+
+def _redirect_frozen_streams(log_file: str) -> None:
+    if not getattr(sys, "frozen", False):
+        return
+    try:
+        stream = open(log_file, "a", encoding="utf-8", errors="replace", buffering=1)
+        sys.stdout = stream
+        sys.stderr = stream
+    except OSError:
+        if sys.stdout is None:
+            sys.stdout = open(os.devnull, "w")
+        if sys.stderr is None:
+            sys.stderr = open(os.devnull, "w")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="tunnelscout")
+    parser.add_argument("--smoke-test", action="store_true", help="Boot into an isolated temp dir and exit cleanly")
+    parser.add_argument("--minimized", action="store_true", help="Start minimized to system tray")
+    args, qt_args = parser.parse_known_args(argv)
+
+    tmp_dir: tempfile.TemporaryDirectory[str] | None = None
+    if args.smoke_test:
+        tmp_dir = tempfile.TemporaryDirectory(prefix="ts_smoke_")
+        paths = resolve_app_paths(data_dir_override=tmp_dir.name)
+    else:
+        _acquire_windows_app_mutex()
+        paths = resolve_app_paths()
+        _redirect_frozen_streams(str(paths.log_file))
+
+    qt_app = QApplication([sys.argv[0], *qt_args])
+    qt_app.setApplicationName(APP_NAME)
+    qt_app.setApplicationVersion(APP_VERSION)
+    qt_app.setDesktopFileName("TunnelScout")
+    qt_app.setWindowIcon(app_icon(paths.assets_dir))
+    load_bundled_fonts(paths.assets_dir)
+
+    config_mgr = ConfigManager(paths.config_file)
+    config_data = config_mgr.load()
+    db = DatabaseManager(paths.db_file, paths.reports_dir)
+    locations_mgr = LocationManager(paths.locations_file)
+    theme_mgr = ThemeManager(str(config_data.get("theme") or "velvet"))
+
+    win = MainWindow(
+        paths,
+        config_mgr,
+        db,
+        locations_mgr,
+        theme_mgr,
+        config_data,
+        start_minimized=args.minimized,
+        disable_background_io=args.smoke_test,
+    )
+
+    if args.smoke_test:
+        qt_app.processEvents()
+        win.close()
+        win._shutdown()
+        if tmp_dir is not None:
+            tmp_dir.cleanup()
+        return 0
+
+    win.show()
+    rc = qt_app.exec()
+    if tmp_dir is not None:
+        tmp_dir.cleanup()
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())

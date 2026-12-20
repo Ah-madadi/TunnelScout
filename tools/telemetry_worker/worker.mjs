@@ -18,8 +18,149 @@ const MAX_LOG = 8000;
 const MAX_ROUTES = 12;
 const MAX_SUMMARY = 3900; // Telegram's cap is 4096; leave room for the header
 const EVENTS = new Set(["run_finished", "quick_find", "tk_error", "session", "feedback"]);
+const ALLOWED_PROTOS = new Set(["wireguard", "ikev2", "udp", "tcp", "stealth", "wstunnel"]);
 const RETENTION_SECONDS = 90 * 24 * 3600;
 const MAX_READ = 500;
+const ADVISORY_CACHE_KEY = "advisory:snapshot:v1";
+const ADVISORY_TTL_MS = 15 * 60 * 1000;
+const ADVISORY_MIN_TRIED = 5;
+const ADVISORY_MIN_CLIENTS = 2;
+
+const ISP_ALIASES = new Map([
+  ["irancell", ["irancell", "mtn irancell", "iran cell"]],
+  ["mci", ["mci", "mobile telecommunication company of iran", "hamrah e aval", "hamrah aval"]],
+  ["rightel", ["rightel", "righ tel"]],
+  ["shatel", ["shatel", "aria shatel"]],
+  ["mokhaberat", ["telecommunication company of iran", "tci", "mokhaberat"]],
+  ["asiatech", ["asiatech", "asia tech"]],
+  ["parsonline", ["pars online", "parsonline"]],
+  ["hiweb", ["hiweb", "hi web"]],
+  ["mobinnet", ["mobinnet", "mobin net"]],
+]);
+
+export function normalizeIspKey(rawIsp) {
+  const cleaned = String(rawIsp ?? "")
+    .replace(/\bAS\d+\b/gi, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return "";
+  for (const [canonical, aliases] of ISP_ALIASES.entries()) {
+    if (cleaned === canonical || aliases.some((a) => cleaned.includes(a))) {
+      return canonical;
+    }
+  }
+  return cleaned.slice(0, 64);
+}
+
+export function parseProtoPort(routeStr) {
+  const parts = String(routeStr ?? "").trim().toLowerCase().split(":");
+  if (parts.length !== 2) return null;
+  const proto = parts[0].trim();
+  const port = Number(parts[1]);
+  if (!ALLOWED_PROTOS.has(proto) || !Number.isInteger(port) || port < 1 || port > 65535) {
+    return null;
+  }
+  return { proto, port };
+}
+
+export function wilsonScore(ok, tried, z = 1.645) {
+  if (!tried || tried <= 0) return 0;
+  const p = Math.max(0, Math.min(1, ok / tried));
+  const z2 = z * z;
+  const denom = 1 + z2 / tried;
+  const center = p + z2 / (2 * tried);
+  const margin = z * Math.sqrt((p * (1 - p) + z2 / (4 * tried)) / tried);
+  return Math.max(0, Math.round(((center - margin) / denom) * 1000) / 1000);
+}
+
+export function buildAdvisorySnapshot(events, nowMs = Date.now(), minTried = ADVISORY_MIN_TRIED, minClients = ADVISORY_MIN_CLIENTS) {
+  const cutoff48h = nowMs - 48 * 3600 * 1000;
+  const cutoff7d = nowMs - 7 * 24 * 3600 * 1000;
+  const byIsp = new Map();
+
+  const ensureSlot = (ispKey, displayName, country, winMap, ppKey, proto, port) => {
+    if (!winMap.has(ppKey)) {
+      winMap.set(ppKey, { proto, port, tried: 0, ok: 0, clients: new Set() });
+    }
+    return winMap.get(ppKey);
+  };
+
+  for (const ev of events || []) {
+    if (!ev || typeof ev !== "object") continue;
+    const client = String(ev.client || "").trim();
+    if (client.startsWith("ts-livetest")) continue;
+    const ispDisplay = asLine(ev.isp, 80);
+    const ispKey = normalizeIspKey(ispDisplay);
+    if (!ispKey) continue;
+    const tsMs = Date.parse(ev.ts || "");
+    if (!Number.isFinite(tsMs) || tsMs < cutoff7d) continue;
+
+    if (!byIsp.has(ispKey)) {
+      byIsp.set(ispKey, {
+        display_name: ispDisplay || ispKey,
+        country: asLine(ev.country, 60),
+        w48h: new Map(),
+        w7d: new Map(),
+      });
+    }
+    const ispEntry = byIsp.get(ispKey);
+    if (!ispEntry.country && ev.country) ispEntry.country = asLine(ev.country, 60);
+
+    for (const row of ev.routes || []) {
+      const pp = parseProtoPort(row?.route);
+      if (!pp) continue;
+      const tried = asCount(row?.tried);
+      const ok = Math.min(tried, asCount(row?.ok));
+      if (tried <= 0) continue;
+      const ppKey = `${pp.proto}:${pp.port}`;
+
+      const s7 = ensureSlot(ispKey, ispDisplay, ispEntry.country, ispEntry.w7d, ppKey, pp.proto, pp.port);
+      s7.tried += tried;
+      s7.ok += ok;
+      if (client) s7.clients.add(client);
+
+      if (tsMs >= cutoff48h) {
+        const s48 = ensureSlot(ispKey, ispDisplay, ispEntry.country, ispEntry.w48h, ppKey, pp.proto, pp.port);
+        s48.tried += tried;
+        s48.ok += ok;
+        if (client) s48.clients.add(client);
+      }
+    }
+  }
+
+  const finalize = (winMap) => {
+    const out = [];
+    for (const item of winMap.values()) {
+      if (item.tried < minTried || item.clients.size < minClients) continue;
+      const rate = Math.round((item.ok / item.tried) * 1000) / 1000;
+      const score = wilsonScore(item.ok, item.tried);
+      out.push({ proto: item.proto, port: item.port, tried: item.tried, ok: item.ok, rate, score });
+    }
+    out.sort((a, b) => b.score - a.score || b.tried - a.tried || a.proto.localeCompare(b.proto) || a.port - b.port);
+    return out.slice(0, 16);
+  };
+
+  const isps = {};
+  for (const [ispKey, entry] of byIsp.entries()) {
+    const w48h = finalize(entry.w48h);
+    const w7d = finalize(entry.w7d);
+    if (!w48h.length && !w7d.length) continue;
+    isps[ispKey] = {
+      display_name: entry.display_name,
+      country: entry.country,
+      w48h,
+      w7d,
+    };
+  }
+
+  return {
+    ok: true,
+    generated_at: new Date(nowMs).toISOString(),
+    isps,
+  };
+}
 
 const json = (body, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -191,6 +332,38 @@ async function telegram(env, method, body) {
 export default {
   async fetch(request, env, ctx = { waitUntil() {} }) {
     const url = new URL(request.url);
+    if (url.pathname === "/advisory") {
+      if (request.method !== "GET") return json({ ok: false, error: "GET only" }, 405);
+      if (!env.TELEMETRY_KV) return json({ ok: false, error: "storage missing" }, 500);
+      const nowMs = Date.now();
+      const cachedRaw = await env.TELEMETRY_KV.get(ADVISORY_CACHE_KEY);
+      if (cachedRaw) {
+        try {
+          const cached = JSON.parse(cachedRaw);
+          const genMs = Date.parse(cached?.generated_at || "");
+          if (Number.isFinite(genMs) && nowMs - genMs < ADVISORY_TTL_MS) {
+            return new Response(cachedRaw, {
+              status: 200,
+              headers: { "content-type": "application/json", "cache-control": "public, max-age=900" },
+            });
+          }
+        } catch {
+          // rebuild below
+        }
+      }
+      const events = await readEvents(env, { days: 7, limit: MAX_READ });
+      const snapshot = buildAdvisorySnapshot(events, nowMs);
+      const bodyStr = JSON.stringify(snapshot);
+      ctx.waitUntil(
+        env.TELEMETRY_KV.put(ADVISORY_CACHE_KEY, bodyStr, { expirationTtl: 24 * 3600 }).catch((e) =>
+          console.error("advisory cache:", e),
+        ),
+      );
+      return new Response(bodyStr, {
+        status: 200,
+        headers: { "content-type": "application/json", "cache-control": "public, max-age=900" },
+      });
+    }
     if (url.pathname === "/events") {
       if (request.method !== "GET") return json({ ok: false, error: "GET only" }, 405);
       if (!(await authorised(request, env))) return json({ ok: false, error: "unauthorized" }, 401);

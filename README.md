@@ -10,15 +10,12 @@
 [![CI](https://github.com/Ah-madadi/TunnelScout/actions/workflows/ci.yml/badge.svg)](https://github.com/Ah-madadi/TunnelScout/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Ah-madadi/TunnelScout)](https://github.com/Ah-madadi/TunnelScout/releases)
 [![Downloads](https://img.shields.io/github/downloads/Ah-madadi/TunnelScout/total)](https://github.com/Ah-madadi/TunnelScout/releases)
-[![License: MIT](https://img.shields.io/badge/license-MIT%20%2B%20removal--on--request-blue)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 </div>
 
 ---
 
-TunnelScout is a desktop app that drives the official **Windscribe CLI** for you. It works through every
-server, protocol and port you pick, connects to each one, measures ping, packet loss and throughput through the
-tunnel, and ranks the combinations that work best. It is built for networks where VPNs are filtered or
-throttled and you would otherwise have to test routes by hand.
+TunnelScout **v2.0.0** is a **PySide6 (Qt6)** desktop app that drives the official **Windscribe CLI** for you. It works through every server, protocol and port you pick, connects to each one, measures ping, packet loss and real HTTPS throughput through the tunnel, and ranks the combinations that work best. It is built for networks where VPNs are filtered or throttled and you would otherwise have to test routes by hand.
 
 <p align="center">
   <img src="docs/screenshots/overview-velvet.png" alt="TunnelScout 1.8.0 in the Velvet theme" width="880">
@@ -125,7 +122,7 @@ throttled and you would otherwise have to test routes by hand.
 - **Windows 10/11** (Linux and macOS binaries are also published on [Releases](https://github.com/Ah-madadi/TunnelScout/releases) if `windscribe-cli` is on your `PATH`)
 - **Windscribe desktop app**, signed in. It ships the CLI at `C:\Program Files\Windscribe\windscribe-cli.exe`.
   - Don't have an account yet? Signing up through this [Windscribe referral link](https://windscribe.com/yo/dblis5jh) gives both you and the maintainer a **+1 GB/month** free data bonus.
-- **Python 3.9+** with Tkinter *(only required if running from source rather than the installer or portable release)*
+- **Python 3.10+** with PySide6 *(only required if running from source rather than an installer or AppImage/DMG)*
 
 ## Installation
 
@@ -134,18 +131,20 @@ throttled and you would otherwise have to test routes by hand.
 Download from [GitHub Releases](https://github.com/Ah-madadi/TunnelScout/releases):
 
 - **Windows 1-click Installer (`TunnelScout-Setup-windows-x64.exe`)** — per-user setup (no admin UAC needed), checks for Windscribe CLI and offers automatic Windscribe download if missing.
-- **Windows Portable ZIP (`TunnelScout-windows-x64-portable.zip`)** — fast-launching extracted folder, or **`TunnelScout-windows-x64.zip`** (single-file executable).
-- **Linux / macOS ZIPs** — verified with `SHA256SUMS.txt`.
+- **Windows Portable ZIP (`TunnelScout-windows-x64-portable.zip`)** — self-contained portable folder (`.portable` mode).
+- **Linux (`TunnelScout-linux-x64.AppImage` / `.deb`, `arm64`)** — AppImage with native self-update or Debian/Ubuntu `.deb` package.
+- **macOS (`TunnelScout-macos-arm64.dmg` / `x64.dmg`)** — signed-ready `TunnelScout.app` bundle, verified with `SHA256SUMS.txt`.
 
 ### Option 2 — Run from source
 
 ```bash
-git clone https://github.com/Ah-madadi/TunnelScout.git
+git clone -b v2-pyside6 https://github.com/Ah-madadi/TunnelScout.git
 cd TunnelScout
 python -m venv .venv
 .venv\Scripts\activate          # Linux/macOS: source .venv/bin/activate
 pip install -r requirements.txt
-python main.py
+pip install -e . --no-deps
+python -m tunnelscout
 ```
 
 ## Usage
@@ -264,18 +263,17 @@ To work on the code:
 
 ```bash
 pip install -r requirements.txt -r requirements-dev.txt
-python -m pytest                                  # needs neither Tk nor a display
-ruff check --select E4,E7,E9,F --ignore E741 .    # the same lint CI runs
+python -m pytest tests/unit -q
+QT_QPA_PLATFORM=offscreen python -m pytest tests/ui -q
+node tools/telemetry_worker/selftest.mjs
+ruff check --select E4,E7,E9,F --ignore E741 src tests
 ```
 
-Translations live in `i18n.py`. Every string needs an `en`, `fa` and `ru` entry, and the `{placeholders}` must be the
-same in all three (a test checks this).
+Translations live in `src/tunnelscout/core/i18n.py`. Every string needs an `en`, `fa` and `ru` entry, and the `{placeholders}` must be the same in all three (a test checks this).
 
 ## License
 
-Released under the **MIT License with a removal-on-request condition**. See [LICENSE](LICENSE).
-You may use, modify and publish this code, but **if the copyright holder asks you to delete or take down your
-copy or a derivative of it, you must do so.**
+Released under the pure **MIT License**. See [LICENSE](LICENSE).
 
 ## Disclaimer
 

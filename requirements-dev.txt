@@ -1,3 +1,4 @@
-# Development tools only. The tests do not need customtkinter or a display (see tests/conftest.py).
-pytest
-ruff
+# Development & CI tools
+pytest>=8.0
+pytest-qt>=4.4
+ruff>=0.6

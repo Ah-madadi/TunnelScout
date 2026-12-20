@@ -1,0 +1,368 @@
+"""Unit tests for WindscribeCliBackend, TestRunner, and cross-platform SHA256 UpdateManager."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import zipfile
+
+from tunnelscout.backends.base import BackendCapabilities, BackendStatus, ConnectResult, VpnBackend
+from tunnelscout.backends.windscribe_cli import cli_server_name, connect_target_for, parse_favourites
+from tunnelscout.constants import resolve_app_paths
+from tunnelscout.core import diagnostics as diag
+from tunnelscout.core.database import DatabaseManager
+from tunnelscout.core.locations import LocationManager
+from tunnelscout.core.runner import RunnerEvents, TestRunner
+from tunnelscout.core.updater import (
+    InstallKind,
+    detect_install_kind,
+    parse_sha256sums,
+    safe_extract_zip,
+    select_release_asset,
+    verify_sha256,
+)
+
+
+class _StubBackend(VpnBackend):
+    name = "stub"
+    capabilities = BackendCapabilities()
+
+    def __init__(self) -> None:
+        self.connected = False
+        self.disconnected_calls = 0
+
+    def is_available(self):
+        return True, "stub"
+
+    def discover_combos(self, default_protocols):
+        return [("stealth", 443)]
+
+    def probe_status_raw(self, timeout=6.0):
+        return "Connection: Connected to Frankfurt - Castle" if self.connected else "Connection: Disconnected"
+
+    def read_status(self, retries=1):
+        return BackendStatus(connected=self.connected, server="Frankfurt - Castle" if self.connected else "")
+
+    def ensure_disconnected(self, stop_check):
+        self.connected = False
+        self.disconnected_calls += 1
+        return True
+
+    def connect_and_wait(self, target, proto, port, timeout, stop_check):
+        self.connected = True
+        return ConnectResult(connected=True, duration=3.2)
+
+    def disconnect_now(self):
+        self.connected = False
+        return 0, "Disconnected"
+
+    def detect_free_account(self):
+        return False
+
+    def read_favourites(self):
+        return [], None
+
+    def set_firewall(self, on):
+        return True, ""
+
+    def rotate_ip(self):
+        return True, ""
+
+    def read_amneziawg_presets(self):
+        return []
+
+    def read_client_log_offset(self):
+        return (0, 0)
+
+    def read_client_log_since(self, offset):
+        return ""
+
+    def saw_manual_disconnect(self, log_text):
+        return False
+
+    def engine_is_hung(self):
+        return False
+
+    def recover_engine(self, stop_check, wait_seconds=60):
+        return False
+
+    def wait_until_accepts_connect(self, target, proto, port, stop_check):
+        return True
+
+
+class _CaptureEvents(RunnerEvents):
+    def __init__(self) -> None:
+        self.results = []
+        self.finished = None
+
+    def on_log(self, msg, tag="INFO"): pass
+    def on_phase(self, idx, state, secs=None, label=None): pass
+    def on_begin_test(self, idx, total, executed, city, node, country, route): pass
+    def on_ping(self, result): pass
+    def on_result(self, row): self.results.append(row)
+    def on_toast(self, msg, kind="info", ms=4000): pass
+    def on_job_finished(self, kept_connection, kept_route, ok, fail):
+        self.finished = (kept_connection, kept_route, ok, fail)
+    def on_connect_finished(self, route, connected, **kw): pass
+    def on_disconnect_finished(self, ok): pass
+
+
+class _StubPinger:
+    def run(self, host, count=5, reply_timeout_ms=2000):
+        return {"avg": 110.0, "min": 100.0, "max": 120.0, "loss": 0.0}, None
+
+
+def test_runner_stop_on_success_keeps_fast_healthy_tunnel(tmp_path):
+    db = DatabaseManager(tmp_path / "r.db", tmp_path / "rep")
+    loc_mgr = LocationManager(tmp_path / "loc.json")
+    events = _CaptureEvents()
+    backend = _StubBackend()
+    runner = TestRunner(
+        backend,
+        db,
+        loc_mgr,
+        events,
+        pinger=_StubPinger(),
+        quality_fn=lambda: {"ok": True, "mbps": 4.2, "ttfb_ms": 220.0, "error": ""},
+    )
+    opts = {
+        "routes": [{"city": "Frankfurt", "node": "Castle", "country": "Germany", "proto": "stealth", "port": 443, "is_free": True}],
+        "keys": set(),
+        "scoped": False,
+        "resume": False,
+        "timeout": 10,
+        "settle": 0,
+        "ping_host": "1.1.1.1",
+        "ping_count": 3,
+        "random_cities": False,
+        "chaos_mode": False,
+        "stop_on_success": True,
+        "quality_check": True,
+        "min_speed_mbps": 0.5,
+        "minimize_windscribe": False,
+        "parallel_workers": 1,
+        "profile_name": "Manual",
+        "net_fp": "v2:test",
+    }
+    runner._run({"stealth": [443]}, opts)
+    db.close()
+    assert len(events.results) == 1
+    assert events.results[0]["status"] == "SUCCESS"
+    assert events.results[0]["speed_mbps"] == 4.2
+    assert events.finished is not None and events.finished[0] is not None
+    assert backend.connected is True
+
+
+def test_updater_detects_install_kinds_and_verifies_sha256(tmp_path):
+    assert detect_install_kind(frozen=False) == InstallKind.SOURCE
+    assert detect_install_kind(frozen=True, system="Linux", env={"APPIMAGE": "/tmp/TS.AppImage"}) == InstallKind.LINUX_APPIMAGE
+    assert detect_install_kind(frozen=True, system="Linux", exe_path="/opt/tunnelscout/TunnelScout", env={}) == InstallKind.LINUX_DEB
+    assert detect_install_kind(frozen=True, system="Darwin", exe_path="/Applications/TunnelScout.app/Contents/MacOS/TunnelScout") == InstallKind.MACOS_APP
+
+    inno_dir = tmp_path / "inno"
+    inno_dir.mkdir()
+    (inno_dir / "unins000.exe").write_bytes(b"x")
+    assert detect_install_kind(frozen=True, system="Windows", exe_path=str(inno_dir / "TunnelScout.exe")) == InstallKind.WINDOWS_INNO
+
+    rel = {
+        "assets": [
+            {"name": "TunnelScout-linux-x64.AppImage", "browser_download_url": "https://ex/a.AppImage"},
+            {"name": "TunnelScout-macos-arm64.dmg", "browser_download_url": "https://ex/m.dmg"},
+        ]
+    }
+    assert select_release_asset(rel, InstallKind.LINUX_APPIMAGE, "Linux", "x86_64")[0] == "TunnelScout-linux-x64.AppImage"
+    assert select_release_asset(rel, InstallKind.MACOS_APP, "Darwin", "arm64")[0] == "TunnelScout-macos-arm64.dmg"
+
+    payload = tmp_path / "artifact.bin"
+    payload.write_bytes(b"tunnelscout-v2")
+    digest = hashlib.sha256(b"tunnelscout-v2").hexdigest()
+    sums = parse_sha256sums(f"{digest}  artifact.bin\n")
+    assert verify_sha256(payload, sums["artifact.bin"])
+    assert not verify_sha256(payload, "0" * 64)
+
+    # Zip-slip protection
+    bad_zip = tmp_path / "bad.zip"
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("../../evil.txt", "nope")
+    bad_zip.write_bytes(buf.getvalue())
+    assert safe_extract_zip(bad_zip, tmp_path / "extract") is False
+
+
+def test_cli_status_and_favourites_parsing():
+    st = diag.parse_cli_status(
+        "Login: Logged in\nConnection: Connected to Zurich - Alphorn\nProtocol: Stealth\nIP: 10.2.3.4\nFirewall: On\n"
+    )
+    assert st["logged_in"] is True
+    assert st["connected"] is True
+    assert st["server"] == "Zurich - Alphorn"
+    assert st["firewall"] is True
+    assert parse_favourites("Vienna - Couch of Freud (Pro)\nFrankfurt - Castle") == [
+        ("Vienna", "Couch of Freud"),
+        ("Frankfurt", "Castle"),
+    ]
+
+
+def test_connect_target_uses_nickname_while_status_uses_city_hyphen_node():
+    assert connect_target_for("Frankfurt", "Castle") == "Castle"
+    assert connect_target_for("Frankfurt", "") == "Frankfurt"
+    assert cli_server_name("Frankfurt", "Castle") == "Frankfurt - Castle"
+    assert cli_server_name("Frankfurt", "") == "Frankfurt"
+
+
+def test_pro_account_does_not_skip_paid_on_single_invalid_location(tmp_path):
+    class _ProInvalidFirstBackend(_StubBackend):
+        def __init__(self) -> None:
+            super().__init__()
+            self.targets: list[str] = []
+
+        def connect_and_wait(self, target, proto, port, timeout, stop_check):
+            self.targets.append(target)
+            if target == "DeadNode":
+                return ConnectResult(connected=False, invalid_location=True)
+            self.connected = True
+            return ConnectResult(connected=True, duration=2.0)
+
+    class _LogCapture(_CaptureEvents):
+        def __init__(self) -> None:
+            super().__init__()
+            self.logs: list[str] = []
+
+        def on_log(self, msg, tag="INFO"):
+            self.logs.append(msg)
+
+    db = DatabaseManager(tmp_path / "r.db", tmp_path / "rep")
+    loc_mgr = LocationManager(tmp_path / "loc.json")
+    events = _LogCapture()
+    backend = _ProInvalidFirstBackend()
+    runner = TestRunner(backend, db, loc_mgr, events, pinger=_StubPinger())
+    opts = {
+        "routes": [
+            {"city": "Paris", "node": "DeadNode", "country": "France", "proto": "stealth", "port": 443, "is_free": False},
+            {"city": "London", "node": "Crumpets", "country": "UK", "proto": "stealth", "port": 443, "is_free": False},
+        ],
+        "keys": set(),
+        "scoped": False,
+        "resume": False,
+        "timeout": 10,
+        "settle": 0,
+        "ping_host": "1.1.1.1",
+        "ping_count": 3,
+        "random_cities": False,
+        "chaos_mode": False,
+        "stop_on_success": True,
+        "quality_check": False,
+        "minimize_windscribe": False,
+        "parallel_workers": 1,
+        "profile_name": "Manual",
+        "net_fp": "v2:test",
+        "quick_find": True,
+    }
+    runner._run({"stealth": [443]}, opts)
+    # Also verify idle runner.stop() does not spam "Stopping after the current step..."
+    before_logs = len(events.logs)
+    runner.stop()
+    db.close()
+    assert backend.targets == ["DeadNode", "Crumpets"]
+    assert len(events.logs) == before_logs
+
+
+def test_resolve_app_paths_override_stays_isolated_from_workspace_db(tmp_path):
+    paths = resolve_app_paths(data_dir_override=tmp_path)
+    assert paths.data_dir == tmp_path.resolve()
+    assert not paths.db_file.exists()
+    assert not paths.config_file.exists()
+
+
+def test_db_count_and_clear_results_scoped_by_network(tmp_path):
+    db = DatabaseManager(tmp_path / "r.db", tmp_path / "rep")
+    db.record_result("Castle", "Frankfurt", "Germany", "stealth", 443, "SUCCESS", 3.1, 110.0, 0.0, "Manual", net_fp="net_a")
+    db.record_result("Tulip", "Amsterdam", "Netherlands", "udp", 53, "FAILURE", 10.0, None, None, "Manual", net_fp="net_b")
+    assert db.count_results() == 2
+    assert db.count_results("net_a") == 1
+    assert db.count_results("net_b") == 1
+    db.clear_results("net_a")
+    assert db.count_results("net_a") == 0
+    assert db.count_results("net_b") == 1
+    db.clear_results()
+    assert db.count_results() == 0
+    db.close()
+
+
+def test_parse_cli_status_transient_and_explicit_disconnect_flags():
+    empty = diag.parse_cli_status("")
+    assert empty["connected"] is False
+    assert empty["transient"] is True
+    assert empty["explicit_disconnected"] is False
+
+    checking = diag.parse_cli_status("Connection: Connected to Frankfurt - Castle (checking the connection)")
+    assert checking["connected"] is False
+    assert checking["transient"] is True
+    assert checking["explicit_disconnected"] is False
+    assert checking["server"] == "Frankfurt - Castle"
+
+    connecting = diag.parse_cli_status("Connection: Connecting to London - Crumpets")
+    assert connecting["connected"] is False
+    assert connecting["transient"] is True
+    assert connecting["explicit_disconnected"] is False
+    assert connecting["server"] == "London - Crumpets"
+
+    disc = diag.parse_cli_status("Connection: Disconnected\nFirewall: off")
+    assert disc["connected"] is False
+    assert disc["transient"] is False
+    assert disc["explicit_disconnected"] is True
+    assert disc["firewall"] is False
+
+    conn = diag.parse_cli_status("Connection: Connected to Zurich - Alphorn\nProtocol: Stealth\nFirewall: on")
+    assert conn["connected"] is True
+    assert conn["transient"] is False
+    assert conn["explicit_disconnected"] is False
+    assert conn["server"] == "Zurich - Alphorn"
+    assert conn["firewall"] is True
+
+
+def test_smart_rank_results_and_starred_default_ordering():
+    rows = [
+        {"city": "FailOld", "node": "1", "status": "FAILURE", "ping": None, "loss": None, "speed_mbps": None, "duration": 25.0},
+        {"city": "Dropped", "node": "2", "status": "DROPPED", "ping": None, "loss": None, "speed_mbps": None, "duration": 10.0},
+        {"city": "Slow", "node": "3", "status": "SUCCESS", "ping": 260.0, "loss": 10.0, "speed_mbps": 1.2, "duration": 9.0},
+        {"city": "NoPing", "node": "4", "status": "SUCCESS", "ping": None, "loss": None, "speed_mbps": None, "duration": 5.0},
+        {"city": "Best", "node": "5", "status": "SUCCESS", "ping": 95.0, "loss": 0.0, "speed_mbps": 24.0, "duration": 4.0},
+        {"city": "FailNew", "node": "6", "status": "FAILURE", "ping": None, "loss": None, "speed_mbps": None, "duration": 20.0},
+    ]
+    ranked = diag.smart_rank_results(rows)
+    assert [r["city"] for r in ranked] == ["Best", "Slow", "NoPing", "Dropped", "FailNew", "FailOld"]
+
+    starred = [
+        {"city": "Untested", "node": "a", "status": "", "ping": None},
+        {"city": "Failed", "node": "b", "status": "FAILURE", "ping": None},
+        {"city": "Slow", "node": "c", "status": "SUCCESS", "ping": 280.0, "loss": 0.0, "speed_mbps": 2.0},
+        {"city": "Fast", "node": "d", "status": "SUCCESS", "ping": 80.0, "loss": 0.0, "speed_mbps": 30.0},
+    ]
+    ranked_st = diag.smart_rank_starred(starred)
+    assert [r["city"] for r in ranked_st] == ["Fast", "Slow", "Failed", "Untested"]
+
+
+def test_resolve_app_paths_inno_install_migrates_v18_data_instead_of_portable_trap(tmp_path, monkeypatch):
+    import sys
+
+    from tunnelscout import constants
+
+    app_dir = tmp_path / "Programs" / "TunnelScout"
+    local_data = tmp_path / "LocalData"
+    app_dir.mkdir(parents=True)
+    local_data.mkdir(parents=True)
+    (app_dir / "unins000.exe").write_bytes(b"mz")
+    (app_dir / "config.json").write_text('{"language":"fa"}', encoding="utf-8")
+    (app_dir / "windscribe_results.db").write_bytes(b"sqlite-test")
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(app_dir / "TunnelScout.exe"))
+    monkeypatch.setattr(constants, "IS_WINDOWS", True)
+    monkeypatch.setenv("TUNNELSCOUT_DATA_DIR", str(local_data))
+
+    paths = resolve_app_paths()
+    assert paths.portable is False
+    assert paths.data_dir == local_data
+    assert (local_data / "config.json").read_text(encoding="utf-8") == '{"language":"fa"}'
+    assert (local_data / "windscribe_results.db").read_bytes() == b"sqlite-test"

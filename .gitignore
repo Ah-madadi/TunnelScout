@@ -18,6 +18,7 @@ reports/
 build/
 dist/
 *.spec
+!packaging/pyinstaller/*.spec
 tunnelscout.log
 tools/telemetry_worker/.wrangler/
 

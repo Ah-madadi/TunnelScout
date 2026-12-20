@@ -3,7 +3,7 @@
 //   node selftest.mjs
 import assert from "node:assert/strict";
 
-import { cleanPayload, routeRows, summarise } from "./worker.mjs";
+import { buildAdvisorySnapshot, cleanPayload, normalizeIspKey, parseProtoPort, routeRows, summarise } from "./worker.mjs";
 
 const sample = {
   app: "TunnelScout",
@@ -212,6 +212,73 @@ await new Promise((resolve) => setTimeout(resolve, 0));
 console.error = originalError;
 assert.equal(withBadKv.status, 200, "a KV failure still returns the Telegram result");
 assert.ok(failures.some((line) => line.includes("kv store")), "the KV failure is logged, not swallowed");
+
+// ---------------------------------------------------------------------------
+// ISP Advisory aggregation (48h & 7d, k-anonymity, zero server/IP leakage)
+// ---------------------------------------------------------------------------
+assert.equal(normalizeIspKey("AS44244 MTN Irancell"), "irancell");
+assert.equal(parseProtoPort("stealth:443")?.proto, "stealth");
+assert.equal(parseProtoPort("Berlin:443"), null, "non-protocol route names are rejected");
+
+const nowMs = Date.parse("2026-12-18T12:00:00Z");
+const advisoryEvents = [
+  {
+    ts: "2026-12-18T10:00:00Z",
+    client: "ts-user1",
+    country: "Iran",
+    isp: "MTN Irancell",
+    routes: [
+      { route: "stealth:443", tried: 6, connected: 6, ok: 5 },
+      { route: "Berlin - Castle", tried: 99, connected: 99, ok: 99 },
+    ],
+  },
+  {
+    ts: "2026-12-17T10:00:00Z",
+    client: "ts-user2",
+    country: "Iran",
+    isp: "Irancell",
+    routes: [{ route: "stealth:443", tried: 4, connected: 4, ok: 3 }],
+  },
+  {
+    ts: "2026-12-14T10:00:00Z", // > 48h ago, within 7d
+    client: "ts-user1",
+    country: "Iran",
+    isp: "Irancell",
+    routes: [{ route: "wstunnel:443", tried: 5, connected: 5, ok: 4 }],
+  },
+  {
+    ts: "2026-12-14T11:00:00Z",
+    client: "ts-user2",
+    country: "Iran",
+    isp: "Irancell",
+    routes: [{ route: "wstunnel:443", tried: 5, connected: 4, ok: 3 }],
+  },
+  {
+    ts: "2026-12-18T11:00:00Z",
+    client: "ts-single",
+    country: "Iran",
+    isp: "Rightel",
+    routes: [{ route: "udp:53", tried: 20, connected: 20, ok: 20 }], // single client < minClients(2)
+  },
+];
+
+const snap = buildAdvisorySnapshot(advisoryEvents, nowMs);
+assert.ok(snap.isps.irancell, "alias-merged Irancell bucket exists");
+assert.equal(snap.isps.rightel, undefined, "single-client noise is withheld by k-anonymity");
+assert.equal(snap.isps.irancell.w48h.length, 1);
+assert.equal(snap.isps.irancell.w48h[0].proto, "stealth");
+assert.equal(snap.isps.irancell.w48h[0].port, 443);
+assert.equal(snap.isps.irancell.w48h[0].tried, 10);
+assert.equal(snap.isps.irancell.w48h[0].ok, 8);
+assert.equal(snap.isps.irancell.w7d.length, 2);
+const snapJson = JSON.stringify(snap);
+assert.ok(!snapJson.includes("Berlin") && !snapJson.includes("ts-user"), "never leaks server names or client IDs");
+
+const advResp = await call(new Request("https://x.workers.dev/advisory"), { ...readEnv, TELEMETRY_KV: kv });
+await Promise.all(pending.splice(0));
+assert.equal(advResp.status, 200);
+const advBody = await advResp.json();
+assert.equal(advBody.ok, true);
 
 console.log("selftest ok");
 console.log(summary);
