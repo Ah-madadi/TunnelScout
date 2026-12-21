@@ -756,3 +756,19 @@ def test_rapid_header_sort_capsule_update_cli_path_and_all_themes(qtbot, tmp_pat
             assert pal.BAD_TEXT.lower() in win.toast._lbl.styleSheet().lower()
     finally:
         win._shutdown()
+
+
+def test_single_instance_guard_qt_signals(qtbot, tmp_path):
+    from tunnelscout.instance import SingleInstanceGuard, notify_existing_instance
+
+    guard = SingleInstanceGuard(tmp_path)
+    seen: list[str] = []
+    guard.showRequested.connect(lambda: seen.append("SHOW"))
+    guard.quitRequested.connect(lambda: seen.append("QUIT"))
+    assert guard.start() is True
+    try:
+        assert notify_existing_instance(tmp_path, "SHOW") is True
+        assert notify_existing_instance(tmp_path, "QUIT") is True
+        qtbot.waitUntil(lambda: "SHOW" in seen and "QUIT" in seen, timeout=2000)
+    finally:
+        guard.stop()

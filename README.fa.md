@@ -139,7 +139,7 @@ TunnelScout یک برنامهٔ دسکتاپ است که **Windscribe CLI** رس
 - **ویندوز ۱۰ یا ۱۱** (بیلد لینوکس و مک هم در صفحهٔ [Releases](https://github.com/Ah-madadi/TunnelScout/releases) موجود است، اگر `windscribe-cli` در `PATH` باشد)
 - **برنامهٔ دسکتاپ Windscribe** که با حساب کاربری وارد آن شده باشید. فایل CLI در این مسیر نصب می‌شود: `C:\Program Files\Windscribe\windscribe-cli.exe`
   - هنوز حساب کاربری ندارید؟ اگر با این [لینک دعوت (رفرال) Windscribe](https://windscribe.com/yo/dblis5jh) ثبت‌نام کنید، برای هر دوی ما ماهانه **۱ گیگابایت حجم رایگان اضافه** فعال می‌شود.
-- **پایتون 3.9 یا جدیدتر** همراه با Tkinter *(فقط در صورت اجرا از سورس‌کد؛ برای نسخهٔ نصبی یا پورتابل نیازی به پایتون نیست)*
+- **پایتون 3.10 یا جدیدتر** همراه با **PySide6 (Qt6)** *(فقط در صورت اجرا از سورس‌کد؛ برای نسخهٔ نصبی یا پورتابل نیازی به پایتون نیست)*
 
 ## نصب
 
@@ -148,8 +148,8 @@ TunnelScout یک برنامهٔ دسکتاپ است که **Windscribe CLI** رس
 از بخش [GitHub Releases](https://github.com/Ah-madadi/TunnelScout/releases) دریافت کنید:
 
 - **نصاب تک‌دکمهٔ ویندوز (`TunnelScout-Setup-windows-x64.exe`)** — نصب بدون نیاز به دسترسی Admin، بررسی خودکار Windscribe CLI و امکان دانلود و نصب خودکار Windscribe در صورت نبودن.
-- **نسخهٔ پرتابل ویندوز (`TunnelScout-windows-x64-portable.zip`)** — پوشهٔ آماده با اجرای سریع، یا فایل تک‌فایل **`TunnelScout-windows-x64.zip`**.
-- **نسخه‌های Linux / macOS** — همراه با فایل `SHA256SUMS.txt` برای راستی‌آزمایی.
+- **نسخهٔ پرتابل ویندوز (`TunnelScout-windows-x64-portable.zip`)** — پوشهٔ آماده با اجرای سریع (حالت `.portable`).
+- **نسخه‌های Linux (`AppImage` / `.deb` برای `x64` و `arm64`) و macOS (`.dmg` برای `arm64` و `x64`)** — همراه با فایل `SHA256SUMS.txt` برای راستی‌آزمایی.
 
 ### روش دوم — اجرا از سورس‌کد
 
@@ -161,7 +161,8 @@ cd TunnelScout
 python -m venv .venv
 .venv\Scripts\activate          # Linux/macOS: source .venv/bin/activate
 pip install -r requirements.txt
-python main.py
+pip install -e . --no-deps
+python -m tunnelscout
 ```
 
 <div dir="rtl">
@@ -220,12 +221,12 @@ python main.py
 
 ### بازیابی خودکار و گزارش‌گیری
 
-هر آزمایش در فایل `tunnelscout.log` کنار `main.py` ثبت می‌شود (پس از ۲ مگابایت چرخش داده می‌شود). برای دیدن آمار واقعی عبور ترافیک به تفکیک `protocol:port` در لاگ، دستور زیر را اجرا کنید:
+هر آزمایش در فایل `tunnelscout.log` داخل پوشهٔ دادهٔ برنامه (`%LOCALAPPDATA%\TunnelScout` در ویندوز، `~/.local/share/tunnelscout` در لینوکس، `~/Library/Application Support/TunnelScout` در مک، یا کنار برنامه در حالت پرتابل) ثبت می‌شود و پس از ۲ مگابایت چرخش داده می‌شود. برای دیدن آمار واقعی عبور ترافیک به تفکیک `protocol:port` در لاگ، دستور زیر را اجرا کنید:
 
 </div>
 
 ```bash
-python contrib/route_yield.py
+python tools/route_yield.py
 ```
 
 <div dir="rtl">
@@ -237,8 +238,10 @@ python contrib/route_yield.py
 | `src/tunnelscout/` | معماری ماژولار PySide6 (`core/`, `backends/`, `ui/`, `instance.py`) |
 | `src/tunnelscout/core/i18n.py` | ترجمه‌های EN/FA/RU و مدیریت متن راست‌به‌چپ |
 | `packaging/pyinstaller/TunnelScout.spec` | تنظیمات بیلد PyInstaller (`--onedir`) |
-| `installer/TunnelScout.iss` | اسکریپت اینستالر ویندوز Inno Setup v2 |
-| `contrib/route_yield.py` | تحلیل‌گر لاگ برای بررسی بازده واقعی پروتکل‌ها |
+| `packaging/windows/TunnelScout.iss` | اسکریپت اینستالر ویندوز Inno Setup v2 |
+| `packaging/linux/` و `packaging/macos/` | اسکریپت‌های بیلد `.deb`/AppImage لینوکس و `.dmg` مک |
+| `packaging/docker/` | فایل‌های اختیاری کانتینر Docker برای تست موازی |
+| `tools/` | ابزارهای کمکی (`route_yield.py`، `watch_client_log.py`، `gen_installer_art.py`، `telemetry_worker/`) |
 | `locations.json` | فهرست سرورهای Windscribe که انتخاب‌گر مکان از آن استفاده می‌کند. برای دریافت جدیدترین نسخه، در برنامه روی **به‌روزرسانی فهرست** کلیک کنید |
 | `config.json` | تنظیمات، پروفایل‌ها و مسیرهای ستاره‌دار شما (خودکار ساخته می‌شود) |
 | `windscribe_results.db` | پایگاه دادهٔ SQLite نتایج (خودکار ساخته می‌شود) |
@@ -258,17 +261,16 @@ pyinstaller --noconfirm --clean packaging/pyinstaller/TunnelScout.spec
 
 خروجی در `dist\TunnelScout\TunnelScout.exe` ساخته می‌شود و `locations.json` به‌صورت خودکار کنار آن قرار می‌گیرد.
 
-### هشدار آنتی‌ویروس برای فایل `.exe`
+### هشدار آنتی‌ویروس برای فایل‌های امضانشده
 
-نسخهٔ تک‌فایل ویندوز یک فایل `--onefile` امضانشدهٔ PyInstaller است که برای
-Windows Defender شکل رایجی از مثبت کاذب است. استفاده از **نصاب (`TunnelScout-Setup-windows-x64.exe`)** یا **نسخهٔ پورتابل (`TunnelScout-windows-x64-portable.zip`)** و بررسی با `SHA256SUMS.txt` پیشنهاد می‌شود. TunnelScout خارج از پوشهٔ خودش چیزی نمی‌نویسد و سورس آن همین‌جا برای بررسی باز است.
+نسخه‌های آماده بیلدهای `--onedir` امضانشدهٔ PySide6/PyInstaller هستند که ممکن است باعث هشدار Windows Defender یا SmartScreen شوند. استفاده از **نصاب (`TunnelScout-Setup-windows-x64.exe`)** یا **نسخهٔ پورتابل (`TunnelScout-windows-x64-portable.zip`)** و بررسی با `SHA256SUMS.txt` پیشنهاد می‌شود (آپدیتر داخلی برنامه هم SHA-256 را خودکار بررسی می‌کند). TunnelScout خارج از پوشهٔ دادهٔ خودش چیزی نمی‌نویسد و سورس آن همین‌جا برای بررسی باز است.
 
 اگر نمی‌خواهید به یک باینری اعتماد کنید، خودتان بسازید (دو دستور، حدود یک دقیقه) یا از یک کلون
-`python main.py` را اجرا کنید.
+`python -m tunnelscout` را اجرا کنید.
 
 ## وقتی `locations.json` قابل دانلود نیست
 
-دکمهٔ **به‌روزرسانی فهرست** ابتدا `api.windscribe.com` را امتحان می‌کند و اگر مسدود باشد، خودکار به آینه‌های روزانهٔ گیت‌هاب (`raw.githubusercontent.com` و `cdn.jsdelivr.net`) سر می‌زند. تنها در صورتی که هر دو دسترس‌ناپذیر باشند، فایل `locations.json` را روی ماشین دیگری بگیرید و کنار `main.py` یا `TunnelScout.exe` بگذارید. برنامه آن را در شروع می‌خواند؛ کار دیگری لازم نیست.
+دکمهٔ **به‌روزرسانی فهرست** ابتدا `api.windscribe.com` را امتحان می‌کند و اگر مسدود باشد، خودکار به آینه‌های روزانهٔ گیت‌هاب (`raw.githubusercontent.com` و `cdn.jsdelivr.net`) سر می‌زند. تنها در صورتی که همهٔ آینه‌ها در دسترس نباشند، فایل `locations.json` را روی ماشین دیگری بگیرید و داخل پوشهٔ دادهٔ برنامه (یا کنار `TunnelScout.exe` در حالت پرتابل) بگذارید. برنامه آن را در شروع می‌خواند؛ کار دیگری لازم نیست.
 
 ## مشارکت
 
@@ -280,13 +282,15 @@ Windows Defender شکل رایجی از مثبت کاذب است. استفاده
 
 ```bash
 pip install -r requirements.txt -r requirements-dev.txt
-python -m pytest                                  # needs neither Tk nor a display
-ruff check --select E4,E7,E9,F --ignore E741 .    # the same lint CI runs
+python -m pytest -p no:qt tests/unit -q
+QT_QPA_PLATFORM=offscreen python -m pytest tests/ui -q
+node tools/telemetry_worker/selftest.mjs
+ruff check --select E4,E7,E9,F --ignore E741 src tests tools/route_yield.py tools/watch_client_log.py tools/gen_installer_art.py
 ```
 
 <div dir="rtl">
 
-ترجمه‌ها در `i18n.py` هستند. هر رشته باید سه مقدار `en`، `fa` و `ru` داشته باشد و متغیرهای داخل آکولاد (مثل `{n}`) باید در هر سه زبان یکسان باشند (یک تست این را بررسی می‌کند).
+ترجمه‌ها در `src/tunnelscout/core/i18n.py` هستند. هر رشته باید سه مقدار `en`، `fa` و `ru` داشته باشد و متغیرهای داخل آکولاد (مثل `{n}`) باید در هر سه زبان یکسان باشند (یک تست این را بررسی می‌کند).
 
 ## مجوز
 

@@ -456,6 +456,47 @@ def smart_rank_results(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return ok_ping + ok_noping + other
 
 
+def cycle_multi_sort(specs: list[tuple[str, bool]], col_key: str, shift: bool = False) -> list[tuple[str, bool]]:
+    """Update ordered `(col_key, desc)` sort specs.
+
+    Plain click replaces with a 3-state single-column cycle (`Speed` opens desc, others asc, 3rd click resets).
+    Shift+Click appends a tie-breaker or toggles/removes an existing tie-breaker cleanly.
+    """
+    cur = list(specs or ())
+    default_desc = col_key == "speed"
+    if not shift:
+        if len(cur) > 1 or not cur or cur[0][0] != col_key:
+            return [(col_key, default_desc)]
+        if cur[0][1] == default_desc:
+            return [(col_key, not default_desc)]
+        return []
+    for idx, (k, desc) in enumerate(cur):
+        if k == col_key:
+            if desc == default_desc:
+                cur[idx] = (k, not default_desc)
+            else:
+                cur.pop(idx)
+            return cur
+    cur.append((col_key, default_desc))
+    return cur
+
+
+def apply_multi_sort(
+    rows: list[dict[str, Any]],
+    specs: list[tuple[str, bool]],
+    has_val_fn,
+    key_fn,
+) -> list[dict[str, Any]]:
+    """Apply stable multi-column Python Timsort keeping missing values strictly at the bottom."""
+    out = list(rows)
+    for col, desc in reversed(specs):
+        present = [r for r in out if has_val_fn(col, r)]
+        missing = [r for r in out if not has_val_fn(col, r)]
+        present.sort(key=lambda r, c=col: key_fn(c, r), reverse=desc)
+        out = present + missing
+    return out
+
+
 def smart_rank_starred(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Order Starred rows by Smart Rank on tested successes, keeping no-ping, failed, and untested below."""
     ok_ping = [r for r in rows if r.get("status") == "SUCCESS" and r.get("ping") is not None]

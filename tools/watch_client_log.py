@@ -3,8 +3,8 @@
 Run this in one window, start the test in the app, then read the report. It reads the same logs
 Windscribe writes, so it sees what the app saw - including the failures the app cannot name.
 
-    python watch_run.py                 # watch until you press Ctrl+C
-    python watch_run.py --minutes 20    # stop by itself after 20 minutes
+    python tools/watch_client_log.py                 # watch until you press Ctrl+C
+    python tools/watch_client_log.py --minutes 20    # stop by itself after 20 minutes
 """
 import argparse
 import json

@@ -5,7 +5,7 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 
-# Created next to main.py when you run the app from source: personal settings, profiles and results
+# Created when running the app from source or portable mode: personal settings, profiles and results
 config.json
 config.json.bak
 config.json.tmp

@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, v2-pyside6]
+    branches: [main]
   pull_request:
 
 permissions:
@@ -25,16 +25,16 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
 
       - name: Install dev dependencies
         run: python -m pip install -r requirements-dev.txt
 
       - name: Lint
-        run: ruff check --select E4,E7,E9,F --ignore E741 src tests
+        run: ruff check --select E4,E7,E9,F --ignore E741 src tests tools/route_yield.py tools/watch_client_log.py tools/gen_installer_art.py
 
       - name: Unit tests (core + backends)
-        run: python -m pytest tests/unit -q
+        run: python -m pytest -p no:qt tests/unit -q
 
       - name: Telemetry worker selftest
         run: node tools/telemetry_worker/selftest.mjs
@@ -58,7 +58,12 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libxcb-cursor0 libdbus-1-3 libfontconfig1
+          sudo apt-get install -y \
+            libegl1 libgl1 libx11-xcb1 libxkbcommon0 libxkbcommon-x11-0 \
+            libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
+            libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-shm0 \
+            libxcb-sync1 libxcb-xfixes0 libxcb-xinerama0 libxcb-xkb1 \
+            libdbus-1-3 libfontconfig1 libsm6 libice6
 
       - name: Install dependencies
         run: python -m pip install -r requirements.txt -r requirements-dev.txt

@@ -9,7 +9,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # Install Windscribe CLI package passed as build arg or local deb, e.g.:
-# docker build -f docker/Dockerfile.probe -t tunnelscout/windscribe-probe:latest docker/
+# docker build -f packaging/docker/Dockerfile.probe -t tunnelscout/windscribe-probe:latest packaging/docker/
 ARG WINDSCRIBE_DEB_URL="https://windscribe.com/install/desktop/linux_deb_x64"
 RUN curl -fsSL "$WINDSCRIBE_DEB_URL" -o /tmp/windscribe.deb \
     && apt-get update \

@@ -82,7 +82,7 @@ a = Analysis(
         "PySide6.QtStateMachine",
         "PySide6.QtTextToSpeech",
         "PySide6.QtVirtualKeyboard",
-        "PySide6.QtDBus",
+        *(["PySide6.QtDBus"] if SYS != "Linux" else []),
     ],
     noarchive=False,
     optimize=0,

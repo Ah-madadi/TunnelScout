@@ -213,11 +213,11 @@ Windscribe window** (the background service is left alone, and you stay signed i
 route it was on. It does this at most three times per run; past that it stops and tells you to restart
 the client yourself.
 
-Every attempt is written to `tunnelscout.log` next to `main.py` (rotated past 2 MB). To summarise which
+Every attempt is written to `tunnelscout.log` in the app's data directory (`%LOCALAPPDATA%\TunnelScout` on Windows, `~/.local/share/tunnelscout` on Linux, `~/Library/Application Support/TunnelScout` on macOS, or the app folder in portable mode; rotated past 2 MB). To summarise which
 `protocol:port` combinations actually carried traffic in a log, run:
 
 ```bash
-python contrib/route_yield.py
+python tools/route_yield.py
 ```
 
 ## Files
@@ -227,8 +227,10 @@ python contrib/route_yield.py
 | `src/tunnelscout/` | Clean modular PySide6 application (`core/`, `backends/`, `ui/`, `instance.py`) |
 | `src/tunnelscout/core/i18n.py` | Translations (EN/FA/RU) and bidi-safe helpers |
 | `packaging/pyinstaller/TunnelScout.spec` | Cross-platform PyInstaller `--onedir` spec |
-| `installer/TunnelScout.iss` | Windows Inno Setup v2 Velvet installer |
-| `contrib/route_yield.py` | Log analyser showing per-route traffic yield |
+| `packaging/windows/TunnelScout.iss` | Windows Inno Setup v2 Velvet installer |
+| `packaging/linux/` & `packaging/macos/` | Linux `.deb`/AppImage & macOS `.dmg` build scripts |
+| `packaging/docker/` | Optional parallel Docker probe container image & entrypoint |
+| `tools/` | Developer utilities (`route_yield.py`, `watch_client_log.py`, `gen_installer_art.py`, `telemetry_worker/`) |
 | `locations.json` | Windscribe server list used by the location picker. Click **Update list** in the app to download the latest one |
 | `config.json` | Your settings, profiles and starred routes (created automatically) |
 | `windscribe_results.db` | SQLite database of results (created automatically) |
@@ -244,23 +246,26 @@ pyinstaller --noconfirm --clean packaging/pyinstaller/TunnelScout.spec
 
 The standalone bundle is created in `dist\TunnelScout\TunnelScout.exe` with `locations.json` bundled automatically.
 
-### Antivirus false positives on the `.exe`
+### Antivirus false positives on the unsigned binary
 
-The Windows single-file `.zip` contains an unsigned `--onefile` PyInstaller binary. Unsigned single-file executables are
-a common false-positive shape for Windows Defender and other engines, so a download may be quarantined
-or flagged. Prefer **`TunnelScout-Setup-windows-x64.exe`** or **`TunnelScout-windows-x64-portable.zip`**
-(each release ships `SHA256SUMS.txt`), and note that nothing in TunnelScout writes outside its own folder,
-the only network calls go through the Windscribe CLI / official update checks, and it opens no listening ports.
+Release binaries are unsigned PySide6 `--onedir` PyInstaller builds. Unsigned executables can
+occasionally trigger false positives in Windows Defender or SmartScreen warnings. Download
+**`TunnelScout-Setup-windows-x64.exe`** or **`TunnelScout-windows-x64-portable.zip`** and verify
+against the release's **`SHA256SUMS.txt`** (the in-app updater checks SHA-256 automatically). Nothing
+in TunnelScout writes outside its own data directory, network calls go only through the Windscribe
+CLI / official update and optional telemetry checks, and the local single-instance socket binds
+exclusively to `127.0.0.1` with a random per-launch token.
 
 If you would rather not trust a binary, build it yourself (two commands, about a minute) or run
-`python main.py` from a clone.
+`python -m tunnelscout` from a clone.
 
 ## When `locations.json` cannot be downloaded
 
 **Update list** tries `api.windscribe.com` first and automatically falls back to the daily GitHub mirrors
 (`raw.githubusercontent.com` and `cdn.jsdelivr.net`) when Windscribe's API is blocked. Only if all
-mirrors are unreachable offline, get `locations.json` on another machine and drop it next to
-`main.py` (or `TunnelScout.exe`), replacing the old file. The app reads it on start, so nothing else is needed.
+mirrors are unreachable offline, get `locations.json` on another machine and drop it into the app's
+data directory (or next to `TunnelScout.exe` in portable mode), replacing the old file. The app reads
+it on start, so nothing else is needed.
 
 ## Contributing
 
@@ -270,10 +275,10 @@ To work on the code:
 
 ```bash
 pip install -r requirements.txt -r requirements-dev.txt
-python -m pytest tests/unit -q
+python -m pytest -p no:qt tests/unit -q
 QT_QPA_PLATFORM=offscreen python -m pytest tests/ui -q
 node tools/telemetry_worker/selftest.mjs
-ruff check --select E4,E7,E9,F --ignore E741 src tests
+ruff check --select E4,E7,E9,F --ignore E741 src tests tools/route_yield.py tools/watch_client_log.py tools/gen_installer_art.py
 ```
 
 Translations live in `src/tunnelscout/core/i18n.py`. Every string needs an `en`, `fa` and `ru` entry, and the `{placeholders}` must be the same in all three (a test checks this).

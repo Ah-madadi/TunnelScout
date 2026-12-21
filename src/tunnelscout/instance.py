@@ -10,8 +10,32 @@ import secrets
 import socket
 import threading
 from pathlib import Path
+from typing import Any, Callable
 
-from PySide6.QtCore import QObject, Signal
+try:
+    from PySide6.QtCore import QObject, Signal
+
+    _HAS_QT = True
+except ImportError:  # pragma: no cover - pure-stdlib unit-test environment
+    _HAS_QT = False
+
+    class QObject:  # type: ignore[no-redef]
+        def __init__(self, parent: Any = None) -> None:
+            pass
+
+    class _SignalStub:
+        def __init__(self) -> None:
+            self._slots: list[Callable[[], Any]] = []
+
+        def connect(self, slot: Callable[[], Any], *_args: Any) -> None:
+            self._slots.append(slot)
+
+        def emit(self) -> None:
+            for slot in list(self._slots):
+                slot()
+
+    def Signal() -> Any:  # type: ignore[no-redef]
+        return None
 
 
 def _data_dir_digest(data_dir: Path) -> str:
@@ -70,11 +94,23 @@ def notify_existing_instance(data_dir: Path, command: str = "SHOW", timeout: flo
 class SingleInstanceGuard(QObject):
     """Owns the per-data-dir loopback listener and optional Windows named mutexes."""
 
-    showRequested = Signal()
-    quitRequested = Signal()
+    if _HAS_QT:
+        showRequested = Signal()
+        quitRequested = Signal()
 
-    def __init__(self, data_dir: Path, parent: QObject | None = None) -> None:
+    def __init__(
+        self,
+        data_dir: Path,
+        parent: QObject | None = None,
+        on_show: Callable[[], None] | None = None,
+        on_quit: Callable[[], None] | None = None,
+    ) -> None:
         super().__init__(parent)
+        if not _HAS_QT:
+            self.showRequested = _SignalStub()
+            self.quitRequested = _SignalStub()
+        self._on_show = on_show
+        self._on_quit = on_quit
         self._data_dir = Path(data_dir)
         self._meta_path = instance_file(self._data_dir)
         self._token = ""
@@ -135,9 +171,13 @@ class SingleInstanceGuard(QObject):
                     cmd = parts[0].upper()
                     if cmd == "SHOW":
                         conn.sendall(b"OK\n")
+                        if self._on_show is not None:
+                            self._on_show()
                         self.showRequested.emit()
                     elif cmd == "QUIT":
                         conn.sendall(b"OK\n")
+                        if self._on_quit is not None:
+                            self._on_quit()
                         self.quitRequested.emit()
                     else:
                         conn.sendall(b"ERR\n")

@@ -26,7 +26,7 @@ assignees: ""
 
 ## Log
 
-Attach `tunnelscout.log` from the folder next to `main.py` (or `TunnelScout.exe`). It is rotated at
+Attach `tunnelscout.log` from your app data directory (`%LOCALAPPDATA%\TunnelScout` on Windows, `~/.local/share/tunnelscout` on Linux, `~/Library/Application Support/TunnelScout` on macOS, or next to `TunnelScout.exe` in portable mode). It is rotated at
 2 MB, so the current file plus one `.1` copy is enough.
 
 <!-- Drag the file here, or paste the last ~100 lines if it is large. -->
@@ -36,7 +36,7 @@ Attach `tunnelscout.log` from the folder next to `main.py` (or `TunnelScout.exe`
 If the problem is about connecting or testing, paste the output of:
 
 ```bash
-python contrib/route_yield.py
+python tools/route_yield.py
 ```
 
 It summarises which `protocol:port` combinations actually carried traffic, which is usually the

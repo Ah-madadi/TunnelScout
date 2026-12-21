@@ -369,8 +369,8 @@ def test_resolve_app_paths_inno_install_migrates_v18_data_instead_of_portable_tr
 
 
 def test_download_asset_progress_and_multi_sort_helpers(tmp_path):
+    from tunnelscout.core.diagnostics import apply_multi_sort, cycle_multi_sort
     from tunnelscout.core.updater import download_asset
-    from tunnelscout.ui.models.results_model import apply_multi_sort, cycle_multi_sort
 
     seen: list[tuple[int, int]] = []
     dest = tmp_path / "pkg.bin"
@@ -421,13 +421,13 @@ def test_single_instance_ipc_explicit_resume_and_instant_ping_stop(tmp_path):
     from tunnelscout.core.network import PingRunner
     from tunnelscout.instance import SingleInstanceGuard, instance_file, notify_existing_instance
 
-    # 1. SingleInstanceGuard SHOW & QUIT + stale metadata cleanup
-    from PySide6.QtCore import Qt
-
-    guard = SingleInstanceGuard(tmp_path)
+    # 1. SingleInstanceGuard SHOW & QUIT + stale metadata cleanup (pure stdlib callbacks, zero Qt)
     seen_cmds: list[str] = []
-    guard.showRequested.connect(lambda: seen_cmds.append("SHOW"), Qt.ConnectionType.DirectConnection)
-    guard.quitRequested.connect(lambda: seen_cmds.append("QUIT"), Qt.ConnectionType.DirectConnection)
+    guard = SingleInstanceGuard(
+        tmp_path,
+        on_show=lambda: seen_cmds.append("SHOW"),
+        on_quit=lambda: seen_cmds.append("QUIT"),
+    )
     assert guard.start() is True
     assert notify_existing_instance(tmp_path, "SHOW") is True
     assert notify_existing_instance(tmp_path, "QUIT") is True

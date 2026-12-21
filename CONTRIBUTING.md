@@ -19,10 +19,10 @@ and lint tools, so the headless CI job never needs a display (`QT_QPA_PLATFORM=o
 ## Before you open a PR
 
 ```bash
-python -m pytest tests/unit -q
+python -m pytest -p no:qt tests/unit -q
 QT_QPA_PLATFORM=offscreen python -m pytest tests/ui -q
 node tools/telemetry_worker/selftest.mjs
-ruff check --select E4,E7,E9,F --ignore E741 src tests
+ruff check --select E4,E7,E9,F --ignore E741 src tests tools/route_yield.py tools/watch_client_log.py tools/gen_installer_art.py
 ```
 
 Both must be clean. The suite runs the real UI tests on Windows too, so run it locally on Windows if
@@ -37,13 +37,11 @@ reads correctly in Farsi before submitting. A bare English string in a widget is
 **Comment the reason, not the code.** A comment that restates the line is noise. A comment that says
 why the obvious approach fails is what stops the next person from "simplifying" the fix away.
 
-**Tests come with the fix.** A bug fix gets a test that fails without it. If the bug only shows up
-with a real window, use the `real_app` fixture in `tests/conftest.py` rather than a copy of the logic -
-a copy proves nothing about the widget.
+**Tests come with the fix.** A bug fix gets a test that fails without it. Pure-logic tests live in
+`tests/unit/` (no `PySide6` imports); widget and layout tests live in `tests/ui/` (`qtbot`, offscreen).
 
 **Never write to the user's data.** Tests must not touch `config.json`, `windscribe_results.db` or
-`locations.json`. The autouse fixture in `conftest.py` redirects those paths to a temp dir; do not
-undo it for a test.
+`locations.json`. Always pass `tmp_path` or `resolve_app_paths(data_dir_override=tmp_path)`.
 
 ## Pull requests
 
@@ -54,11 +52,11 @@ undo it for a test.
 
 ## Reporting bugs
 
-Open an issue with the bug report template. The log file matters most: `tunnelscout.log` next to the
-app, plus the output of
+Open an issue with the bug report template. The log file matters most: `tunnelscout.log` in the
+app data directory (`%LOCALAPPDATA%\TunnelScout` on Windows), plus the output of
 
 ```bash
-python contrib/route_yield.py
+python tools/route_yield.py
 ```
 
 which summarises which `protocol:port` combinations actually carried traffic.

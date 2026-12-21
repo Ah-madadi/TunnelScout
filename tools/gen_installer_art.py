@@ -222,9 +222,10 @@ def main() -> int:
     assets_dir = ROOT / "assets"
     load_bundled_fonts(assets_dir)
     ui_fam = resolve_ui_font_family("en")
-    _draw_banner(ROOT / "installer" / "wizard-banner.png", assets_dir, ui_fam)
-    _draw_small(ROOT / "installer" / "wizard-small.png", assets_dir)
-    print("Generated installer/wizard-banner.png and installer/wizard-small.png")
+    out_dir = ROOT / "packaging" / "windows"
+    _draw_banner(out_dir / "wizard-banner.png", assets_dir, ui_fam)
+    _draw_small(out_dir / "wizard-small.png", assets_dir)
+    print("Generated packaging/windows/wizard-banner.png and packaging/windows/wizard-small.png")
     return 0
 
 

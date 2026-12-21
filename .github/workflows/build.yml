@@ -39,7 +39,13 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libxcb-cursor0 libdbus-1-3 libfontconfig1 file xvfb desktop-file-utils
+          sudo apt-get install -y \
+            libegl1 libgl1 libx11-xcb1 libxkbcommon0 libxkbcommon-x11-0 \
+            libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
+            libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-shm0 \
+            libxcb-sync1 libxcb-xfixes0 libxcb-xinerama0 libxcb-xkb1 \
+            libdbus-1-3 libfontconfig1 libsm6 libice6 \
+            file xvfb desktop-file-utils
 
       - name: Install Python dependencies
         run: |
@@ -63,7 +69,10 @@ jobs:
             ./dist/TunnelScout/TunnelScout.exe --smoke-test </dev/null
           elif [ "$RUNNER_OS" = "Linux" ]; then
             chmod +x ./dist/TunnelScout/TunnelScout
-            xvfb-run -a ./dist/TunnelScout/TunnelScout --smoke-test </dev/null
+            if ! xvfb-run -a ./dist/TunnelScout/TunnelScout --smoke-test </dev/null; then
+              echo "::error::xcb smoke test failed; re-running with QT_DEBUG_PLUGINS=1"
+              QT_DEBUG_PLUGINS=1 xvfb-run -a ./dist/TunnelScout/TunnelScout --smoke-test </dev/null
+            fi
           else
             ./dist/TunnelScout.app/Contents/MacOS/TunnelScout --smoke-test </dev/null
           fi
@@ -89,7 +98,7 @@ jobs:
               done
             fi
             if [ -f "$ISCC_BIN" ]; then
-              python -c "import subprocess, sys; subprocess.check_call([sys.argv[1], f'/DAppVersion={sys.argv[2]}', 'installer/TunnelScout.iss'])" "$ISCC_BIN" "$APP_VER"
+              python -c "import subprocess, sys; subprocess.check_call([sys.argv[1], f'/DAppVersion={sys.argv[2]}', 'packaging/windows/TunnelScout.iss'])" "$ISCC_BIN" "$APP_VER"
               cp dist/TunnelScout-Setup-windows-x64.exe .
             fi
           elif [ "$RUNNER_OS" = "Linux" ]; then

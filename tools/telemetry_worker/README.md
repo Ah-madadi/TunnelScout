@@ -1,6 +1,6 @@
 # Telemetry worker
 
-The endpoint `main.py` posts to when a user turns on
+The endpoint `src/tunnelscout/core/telemetry.py` posts to when a user turns on
 **Share anonymized session logs & telemetry** in the welcome tour. One request in, one Telegram
 message out, plus a `.txt` attachment when the app sent a log excerpt. Every accepted payload is
 also kept in KV for 90 days so the weekly digest can be built without reading the chat.
@@ -25,6 +25,10 @@ also kept in KV for 90 days so the weekly digest can be built without reading th
 
 Responses: `200 {ok, message_id, document_id}`, `400` bad JSON, `403` unknown app, `405` GET,
 `413` body too large, `415` wrong content type, `500` secrets missing, `502` Telegram rejected.
+
+`GET /advisory?isp=<isp>&window=48h|7d` (public, anonymized aggregate): returns ranked
+`protocol:port` yields for the given ISP over the requested rolling window (`48h` or `7d`) — never
+server names, IPs, or client identifiers.
 
 ## Reading events back
 
@@ -60,10 +64,11 @@ npx wrangler secret put DIGEST_TOKEN       # only GET /events checks it
 The KV namespace is declared in `wrangler.toml` (`TELEMETRY_KV`); create it once with
 `npx wrangler kv namespace create TELEMETRY_KV` and paste the id it prints.
 
-Then put the URL in `main.py`:
+Then put the URLs in `src/tunnelscout/constants.py`:
 
 ```python
 TELEMETRY_URL = "https://tunnelscout-telemetry.<subdomain>.workers.dev/telemetry"
+ADVISORY_URL = "https://tunnelscout-telemetry.<subdomain>.workers.dev/advisory"
 ```
 
 Secrets live only in Cloudflare. Nothing in this folder may contain a token or a chat id.

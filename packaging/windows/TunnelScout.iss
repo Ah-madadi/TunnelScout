@@ -1,5 +1,5 @@
 ; TunnelScout v2 Velvet Windows Installer (Inno Setup 6.7+, PySide6 --onedir bundle)
-; Compiles via: ISCC.exe /DAppVersion=2.0.0 installer\TunnelScout.iss
+; Compiles via: ISCC.exe /DAppVersion=2.0.0 packaging\windows\TunnelScout.iss
 
 #ifndef AppVersion
   #define AppVersion "2.0.0"
@@ -25,9 +25,9 @@ DisableFinishedPage=no
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-OutputDir=..\dist
+OutputDir=..\..\dist
 OutputBaseFilename=TunnelScout-Setup-windows-x64
-SetupIconFile=..\assets\icons\tunnelscout.ico
+SetupIconFile=..\..\assets\icons\tunnelscout.ico
 UninstallDisplayIcon={app}\TunnelScout.exe
 UninstallDisplayName=TunnelScout {#AppVersion}
 VersionInfoVersion={#AppVersion}.0
@@ -55,7 +55,7 @@ Type: filesandordirs; Name: "{app}\_internal"
 Type: filesandordirs; Name: "{app}\_internal"
 
 [Files]
-Source: "..\dist\TunnelScout\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\..\dist\TunnelScout\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\TunnelScout"; Filename: "{app}\TunnelScout.exe"

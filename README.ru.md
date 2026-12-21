@@ -138,7 +138,7 @@ TunnelScout — это настольное приложение, которое
 - **Windows 10/11** (сборки для Linux и macOS также доступны в [Releases](https://github.com/Ah-madadi/TunnelScout/releases), если `windscribe-cli` есть в `PATH`)
 - **Настольное приложение Windscribe** с выполненным входом в аккаунт. CLI устанавливается по пути `C:\Program Files\Windscribe\windscribe-cli.exe`.
   - Ещё нет аккаунта? При регистрации по [реферальной ссылке Windscribe](https://windscribe.com/yo/dblis5jh) вы и автор получите по **+1 ГБ/мес.** бесплатно.
-- **Python 3.9+** с Tkinter *(только при запуске из исходников; для установщика и portable-сборки не требуется)*
+- **Python 3.10+** с **PySide6 (Qt6)** *(только при запуске из исходников; для установщика и portable-сборки не требуется)*
 
 ## Установка
 
@@ -147,8 +147,8 @@ TunnelScout — это настольное приложение, которое
 Скачайте в [GitHub Releases](https://github.com/Ah-madadi/TunnelScout/releases):
 
 - **Установщик Windows в 1 клик (`TunnelScout-Setup-windows-x64.exe`)** — установка без прав администратора, проверка Windscribe CLI и автозагрузка Windscribe при отсутствии.
-- **Portable-архив для Windows (`TunnelScout-windows-x64-portable.zip`)** или однофайловый **`TunnelScout-windows-x64.zip`**.
-- **Сборки для Linux и macOS** — контрольные суммы приложены в `SHA256SUMS.txt`.
+- **Portable-архив для Windows (`TunnelScout-windows-x64-portable.zip`)** — автономная сборка (режим `.portable`).
+- **Сборки для Linux (`AppImage` / `.deb`, `x64` и `arm64`) и macOS (`.dmg`, `arm64` и `x64`)** — контрольные суммы приложены в `SHA256SUMS.txt`.
 
 ### Вариант 2 — Запуск из исходников
 
@@ -158,7 +158,8 @@ cd TunnelScout
 python -m venv .venv
 .venv\Scripts\activate          # Linux/macOS: source .venv/bin/activate
 pip install -r requirements.txt
-python main.py
+pip install -e . --no-deps
+python -m tunnelscout
 ```
 
 ## Использование
@@ -215,10 +216,10 @@ python main.py
 
 ### Журнал и анализ
 
-Все попытки записываются в `tunnelscout.log` рядом с `main.py` (ротация после 2 МБ). Чтобы посмотреть статистику реально работающих маршрутов по журналу:
+Все попытки записываются в `tunnelscout.log` в каталоге данных приложения (`%LOCALAPPDATA%\TunnelScout` в Windows, `~/.local/share/tunnelscout` в Linux, `~/Library/Application Support/TunnelScout` в macOS или рядом с приложением в portable-режиме; ротация после 2 МБ). Чтобы посмотреть статистику реально работающих маршрутов по журналу:
 
 ```bash
-python contrib/route_yield.py
+python tools/route_yield.py
 ```
 
 ## Файлы
@@ -228,8 +229,10 @@ python contrib/route_yield.py
 | `src/tunnelscout/` | Модульная архитектура PySide6 (`core/`, `backends/`, `ui/`, `instance.py`) |
 | `src/tunnelscout/core/i18n.py` | Переводы (EN/FA/RU) и поддержка RTL |
 | `packaging/pyinstaller/TunnelScout.spec` | Спецификация сборки PyInstaller (`--onedir`) |
-| `installer/TunnelScout.iss` | Установщик Windows Inno Setup v2 |
-| `contrib/route_yield.py` | Анализатор журнала с реальной доходностью протоколов |
+| `packaging/windows/TunnelScout.iss` | Установщик Windows Inno Setup v2 |
+| `packaging/linux/` и `packaging/macos/` | Скрипты сборки `.deb`/AppImage для Linux и `.dmg` для macOS |
+| `packaging/docker/` | Необязательный образ Docker для параллельной проверки |
+| `tools/` | Утилиты (`route_yield.py`, `watch_client_log.py`, `gen_installer_art.py`, `telemetry_worker/`) |
 | `locations.json` | Список серверов Windscribe для выбора локаций. Чтобы получить свежий список, нажмите **Update list** в приложении |
 | `config.json` | Ваши настройки, профили и избранные маршруты (создаётся автоматически) |
 | `windscribe_results.db` | База результатов SQLite (создаётся автоматически) |
@@ -245,16 +248,16 @@ pyinstaller --noconfirm --clean packaging/pyinstaller/TunnelScout.spec
 
 Сборка создаётся в `dist\TunnelScout\TunnelScout.exe` вместе с `locations.json`.
 
-### Ложные срабатывания антивируса на `.exe`
+### Ложные срабатывания антивируса на неподписанных сборках
 
-Однофайловая сборка `--onefile` для Windows является неподписанным бинарником PyInstaller — это частая причина ложных срабатываний Windows Defender. Рекомендуем **`TunnelScout-Setup-windows-x64.exe`** или **`TunnelScout-windows-x64-portable.zip`** и проверку хеша через `SHA256SUMS.txt`. TunnelScout ничего не пишет за пределы своей папки и открыт для проверки в исходниках.
+Готовые сборки представляют собой неподписанные бинарники PySide6/PyInstaller (`--onedir`), что иногда вызывает ложные срабатывания Windows Defender или SmartScreen. Рекомендуем **`TunnelScout-Setup-windows-x64.exe`** или **`TunnelScout-windows-x64-portable.zip`** и проверку хеша через `SHA256SUMS.txt` (встроенное обновление проверяет SHA-256 автоматически). TunnelScout ничего не пишет за пределы своей папки данных и открыт для проверки в исходниках.
 
 Если не хотите доверять бинарнику, соберите сами (две команды, около минуты) или запустите
-`python main.py` из клона.
+`python -m tunnelscout` из клона.
 
 ## Если `locations.json` не скачивается
 
-Кнопка **Update list** сначала пробует `api.windscribe.com`, а при блокировке автоматически переключается на ежедневные зеркала GitHub (`raw.githubusercontent.com` и `cdn.jsdelivr.net`). Только если недоступны и зеркала, скачайте `locations.json` на другой машине и положите рядом с `main.py` или `TunnelScout.exe`. Программа читает его при запуске, других шагов не нужно.
+Кнопка **Update list** сначала пробует `api.windscribe.com`, а при блокировке автоматически переключается на ежедневные зеркала GitHub (`raw.githubusercontent.com` и `cdn.jsdelivr.net`). Только если недоступны и зеркала, скачайте `locations.json` на другой машине и положите в папку данных приложения (или рядом с `TunnelScout.exe` в portable-режиме). Программа читает его при запуске, других шагов не нужно.
 
 ## Участие в разработке
 
@@ -264,11 +267,13 @@ Issues и pull requests приветствуются. Сделайте форк,
 
 ```bash
 pip install -r requirements.txt -r requirements-dev.txt
-python -m pytest                                  # needs neither Tk nor a display
-ruff check --select E4,E7,E9,F --ignore E741 .    # the same lint CI runs
+python -m pytest -p no:qt tests/unit -q
+QT_QPA_PLATFORM=offscreen python -m pytest tests/ui -q
+node tools/telemetry_worker/selftest.mjs
+ruff check --select E4,E7,E9,F --ignore E741 src tests tools/route_yield.py tools/watch_client_log.py tools/gen_installer_art.py
 ```
 
-Переводы находятся в `i18n.py`. У каждой строки должны быть значения `en`, `fa` и `ru`, а `{подстановки}` должны
+Переводы находятся в `src/tunnelscout/core/i18n.py`. У каждой строки должны быть значения `en`, `fa` и `ru`, а `{подстановки}` должны
 совпадать во всех трёх (это проверяет тест).
 
 ## Лицензия
