@@ -39,6 +39,7 @@ class StarredTableModel(QAbstractTableModel):
         self._assets_dir = assets_dir
         self._country_codes = country_codes or {}
         self._raw_rows: list[dict[str, Any]] = []
+        self._base_rows: list[dict[str, Any]] = []
         self._rows: list[dict[str, Any]] = []
         self._sort_specs: list[tuple[str, bool]] = []
 
@@ -48,13 +49,28 @@ class StarredTableModel(QAbstractTableModel):
     def cycle_sort_column(self, col_idx: int, shift: bool = False) -> list[tuple[str, bool]]:
         if 0 <= col_idx < len(STARRED_COL_KEYS):
             self._sort_specs = cycle_multi_sort(self._sort_specs, STARRED_COL_KEYS[col_idx], shift=shift)
-            self._rebuild_projection()
+            self._apply_sort_only()
         return list(self._sort_specs)
 
     def reset_sort(self) -> None:
         if self._sort_specs:
             self._sort_specs.clear()
-            self._rebuild_projection()
+            self._apply_sort_only()
+
+    def _apply_sort_only(self) -> None:
+        ordered = (
+            apply_multi_sort(self._base_rows, self._sort_specs, self._has_sort_value, self._sort_value)
+            if self._sort_specs
+            else list(self._base_rows)
+        )
+        if len(ordered) == len(self._rows):
+            self._rows = ordered
+            if self._rows:
+                self.dataChanged.emit(self.index(0, 0), self.index(len(self._rows) - 1, self.columnCount() - 1))
+        else:
+            self.beginResetModel()
+            self._rows = ordered
+            self.endResetModel()
 
     @staticmethod
     def _has_sort_value(col: str, r: dict[str, Any]) -> bool:
@@ -91,8 +107,9 @@ class StarredTableModel(QAbstractTableModel):
     def _rebuild_projection(self) -> None:
         self.beginResetModel()
         ordered = smart_rank_starred([dict(r) for r in self._raw_rows])
+        self._base_rows = list(ordered)
         if self._sort_specs:
-            ordered = apply_multi_sort(ordered, self._sort_specs, self._has_sort_value, self._sort_value)
+            ordered = apply_multi_sort(self._base_rows, self._sort_specs, self._has_sort_value, self._sort_value)
         self._rows = ordered
         self.endResetModel()
 
@@ -245,17 +262,24 @@ class StarredFilterProxyModel(QSortFilterProxyModel):
             return src.sort_specs()
         return []
 
+    def has_active_filter(self) -> bool:
+        return bool(self._query)
+
     def reset_sort(self) -> None:
         self._sort_col = -1
         self._sort_order = Qt.SortOrder.AscendingOrder
         src = self.sourceModel()
         if isinstance(src, StarredTableModel):
             src.reset_sort()
+            if self.has_active_filter():
+                self.invalidateFilter()
 
     def cycle_sort(self, column: int, shift: bool = False) -> tuple[int, Qt.SortOrder]:
         src = self.sourceModel()
         if isinstance(src, StarredTableModel):
             specs = src.cycle_sort_column(column, shift=shift)
+            if self.has_active_filter():
+                self.invalidateFilter()
             if not specs:
                 self._sort_col = -1
                 self._sort_order = Qt.SortOrder.AscendingOrder

@@ -343,7 +343,7 @@ class SpotlightTourOverlay(QWidget):
         outer.addRect(QRectF(self.rect()))
         outer.addRoundedRect(self._spot_rect, 12.0, 12.0)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(0, 0, 0, 172))
+        painter.setBrush(QColor(0, 0, 0, 172 if self._palette.is_dark else 122))
         painter.drawPath(outer)
 
         # Animated glowing accent ring around spotlighted widget

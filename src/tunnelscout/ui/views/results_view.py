@@ -151,7 +151,8 @@ class ResultsView(QWidget):
         self.apply_palette(self._palette)
 
     def _sync_column_widths(self) -> None:
-        compact = self.table.width() > 0 and self.table.width() < 860
+        w = self.width() if self.width() > 0 else self.table.width()
+        compact = w > 0 and w < 860
         if compact == self._compact_cols:
             return
         self._compact_cols = compact

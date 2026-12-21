@@ -71,10 +71,10 @@ class ModalOverlayHost(QWidget):
         blurred = s2.scaled(w, h, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
 
         out = QPixmap(self.size())
-        out.fill(QColor(8, 9, 12))
+        out.fill(QColor(self._palette.BG))
         painter = QPainter(out)
         painter.drawPixmap(0, 0, blurred)
-        scrim = QColor(8, 9, 12, 168) if self._palette.is_dark else QColor(20, 24, 34, 130)
+        scrim = QColor(8, 9, 12, 168) if self._palette.is_dark else QColor(20, 24, 34, 105)
         painter.fillRect(out.rect(), scrim)
         painter.end()
         self._backdrop_pm = out
@@ -128,7 +128,10 @@ class ModalOverlayHost(QWidget):
         if not self._backdrop_pm.isNull():
             painter.drawPixmap(0, 0, self._backdrop_pm)
         else:
-            painter.fillRect(self.rect(), QColor(8, 9, 12, 180))
+            painter.fillRect(
+                self.rect(),
+                QColor(8, 9, 12, 180) if self._palette.is_dark else QColor(20, 24, 34, 110),
+            )
 
         # Concentric soft shadow behind the topmost modal sheet (safe with QTableView / QTreeView children)
         if self._stack:

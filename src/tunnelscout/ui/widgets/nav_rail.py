@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QAbstractAnimation, QEasingCurve, QRectF, QSize, Qt, QVariantAnimation, Signal
-from PySide6.QtGui import QColor, QPainter
+from PySide6.QtCore import QAbstractAnimation, QEasingCurve, QPointF, QRectF, QSize, Qt, QVariantAnimation, Signal
+from PySide6.QtGui import QColor, QFontMetricsF, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from tunnelscout import APP_NAME, APP_VERSION
@@ -174,6 +174,136 @@ class _NavItemButton(QPushButton):
         painter.end()
 
 
+class _UpdateCapsule(QPushButton):
+    """Compact Antigravity-style stadium capsule pill for silent background updates."""
+
+    def __init__(self, palette: ThemePalette, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._palette = palette
+        self._state = "ready"  # "ready" | "downloading" | "available"
+        self._progress = 0.0
+        self._expanded = True
+        self._label = ""
+        self.setFixedHeight(26)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def apply_palette(self, pal: ThemePalette) -> None:
+        self._palette = pal
+        self.update()
+
+    def set_expanded(self, expanded: bool) -> None:
+        self._expanded = bool(expanded)
+        self.updateGeometry()
+        self.update()
+
+    def set_capsule(self, text: str, *, state: str = "ready", progress: float = 0.0, tooltip: str = "") -> None:
+        self._label = text
+        self._state = state if state in ("ready", "downloading", "available") else "ready"
+        self._progress = max(0.0, min(1.0, float(progress)))
+        self.setAccessibleName(text)
+        if tooltip:
+            self.setToolTip(tooltip)
+        self.updateGeometry()
+        self.update()
+
+    def sizeHint(self) -> QSize:
+        if not self._expanded:
+            return QSize(36, 26)
+        f = self.font()
+        f.setPointSizeF(8.5 if self._state == "downloading" else 8.8)
+        f.setBold(True)
+        tw = QFontMetricsF(f).horizontalAdvance(self._label)
+        return QSize(min(196, max(76, int(round(tw + 12.0 + 6.0 + 22.0)))), 26)
+
+    def minimumSizeHint(self) -> QSize:
+        return self.sizeHint()
+
+    def paintEvent(self, _event) -> None:
+        p = self._palette
+        hovered = self.underMouse()
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+
+        r = QRectF(0.75, 0.75, max(2.0, float(self.width()) - 1.5), max(2.0, float(self.height()) - 1.5))
+        radius = r.height() / 2.0
+        clip = QPainterPath()
+        clip.addRoundedRect(r, radius, radius)
+
+        if self._state == "ready":
+            bg = QColor(p.UPDATE_HOVER if hovered else p.UPDATE_BG)
+            bd = QColor(p.ACCENT)
+            fg_hex = p.UPDATE_TEXT
+            icon_name = "zap"
+            icon_hex = p.UPDATE_TEXT
+        elif self._state == "downloading":
+            bg = QColor(p.ACCENT_SOFT)
+            bd = QColor(p.ACCENT if hovered else p.ACCENT_LINE)
+            fg_hex = p.CHIP_TEXT
+            icon_name = "download"
+            icon_hex = p.ACCENT
+        else:
+            bg = QColor(p.HOVER if hovered else p.CHIP)
+            bd = QColor(p.ACCENT)
+            fg_hex = p.CHIP_TEXT
+            icon_name = "download"
+            icon_hex = p.ACCENT
+
+        painter.save()
+        painter.setClipPath(clip)
+        painter.fillPath(clip, bg)
+        if self._state == "downloading" and self._progress > 0.0:
+            prog_col = QColor(p.ACCENT)
+            prog_col.setAlpha(60)
+            is_rtl = self.layoutDirection() == Qt.LayoutDirection.RightToLeft
+            fw = r.width() * self._progress
+            fx = (r.right() - fw) if is_rtl else r.left()
+            painter.fillRect(QRectF(fx, r.top(), fw, r.height()), prog_col)
+        painter.restore()
+
+        painter.setPen(QPen(bd, 1.0))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawPath(clip)
+
+        pm = vector_pixmap(icon_name, icon_hex, size=12, dpr=2.0)
+        if not self._expanded:
+            ix = (float(self.width()) - 12.0) / 2.0
+            iy = (float(self.height()) - 12.0) / 2.0
+            painter.drawPixmap(QPointF(ix, iy), pm)
+            if self._state == "ready":
+                painter.setPen(QPen(QColor(p.SIDEBAR), 1.2))
+                painter.setBrush(QColor(p.GOOD))
+                painter.drawEllipse(QRectF(float(self.width()) - 9.0, 2.0, 6.5, 6.5))
+            painter.end()
+            return
+
+        f = self.font()
+        f.setPointSizeF(8.5 if self._state == "downloading" else 8.8)
+        f.setBold(True)
+        painter.setFont(f)
+        fm = QFontMetricsF(f)
+        avail_txt = max(12.0, float(self.width()) - 22.0 - 12.0 - 6.0)
+        elided = fm.elidedText(self._label, Qt.TextElideMode.ElideRight, int(avail_txt))
+        tw = fm.horizontalAdvance(elided)
+        total_w = 12.0 + 6.0 + tw
+        start_x = (float(self.width()) - total_w) / 2.0
+        iy = (float(self.height()) - 12.0) / 2.0
+        is_rtl = self.layoutDirection() == Qt.LayoutDirection.RightToLeft
+
+        if is_rtl:
+            tx = start_x
+            ix = tx + tw + 6.0
+        else:
+            ix = start_x
+            tx = ix + 12.0 + 6.0
+
+        painter.drawPixmap(QPointF(ix, iy), pm)
+        painter.setPen(QColor(fg_hex))
+        painter.drawText(QRectF(tx, 0.0, tw + 2.0, float(self.height())), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, elided)
+        painter.end()
+
+
 class NavigationSidebar(QFrame):
     """Collapsible multi-page Linear navigation rail with sliding indicator and status dock."""
 
@@ -242,17 +372,17 @@ class NavigationSidebar(QFrame):
         hdr.addWidget(self._btn_collapse)
         root.addLayout(hdr)
 
-        # Optional Update Pill (stays visible as icon badge when collapsed if update available)
+        # Optional Antigravity-style Update Capsule (stays visible as icon badge when collapsed)
         self._has_update = False
-        self._update_text = f"v{APP_VERSION}"
-        self._update_highlight = False
-        self._btn_update = ActionButton(self._update_text, "download", palette.UPDATE_TEXT, 13, self)
-        self._btn_update.setFixedHeight(30)
-        self._btn_update.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._update_text = ""
+        self._update_state = "ready"
+        self._update_progress = 0.0
+        self._update_tip = ""
+        self._btn_update = _UpdateCapsule(palette, self)
         self._btn_update.setVisible(False)
         self._btn_update.setToolTip(t("check_updates_tip"))
         self._btn_update.clicked.connect(self.updatePillClicked.emit)
-        root.addWidget(self._btn_update)
+        root.addWidget(self._btn_update, 0, Qt.AlignmentFlag.AlignHCenter)
 
         # Navigation stack container (hosts sliding accent bar overlay)
         self._nav_container = QWidget(self)
@@ -327,13 +457,13 @@ class NavigationSidebar(QFrame):
         cr_l.setSpacing(5)
         self.btn_firewall = ActionButton(esc_amp(t("fw_short_off")), "shield", palette.TEXT_2, 12, self._ctrl_row)
         self.btn_firewall.setFixedHeight(28)
-        self.btn_firewall.setStyleSheet("padding: 2px 4px; font-size: 10.5px;")
+        self.btn_firewall.setStyleSheet("padding: 0px; font-size: 10.5px;")
         self.btn_firewall.setToolTip(t("firewall_tip"))
         self.btn_firewall.clicked.connect(self.firewallToggleRequested.emit)
 
         self.btn_rotate_ip = ActionButton(esc_amp(t("rotate_short")), "refresh", palette.TEXT_2, 12, self._ctrl_row)
         self.btn_rotate_ip.setFixedHeight(28)
-        self.btn_rotate_ip.setStyleSheet("padding: 2px 4px; font-size: 10.5px;")
+        self.btn_rotate_ip.setStyleSheet("padding: 0px; font-size: 10.5px;")
         self.btn_rotate_ip.setToolTip(t("rotate_ip_tip"))
         self.btn_rotate_ip.setEnabled(False)
         self.btn_rotate_ip.clicked.connect(self.rotateIpRequested.emit)
@@ -516,27 +646,44 @@ class NavigationSidebar(QFrame):
         if not self._has_update:
             self._btn_update.setVisible(False)
             return
-        p = self._palette
-        self._btn_update.setVisible(True)
-        self._btn_update.setText(esc_amp(self._update_text) if self._expanded else "")
-        self._btn_update.setToolTip(self._update_text if not self._expanded else t("check_updates_tip"))
-        self._btn_update.setProperty("variant", "update" if self._update_highlight else "ghost")
-        self._btn_update.set_vector_icon(
-            "download" if self._update_highlight else "refresh",
-            p.UPDATE_TEXT if self._update_highlight else p.TEXT_2,
-            13,
+        self._btn_update.set_expanded(self._expanded)
+        tip = self._update_tip or (self._update_text if not self._expanded else t("check_updates_tip"))
+        self._btn_update.set_capsule(
+            self._update_text,
+            state=self._update_state,
+            progress=self._update_progress,
+            tooltip=tip,
         )
-        self._btn_update.style().unpolish(self._btn_update)
-        self._btn_update.style().polish(self._btn_update)
+        self._btn_update.setVisible(True)
 
-    def set_update_pill(self, text: str, highlight: bool = False) -> None:
+    def set_update_capsule(
+        self,
+        text: str,
+        *,
+        state: str = "ready",
+        progress: float = 0.0,
+        tooltip: str = "",
+    ) -> None:
         self._has_update = True
         self._update_text = text
-        self._update_highlight = bool(highlight)
+        self._update_state = state
+        self._update_progress = max(0.0, min(1.0, float(progress)))
+        self._update_tip = tooltip
         self._sync_update_pill()
+
+    def clear_update_pill(self) -> None:
+        self._has_update = False
+        self._update_text = ""
+        self._update_tip = ""
+        self._update_progress = 0.0
+        self._btn_update.setVisible(False)
+
+    def set_update_pill(self, text: str, highlight: bool = False) -> None:
+        self.set_update_capsule(text, state="ready" if highlight else "available")
 
     def apply_palette(self, pal: ThemePalette) -> None:
         self._palette = pal
+        self._btn_update.apply_palette(pal)
         for b in self._nav_btns:
             b.apply_palette(pal)
         self._refresh_icons()

@@ -485,8 +485,35 @@ class HeroStatusCard(QFrame):
         self._btn_faster.set_vector_icon("zap", pal.TEXT_2, 14)
         self._btn_stop_hero.set_vector_icon("square", pal.BAD_TEXT, 13)
         self._refresh_star_icon()
+        self._refresh_metric_colors()
         self._refresh_mode_chrome()
         self.update()
+
+    def _refresh_metric_colors(self) -> None:
+        target = self._route
+        if target is None:
+            return
+        p = self._palette
+        ping_val = target.get("ping")
+        loss_val = target.get("loss")
+        dur_val = target.get("duration")
+        spd_val = target.get("speed_mbps")
+
+        ping_col = p.GOOD if (ping_val is not None and float(ping_val) < 400) else (p.WARN if ping_val is not None else p.MUTED)
+        self._metric_labels["ping"][1].setStyleSheet(
+            f"font-size: 15.5px; font-weight: 700; color: {ping_col}; border: none; background: transparent;"
+        )
+        loss_col = p.WARN if (loss_val is not None and float(loss_val) > 0) else (p.TEXT if loss_val is not None else p.MUTED)
+        self._metric_labels["loss"][1].setStyleSheet(
+            f"font-size: 15.5px; font-weight: 700; color: {loss_col}; border: none; background: transparent;"
+        )
+        self._metric_labels["connect_time"][1].setStyleSheet(
+            f"font-size: 15.5px; font-weight: 700; color: {p.TEXT if dur_val else p.MUTED}; border: none; background: transparent;"
+        )
+        spd_col = p.GOOD if (spd_val is not None and float(spd_val) >= 1.0) else (p.BAD if (spd_val is not None and float(spd_val) < 0.5) else p.MUTED)
+        self._metric_labels["col_speed"][1].setStyleSheet(
+            f"font-size: 15.5px; font-weight: 700; color: {spd_col}; border: none; background: transparent;"
+        )
 
     def _refresh_star_icon(self) -> None:
         p = self._palette
@@ -779,7 +806,6 @@ class HeroStatusCard(QFrame):
         self._lbl_footer_hint.setText(t("hero_footer_connected" if is_conn else "hero_footer_best"))
         self._set_route_identity(target, country_code)
 
-        p = self._palette
         ping_val = target.get("ping")
         loss_val = target.get("loss")
         dur_val = target.get("duration")
@@ -787,24 +813,16 @@ class HeroStatusCard(QFrame):
 
         ping_lbl = self._metric_labels["ping"][1]
         ping_lbl.setText(ltr(f"{num(round(float(ping_val)))} {t('ms')}") if ping_val is not None else "—")
-        ping_col = p.GOOD if (ping_val is not None and float(ping_val) < 400) else (p.WARN if ping_val is not None else p.MUTED)
-        ping_lbl.setStyleSheet(f"font-size: 15.5px; font-weight: 700; color: {ping_col}; border: none; background: transparent;")
 
         loss_lbl = self._metric_labels["loss"][1]
         loss_lbl.setText(ltr(f"{round(float(loss_val))}%") if loss_val is not None else "—")
-        loss_col = p.WARN if (loss_val is not None and float(loss_val) > 0) else (p.TEXT if loss_val is not None else p.MUTED)
-        loss_lbl.setStyleSheet(f"font-size: 15.5px; font-weight: 700; color: {loss_col}; border: none; background: transparent;")
 
         conn_lbl = self._metric_labels["connect_time"][1]
         conn_lbl.setText(ltr(f"{float(dur_val):.1f} s") if dur_val else "—")
-        conn_lbl.setStyleSheet(
-            f"font-size: 15.5px; font-weight: 700; color: {p.TEXT if dur_val else p.MUTED}; border: none; background: transparent;"
-        )
 
         spd_lbl = self._metric_labels["col_speed"][1]
         spd_lbl.setText(f"{float(spd_val):.1f} {t('mbps')}" if spd_val is not None else "—")
-        spd_col = p.GOOD if (spd_val is not None and float(spd_val) >= 1.0) else (p.BAD if (spd_val is not None and float(spd_val) < 0.5) else p.MUTED)
-        spd_lbl.setStyleSheet(f"font-size: 15.5px; font-weight: 700; color: {spd_col}; border: none; background: transparent;")
+        self._refresh_metric_colors()
 
         self._metrics_widget.setMinimumWidth(0)
         self._metrics_widget.setVisible(True)

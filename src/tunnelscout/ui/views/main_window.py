@@ -31,6 +31,7 @@ from tunnelscout import APP_NAME, APP_VERSION
 from tunnelscout.backends.docker_pool import docker_available
 from tunnelscout.backends.windscribe_cli import WindscribeCliBackend, resolve_cli_path
 from tunnelscout.constants import (
+    DEFAULT_CLI,
     DEFAULT_PROTOCOLS,
     LOG_MAX_BYTES,
     RELEASES_PAGE_URL,
@@ -169,6 +170,8 @@ class MainWindow(QMainWindow):
         self._pending_update: dict[str, Any] | None = None
         self._staged_update_path: Path | None = None
         self._update_downloading = False
+        self._is_simulated_update = False
+        self._sim_timer: QTimer | None = None
         self._coarse_isp: dict[str, str] = {"country": "", "city": "", "isp": ""}
         self._current_net: NetworkInfo = NetworkInfo(net_fp="")
         self._current_advisory: IspAdvisory | None = None
@@ -424,7 +427,7 @@ class MainWindow(QMainWindow):
         self.settings_view.qualityToggled.connect(self._on_quality_toggled)
         self.settings_view.trayToggled.connect(lambda on: self.tray.set_visible(on))
         self.settings_view.reducedMotionToggled.connect(self._on_reduced_motion_toggled)
-        self.settings_view.checkUpdatesRequested.connect(self.handle_update_pill_click)
+        self.settings_view.checkUpdatesRequested.connect(self.check_updates_manual)
         self.settings_view.openReleasesRequested.connect(lambda: QDesktopServices.openUrl(QUrl(RELEASES_PAGE_URL)))
 
         self.btn_quick.clicked.connect(self.start_quick_find)
@@ -555,7 +558,10 @@ class MainWindow(QMainWindow):
 
     def _load_initial_data(self) -> None:
         self._apply_settings_to_ui(self.config_data.get("last_settings", {}))
-        self.settings_view.entry_cli.setText(str(self.config_data.get("cli_path") or ""))
+        saved_cli = str(self.config_data.get("cli_path") or "").strip()
+        auto_cli = resolve_cli_path("") or ""
+        display_cli = saved_cli or (os.path.normpath(auto_cli) if auto_cli else "")
+        self.settings_view.entry_cli.setText(display_cli)
         self.setup_view.set_profiles(sorted(self.saved_profiles.keys()))
         self.settings_view.set_theme_selection(self.theme_mgr.name)
         self.settings_view.set_language_selection(self.config_data.get("language", "en"))
@@ -760,7 +766,17 @@ class MainWindow(QMainWindow):
 
     def save_all_config(self) -> None:
         self.config_data["last_settings"] = self._gather_settings()
-        self.config_data["cli_path"] = self.settings_view.entry_cli.text().strip()
+        raw_cli = self.settings_view.entry_cli.text().strip()
+        auto_cli = resolve_cli_path("") or ""
+        if (
+            raw_cli
+            and auto_cli
+            and os.path.normcase(os.path.normpath(raw_cli)) == os.path.normcase(os.path.normpath(auto_cli))
+            and not str(self.config_data.get("cli_path") or "").strip()
+        ):
+            self.config_data["cli_path"] = ""
+        else:
+            self.config_data["cli_path"] = raw_cli
         self.config_data["sidebar_open"] = self.nav.is_expanded()
         self.config_data["theme"] = self.theme_mgr.name
         self.config_mgr.save(self.config_data)
@@ -972,10 +988,18 @@ class MainWindow(QMainWindow):
         self.starred_view.set_running(running)
 
     def _refresh_cli_status(self) -> str | None:
+        auto_cli = resolve_cli_path("") or ""
+        if (
+            not self.settings_view.entry_cli.text().strip()
+            and auto_cli
+            and not self.settings_view.entry_cli.hasFocus()
+        ):
+            self.settings_view.entry_cli.setText(os.path.normpath(auto_cli))
         resolved = resolve_cli_path(self.settings_view.entry_cli.text())
         ok = bool(resolved)
         if resolved and not self.runner.running:
             self.backend.cli_cmd = resolved
+        self.settings_view.set_detected_cli_hint(os.path.normpath(resolved) if resolved else "", DEFAULT_CLI)
         self.nav.set_cli_ready(ok)
         return resolved
 
@@ -2055,9 +2079,7 @@ class MainWindow(QMainWindow):
 
             rel, reason = check_for_update(APP_VERSION)
             if reason == "newer" and rel:
-                self._pending_update = rel
-                tag = str(rel.get("tag_name") or "")
-                self._async.invoke.emit(lambda: self.nav.set_update_pill(t("update_pill_version", v=tag), highlight=True))
+                self._async.invoke.emit(lambda r=rel: self._handle_discovered_update(r))
 
             self.telemetry.send_async(
                 event="session",
@@ -2089,11 +2111,131 @@ class MainWindow(QMainWindow):
             if self._pending_update is None:
                 rel, reason = check_for_update(APP_VERSION)
                 if reason == "newer" and rel:
-                    self._pending_update = rel
-                    tag = str(rel.get("tag_name") or "")
-                    self._async.invoke.emit(lambda: self.nav.set_update_pill(t("update_pill_version", v=tag), highlight=True))
+                    self._async.invoke.emit(lambda r=rel: self._handle_discovered_update(r))
 
         threading.Thread(target=work, daemon=True).start()
+
+    def _handle_discovered_update(self, rel: dict[str, Any], *, manual: bool = False) -> None:
+        self._is_simulated_update = False
+        self._pending_update = rel
+        tag = str(rel.get("tag_name") or "")
+        kind = detect_install_kind()
+        has_asset = bool(select_release_asset(rel, kind)[1])
+        can_auto = can_self_update(kind) and has_asset
+        if can_auto:
+            self._begin_update_download(rel, kind)
+            if manual and self._active_update_dlg is None:
+                self._prompt_and_download_update(rel, already_downloading=True)
+        else:
+            self.nav.set_update_capsule(
+                t("update_pill_version", v=tag),
+                state="available",
+                tooltip=t("update_available", v=tag),
+            )
+            if manual and self._active_update_dlg is None:
+                self._prompt_and_download_update(rel)
+
+    def check_updates_manual(self, *, force_simulate: bool = False) -> None:
+        shift_held = bool(QApplication.keyboardModifiers() & Qt.KeyboardModifier.ShiftModifier)
+        if force_simulate or shift_held:
+            self.start_simulated_update()
+            return
+        if self._update_downloading or self._staged_update_path is not None or self._pending_update is not None:
+            self.handle_update_pill_click()
+            return
+        self.settings_view.set_update_busy(True)
+
+        def check_work() -> None:
+            rel, reason = check_for_update(APP_VERSION)
+            self._async.invoke.emit(lambda: self._on_manual_update_checked(rel, reason))
+
+        threading.Thread(target=check_work, daemon=True).start()
+
+    def start_simulated_update(self) -> None:
+        if self._sim_timer is not None:
+            self._sim_timer.stop()
+            self._sim_timer.deleteLater()
+            self._sim_timer = None
+        tag = "v2.1.0"
+        sim_rel: dict[str, Any] = {
+            "tag_name": tag,
+            "body": (
+                "### Preview Auto-Update (Simulation)\n\n"
+                "- **Silent background download** with Antigravity-style capsule progress in the sidebar.\n"
+                "- **SHA-256 checksum verification** before staging the installer.\n"
+                "- **One-click Restart to update** directly from the capsule or Settings."
+            ),
+        }
+        self._is_simulated_update = True
+        self._pending_update = sim_rel
+        self._staged_update_path = None
+        self._update_downloading = True
+
+        total_bytes = 24 * 1024 * 1024
+        step = [0]
+        total_steps = 24
+
+        self.nav.set_update_capsule(
+            t("update_capsule_dl_pct", v=tag, pct=0),
+            state="downloading",
+            progress=0.0,
+            tooltip=t("update_available", v=tag),
+        )
+        if self._active_update_dlg is not None:
+            self._active_update_dlg.set_progress(0, total_bytes)
+
+        timer = QTimer(self)
+        timer.setInterval(90)
+        self._sim_timer = timer
+
+        def _tick() -> None:
+            step[0] += 1
+            if step[0] <= total_steps:
+                pct = int(round((step[0] / total_steps) * 100))
+                done_bytes = int(round((step[0] / total_steps) * total_bytes))
+                self.nav.set_update_capsule(
+                    t("update_capsule_dl_pct", v=tag, pct=pct),
+                    state="downloading",
+                    progress=step[0] / total_steps,
+                    tooltip=t("update_available", v=tag),
+                )
+                if self._active_update_dlg is not None:
+                    self._active_update_dlg.set_progress(done_bytes, total_bytes)
+                return
+            timer.stop()
+            self.nav.set_update_capsule(
+                t("update_capsule_verifying", v=tag),
+                state="downloading",
+                progress=1.0,
+                tooltip=t("update_verifying_sha"),
+            )
+            if self._active_update_dlg is not None:
+                self._active_update_dlg.set_verifying()
+
+            def _finish() -> None:
+                if not self._is_simulated_update:
+                    return
+                self._update_downloading = False
+                self._staged_update_path = Path("__simulated_v2.1.0__")
+                self.nav.set_update_capsule(
+                    t("update_capsule_ready", v=tag),
+                    state="ready",
+                    tooltip=t("update_capsule_ready_tip", v=tag),
+                )
+                if self._active_update_dlg is not None:
+                    self._active_update_dlg.set_ready()
+                else:
+                    self.show_toast(
+                        t("update_ready", v=tag),
+                        "success",
+                        action_text=t("restart_to_update"),
+                        action_cb=self._apply_staged_update,
+                    )
+
+            QTimer.singleShot(450, _finish)
+
+        timer.timeout.connect(_tick)
+        timer.start()
 
     def handle_update_pill_click(self) -> None:
         if self._update_downloading:
@@ -2106,21 +2248,24 @@ class MainWindow(QMainWindow):
                 return
             self._apply_staged_update()
             return
-
         if self._pending_update is None:
-            self.nav.set_update_pill(t("update_checking"))
-            self.settings_view.set_update_busy(True)
-
-            def check_work() -> None:
-                rel, reason = check_for_update(APP_VERSION)
-                self._async.invoke.emit(lambda: self._on_manual_update_checked(rel, reason))
-
-            threading.Thread(target=check_work, daemon=True).start()
+            self.check_updates_manual()
             return
-
         self._prompt_and_download_update(self._pending_update)
 
     def _apply_staged_update(self) -> None:
+        if self._is_simulated_update:
+            if self._sim_timer is not None:
+                self._sim_timer.stop()
+                self._sim_timer.deleteLater()
+                self._sim_timer = None
+            self._is_simulated_update = False
+            self._update_downloading = False
+            self._pending_update = None
+            self._staged_update_path = None
+            self.nav.clear_update_pill()
+            self.show_toast(t("update_sim_done"), "success", 5500)
+            return
         if self._staged_update_path is None:
             return
         if self.runner.running:
@@ -2135,15 +2280,15 @@ class MainWindow(QMainWindow):
 
     def _on_manual_update_checked(self, rel: dict[str, Any] | None, reason: str) -> None:
         self.settings_view.set_update_busy(False)
-        self.nav.set_update_pill(f"v{APP_VERSION}", highlight=False)
         if reason == "newer" and rel:
-            self._pending_update = rel
-            self.nav.set_update_pill(t("update_pill_version", v=rel.get("tag_name", "")), highlight=True)
-            self._prompt_and_download_update(rel)
-        elif reason in ("same", "older"):
-            self.show_toast(t("update_uptodate", v=APP_VERSION), "info")
+            self._handle_discovered_update(rel, manual=True)
         else:
-            self.show_toast(t("update_unreachable"), "warn")
+            if self._pending_update is None and self._staged_update_path is None:
+                self.nav.clear_update_pill()
+            if reason in ("same", "older"):
+                self.show_toast(t("update_uptodate", v=APP_VERSION), "info")
+            else:
+                self.show_toast(t("update_unreachable"), "warn")
 
     def _prompt_and_download_update(
         self,
@@ -2154,7 +2299,7 @@ class MainWindow(QMainWindow):
     ) -> None:
         tag = str(rel.get("tag_name") or "")
         kind = detect_install_kind()
-        can_auto = can_self_update(kind)
+        can_auto = True if self._is_simulated_update else can_self_update(kind)
         dlg = UpdateDialog(
             self,
             tag,
@@ -2167,7 +2312,9 @@ class MainWindow(QMainWindow):
         if already_downloading:
             dlg.set_downloading()
         self._active_update_dlg = dlg
-        dlg.startDownloadRequested.connect(lambda: self._begin_update_download(rel, kind))
+        dlg.startDownloadRequested.connect(
+            lambda: self.start_simulated_update() if self._is_simulated_update else self._begin_update_download(rel, kind)
+        )
         dlg.applyUpdateRequested.connect(self._apply_staged_update)
         try:
             self.modal_host.exec_dialog(dlg)
@@ -2185,12 +2332,37 @@ class MainWindow(QMainWindow):
             return
         sums_url = find_checksums_url(rel)
         self._update_downloading = True
-        self.nav.set_update_pill(t("update_pill_downloading", v=tag), highlight=True)
+        last_pct = [-1]
+        self.nav.set_update_capsule(
+            t("update_capsule_dl_pct", v=tag, pct=0),
+            state="downloading",
+            progress=0.0,
+            tooltip=t("update_available", v=tag),
+        )
 
         def on_prog(done: int, total: int) -> None:
+            pct = max(0, min(100, int(round((done / total) * 100)))) if total > 0 else -1
+
             def _ui() -> None:
                 if self._active_update_dlg is not None:
                     self._active_update_dlg.set_progress(done, total)
+                if pct != last_pct[0]:
+                    last_pct[0] = pct
+                    if pct >= 0:
+                        self.nav.set_update_capsule(
+                            t("update_capsule_dl_pct", v=tag, pct=pct),
+                            state="downloading",
+                            progress=pct / 100.0,
+                            tooltip=t("update_available", v=tag),
+                        )
+                    else:
+                        self.nav.set_update_capsule(
+                            t("update_pill_downloading", v=tag),
+                            state="downloading",
+                            progress=0.25,
+                            tooltip=t("update_available", v=tag),
+                        )
+
             self._async.invoke.emit(_ui)
 
         def dl_work() -> None:
@@ -2199,7 +2371,17 @@ class MainWindow(QMainWindow):
             dest = Path(tempfile.gettempdir()) / asset_name
             ok = download_asset(asset_url, dest, on_progress=on_prog)
             if ok and sums_url:
-                self._async.invoke.emit(lambda: self._active_update_dlg.set_verifying() if self._active_update_dlg is not None else None)
+                def _verify_ui() -> None:
+                    if self._active_update_dlg is not None:
+                        self._active_update_dlg.set_verifying()
+                    self.nav.set_update_capsule(
+                        t("update_capsule_verifying", v=tag),
+                        state="downloading",
+                        progress=1.0,
+                        tooltip=t("update_verifying_sha"),
+                    )
+
+                self._async.invoke.emit(_verify_ui)
                 sums_path = Path(tempfile.gettempdir()) / f"SHA256SUMS_{tag}.txt"
                 if download_asset(sums_url, sums_path, timeout=20.0):
                     mapping = parse_sha256sums(sums_path.read_text(encoding="utf-8", errors="replace"))
@@ -2214,14 +2396,22 @@ class MainWindow(QMainWindow):
     def _on_update_downloaded(self, ok: bool, dest: Path, tag: str) -> None:
         self._update_downloading = False
         if not ok:
-            self.nav.set_update_pill(t("update_pill_version", v=tag), highlight=True)
+            self.nav.set_update_capsule(
+                t("update_pill_version", v=tag),
+                state="available",
+                tooltip=t("update_download_failed"),
+            )
             if self._active_update_dlg is not None:
                 self._active_update_dlg.set_failed(t("update_download_failed"))
             else:
                 self.show_toast(t("update_download_failed"), "error")
             return
         self._staged_update_path = dest
-        self.nav.set_update_pill(t("restart_to_update_pill"), highlight=True)
+        self.nav.set_update_capsule(
+            t("update_capsule_ready", v=tag),
+            state="ready",
+            tooltip=t("update_capsule_ready_tip", v=tag),
+        )
         if self._active_update_dlg is not None:
             self._active_update_dlg.set_ready()
         else:

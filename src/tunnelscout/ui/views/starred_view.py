@@ -154,7 +154,8 @@ class StarredView(QWidget):
         self._update_empty_state()
 
     def _sync_column_widths(self) -> None:
-        compact = self.table.width() > 0 and self.table.width() < 860
+        w = self.width() if self.width() > 0 else self.table.width()
+        compact = w > 0 and w < 860
         if compact == self._compact_cols:
             return
         self._compact_cols = compact
@@ -293,7 +294,7 @@ class StarredView(QWidget):
         if chosen is act_conn:
             self.connectRequested.emit(primary)
         elif chosen is act_test:
-            self.testSelectedRequested.emit(testable)
+            self.testStarredRequested.emit(testable)
         elif chosen is act_unstar:
             self.unstarRequested.emit(selected)
         elif chosen is act_copy:

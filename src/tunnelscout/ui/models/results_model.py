@@ -133,6 +133,7 @@ class ResultsTableModel(QAbstractTableModel):
         self._best_mode = best_mode
         self._show_speed = True
         self._all_rows: list[dict[str, Any]] = []
+        self._base_rows: list[dict[str, Any]] = []
         self._rows: list[dict[str, Any]] = []
         self._net_index: dict[tuple[str, str, str, str, int, str], int] = {}
         self._network_scope: str = "all"
@@ -146,13 +147,28 @@ class ResultsTableModel(QAbstractTableModel):
     def cycle_sort_column(self, col_idx: int, shift: bool = False) -> list[tuple[str, bool]]:
         if 0 <= col_idx < len(COL_KEYS):
             self._sort_specs = cycle_multi_sort(self._sort_specs, COL_KEYS[col_idx], shift=shift)
-            self._rebuild_projection()
+            self._apply_sort_only()
         return list(self._sort_specs)
 
     def reset_sort(self) -> None:
         if self._sort_specs:
             self._sort_specs.clear()
-            self._rebuild_projection()
+            self._apply_sort_only()
+
+    def _apply_sort_only(self) -> None:
+        ordered = (
+            apply_multi_sort(self._base_rows, self._sort_specs, self._has_sort_value, self._sort_value)
+            if self._sort_specs
+            else list(self._base_rows)
+        )
+        if len(ordered) == len(self._rows):
+            self._rows = ordered
+            if self._rows:
+                self.dataChanged.emit(self.index(0, 0), self.index(len(self._rows) - 1, self.columnCount() - 1))
+        else:
+            self.beginResetModel()
+            self._rows = ordered
+            self.endResetModel()
 
     def set_palette(self, pal: ThemePalette) -> None:
         self._palette = pal
@@ -199,6 +215,7 @@ class ResultsTableModel(QAbstractTableModel):
     def clear(self) -> None:
         self.beginResetModel()
         self._all_rows.clear()
+        self._base_rows.clear()
         self._rows.clear()
         self._net_index.clear()
         self.endResetModel()
@@ -264,8 +281,9 @@ class ResultsTableModel(QAbstractTableModel):
         else:
             filtered = smart_rank_results(filtered)
 
+        self._base_rows = list(filtered)
         if self._sort_specs:
-            filtered = apply_multi_sort(filtered, self._sort_specs, self._has_sort_value, self._sort_value)
+            filtered = apply_multi_sort(self._base_rows, self._sort_specs, self._has_sort_value, self._sort_value)
 
         self._rows = filtered
         self.endResetModel()
@@ -446,18 +464,25 @@ class RouteFilterProxyModel(QSortFilterProxyModel):
             return src.sort_specs()
         return []
 
+    def has_active_filter(self) -> bool:
+        return bool(self._query) or self._status_filter != "all"
+
     def reset_sort(self) -> None:
         self._sort_col = -1
         self._sort_order = Qt.SortOrder.AscendingOrder
         src = self.sourceModel()
         if isinstance(src, ResultsTableModel):
             src.reset_sort()
+            if self.has_active_filter():
+                self.invalidateFilter()
 
     def cycle_sort(self, column: int, shift: bool = False) -> tuple[int, Qt.SortOrder]:
         """Instant Python Timsort single- or Shift+Click multi-column sort (3rd click resets)."""
         src = self.sourceModel()
         if isinstance(src, ResultsTableModel):
             specs = src.cycle_sort_column(column, shift=shift)
+            if self.has_active_filter():
+                self.invalidateFilter()
             if not specs:
                 self._sort_col = -1
                 self._sort_order = Qt.SortOrder.AscendingOrder

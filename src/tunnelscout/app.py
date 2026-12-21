@@ -7,6 +7,7 @@ import os
 import sys
 import tempfile
 
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
 
 from tunnelscout import APP_NAME, APP_VERSION
@@ -53,6 +54,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="tunnelscout")
     parser.add_argument("--smoke-test", action="store_true", help="Boot into an isolated temp dir and exit cleanly")
     parser.add_argument("--minimized", action="store_true", help="Start minimized to system tray")
+    parser.add_argument("--simulate-update", action="store_true", help="Preview the auto-update capsule & modal flow")
     args, qt_args = parser.parse_known_args(argv)
 
     tmp_dir: tempfile.TemporaryDirectory[str] | None = None
@@ -97,6 +99,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     win.show()
+    if args.simulate_update:
+        QTimer.singleShot(800, win.start_simulated_update)
     rc = qt_app.exec()
     if tmp_dir is not None:
         tmp_dir.cleanup()

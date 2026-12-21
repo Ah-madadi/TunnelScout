@@ -126,7 +126,7 @@ THEMES: dict[str, ThemePalette] = {
         GOOD="#0E7A47", GOOD_SOFT="#E2F5EA", GOOD_LINE="#9FD8BA", GOOD_TEXT="#0A5C36", GOOD_HOVER="#C9EBDA",
         WARN="#B45309", WARN_DOT="#EAB308", WARN_SOFT="#FCF2DA", WARN_TEXT="#92400E",
         BAD="#B32626", BAD_DOT="#DC2626", BAD_SOFT="#FBE6E6", BAD_LINE="#EFB2B2", BAD_TEXT="#8A1414", BAD_HOVER="#F5D4D4",
-        REC_BG="#E7EEF7", REC_LINE="#B4C7DD", CONN_BG="#DBE8F7", CONN_LINE="#1F6BC4",
+        REC_BG="#E7EEF7", REC_LINE="#B4C7DD", CONN_BG="#E3F5EC", CONN_LINE="#229A60",
         SCOPE_BOX="#F1F3F7", SCOPE_LINE="#CBD2DD", SEG_SELECTED="#FFFFFF", SEG_HOVER="#E1E6EE",
         ICON_BOX="#E9EDF4", ICON_LINE="#BCC6D3",
         UPDATE_BG="#1667C7", UPDATE_HOVER="#0F54A6", UPDATE_TEXT="#FFFFFF",
@@ -142,7 +142,7 @@ THEMES: dict[str, ThemePalette] = {
         GOOD="#5FE3B0", GOOD_SOFT="#0F2E24", GOOD_LINE="#245A47", GOOD_TEXT="#B5F3DC", GOOD_HOVER="#143E2F",
         WARN="#F7C86A", WARN_DOT="#F7C86A", WARN_SOFT="#2A2413", WARN_TEXT="#FBE0A2",
         BAD="#FF8F8F", BAD_SOFT="#2C191C", BAD_LINE="#5E2E33", BAD_TEXT="#FFC4C4", BAD_HOVER="#3B2024",
-        REC_BG="#0B2434", REC_LINE="#24506B", CONN_BG="#0A2547", CONN_LINE="#4FC3F7",
+        REC_BG="#0B2434", REC_LINE="#24506B", CONN_BG="#0B2926", CONN_LINE="#3AB88F",
         SCOPE_BOX="#0D1E2F", SCOPE_LINE="#1F3B52", SEG_SELECTED="#143850", SEG_HOVER="#1B4665",
         ICON_BOX="#102436", ICON_LINE="#264A66",
         UPDATE_BG="#4FC3F7", UPDATE_HOVER="#83D7FF", UPDATE_TEXT="#04121D",
@@ -174,7 +174,7 @@ THEMES: dict[str, ThemePalette] = {
         GOOD="#7DE0B0", GOOD_SOFT="#15301F", GOOD_LINE="#2D5B3F", GOOD_TEXT="#C0F3D7", GOOD_HOVER="#1F4131",
         WARN="#F5C46B", WARN_DOT="#F5C46B", WARN_SOFT="#2F2413", WARN_TEXT="#FADD9F",
         BAD="#FF8A8A", BAD_SOFT="#341A1D", BAD_LINE="#6C3136", BAD_TEXT="#FFC0C0", BAD_HOVER="#452226",
-        REC_BG="#2A1723", REC_LINE="#5C3450", CONN_BG="#2C1220", CONN_LINE="#FF8FB8",
+        REC_BG="#2A1723", REC_LINE="#5C3450", CONN_BG="#172822", CONN_LINE="#55B588",
         SCOPE_BOX="#241822", SCOPE_LINE="#412A39", SEG_SELECTED="#3B2532", SEG_HOVER="#472C3C",
         ICON_BOX="#2C1B25", ICON_LINE="#513545",
         UPDATE_BG="#FF8FB8", UPDATE_HOVER="#FFB0CC", UPDATE_TEXT="#25101A",
@@ -190,8 +190,8 @@ THEMES: dict[str, ThemePalette] = {
         GOOD="#3DFF9E", GOOD_SOFT="#00281A", GOOD_LINE="#3DFF9E", GOOD_TEXT="#9CFFCC", GOOD_HOVER="#005522",
         WARN="#FFD21E", WARN_DOT="#FFD21E", WARN_SOFT="#2A2200", WARN_TEXT="#FFE785",
         BAD="#FF5C5C", BAD_DOT="#FF5C5C", BAD_SOFT="#2A0000", BAD_LINE="#FF5C5C", BAD_TEXT="#FFB0B0", BAD_HOVER="#4A0000",
-        REC_BG="#001A26", REC_LINE="#58C4FF", CONN_BG="#001E36", CONN_LINE="#58C4FF",
-        SCOPE_BOX="#0A0A0A", SCOPE_LINE="#7A7A7A", SEG_SELECTED="#103A52", SEG_HOVER="#58C4FF",
+        REC_BG="#001A26", REC_LINE="#58C4FF", CONN_BG="#002416", CONN_LINE="#3DFF9E",
+        SCOPE_BOX="#0A0A0A", SCOPE_LINE="#7A7A7A", SEG_SELECTED="#103A52", SEG_HOVER="#174966",
         ICON_BOX="#000000", ICON_LINE="#58C4FF",
         UPDATE_BG="#58C4FF", UPDATE_HOVER="#8FD9FF", UPDATE_TEXT="#000000",
     ),
@@ -333,6 +333,11 @@ def build_qss(p: ThemePalette, lang: str = "") -> str:
     QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus {{
         border: 1px solid {p.ACCENT};
     }}
+    QLineEdit:disabled, QPlainTextEdit:disabled, QTextEdit:disabled, QComboBox:disabled {{
+        background-color: {p.DEEP};
+        color: {p.DIM};
+        border-color: {p.BORDER};
+    }}
     QComboBox::drop-down {{
         subcontrol-origin: border;
         subcontrol-position: {combo_dd_pos};
@@ -364,10 +369,6 @@ def build_qss(p: ThemePalette, lang: str = "") -> str:
     QPushButton:pressed {{
         background-color: {p.DEEP};
     }}
-    QPushButton:disabled {{
-        color: {p.DIM};
-        border-color: {p.BORDER};
-    }}
     QPushButton[variant="primary"] {{
         background-color: {p.ACCENT};
         color: {p.ON_ACCENT};
@@ -393,6 +394,14 @@ def build_qss(p: ThemePalette, lang: str = "") -> str:
     }}
     QPushButton[variant="good"]:hover {{
         background-color: {p.GOOD_HOVER};
+    }}
+    QPushButton:disabled,
+    QPushButton[variant="primary"]:disabled,
+    QPushButton[variant="good"]:disabled,
+    QPushButton[variant="danger"]:disabled {{
+        background-color: {p.DEEP};
+        color: {p.DIM};
+        border-color: {p.BORDER};
     }}
     QPushButton[variant="ghost"] {{
         background-color: transparent;

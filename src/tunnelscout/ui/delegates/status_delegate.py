@@ -65,6 +65,14 @@ class SortableHeaderView(QHeaderView):
             self._pressed_sec = -1
         super().mousePressEvent(event)
 
+    def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and not self._is_resize_cursor():
+            self._pressed_sec = self.logicalIndexAt(event.position().toPoint())
+            event.accept()
+            return
+        self._pressed_sec = -1
+        super().mouseDoubleClickEvent(event)
+
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
         sec = self.logicalIndexAt(event.position().toPoint())
         if sec != self._hover_sec:

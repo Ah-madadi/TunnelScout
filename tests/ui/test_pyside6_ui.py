@@ -613,3 +613,131 @@ def test_responsive_narrow_layout_live_motion_uniform_yields_and_update_dialog(q
         dlg.close()
     finally:
         win._shutdown()
+
+
+def test_rapid_header_sort_capsule_update_cli_path_and_all_themes(qtbot, tmp_path, monkeypatch):
+    from PySide6.QtCore import QEvent, QPointF
+    from PySide6.QtGui import QMouseEvent
+
+    from tunnelscout.ui.theme import THEME_ORDER, THEMES
+
+    win = _make_window(qtbot, tmp_path)
+    try:
+        win.resize(1240, 800)
+        win.show()
+        rows = [
+            {
+                "city": "Zurich",
+                "node": "Alphorn",
+                "country": "Switzerland",
+                "proto": "stealth",
+                "port": 443,
+                "status": "SUCCESS",
+                "duration": 10.5,
+                "ping": 150.0,
+                "loss": 0.0,
+                "speed_mbps": 8.0,
+            },
+            {
+                "city": "Amsterdam",
+                "node": "Tulip",
+                "country": "Netherlands",
+                "proto": "udp",
+                "port": 53,
+                "status": "SUCCESS",
+                "duration": 5.2,
+                "ping": 120.0,
+                "loss": 5.0,
+                "speed_mbps": 12.0,
+            },
+        ]
+        for r in rows:
+            win._on_result_added(r)
+
+        # 1. 5 rapid header clicks (including Qt MouseButtonDblClick on clicks 2 & 4) all fire!
+        hdr = win.results_view._header
+        vp = hdr.viewport()
+        sec_x = hdr.sectionViewportPosition(0) + hdr.sectionSize(0) / 2.0
+        pt = QPointF(sec_x, hdr.height() / 2.0)
+        emitted: list[tuple[int, bool]] = []
+        hdr.sectionSortClicked.connect(lambda c, s: emitted.append((c, s)))
+        seq = (
+            QEvent.Type.MouseButtonPress,
+            QEvent.Type.MouseButtonRelease,
+            QEvent.Type.MouseButtonDblClick,
+            QEvent.Type.MouseButtonRelease,
+            QEvent.Type.MouseButtonPress,
+            QEvent.Type.MouseButtonRelease,
+            QEvent.Type.MouseButtonDblClick,
+            QEvent.Type.MouseButtonRelease,
+            QEvent.Type.MouseButtonPress,
+            QEvent.Type.MouseButtonRelease,
+        )
+        for ev_t in seq:
+            ev = QMouseEvent(
+                ev_t,
+                pt,
+                vp.mapToGlobal(pt.toPoint()),
+                Qt.MouseButton.LeftButton,
+                Qt.MouseButton.LeftButton if ev_t != QEvent.Type.MouseButtonRelease else Qt.MouseButton.NoButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+            if ev_t == QEvent.Type.MouseButtonPress:
+                hdr.mousePressEvent(ev)
+            elif ev_t == QEvent.Type.MouseButtonDblClick:
+                hdr.mouseDoubleClickEvent(ev)
+            else:
+                hdr.mouseReleaseEvent(ev)
+        assert len(emitted) == 5
+        # After 5 plain clicks on Location: asc, desc, reset, asc, desc
+        assert win.results_view.proxy.sort_specs() == [("location", True)]
+
+        # In-place sort with active filter keeps filtering valid
+        win.results_view.entry_search.setText("amsterdam")
+        assert win.results_view.proxy.rowCount() == 1
+        win.results_view._on_header_click(0, shift=False)
+        assert win.results_view.proxy.rowCount() == 1
+        win.results_view.entry_search.setText("")
+
+        # 2. StarredView context menu uses testStarredRequested (no AttributeError)
+        assert hasattr(win.starred_view, "testStarredRequested")
+        assert not hasattr(win.starred_view, "testSelectedRequested")
+
+        # 3. Manual update check when up-to-date never leaves stuck sidebar capsule
+        win.nav.clear_update_pill()
+        win._on_manual_update_checked(None, "older")
+        assert win.nav._has_update is False
+        assert not win.nav._btn_update.isVisible()
+
+        # Simulated Antigravity auto-update shows downloading -> ready -> clears on apply
+        win.start_simulated_update()
+        assert win.nav._has_update is True
+        assert win.nav._update_state == "downloading"
+        assert win.nav._btn_update.isVisible()
+        win.nav.set_update_capsule("Update ready · v2.1.0", state="ready")
+        win._staged_update_path = win._staged_update_path or tmp_path / "sim"
+        win._apply_staged_update()
+        assert win.nav._has_update is False
+        assert not win.nav._btn_update.isVisible()
+
+        # 4. Settings Windscribe CLI box displays resolved path when config cli_path is empty
+        fake_cli = str(tmp_path / "windscribe-cli.exe")
+        (tmp_path / "windscribe-cli.exe").write_text("", encoding="utf-8")
+        monkeypatch.setattr("tunnelscout.ui.views.main_window.resolve_cli_path", lambda _v="": fake_cli)
+        win.settings_view.entry_cli.setText("")
+        win._refresh_cli_status()
+        assert win.settings_view.entry_cli.text() == fake_cli
+
+        # 5. Live switching across all 7 themes updates Hero metric colors & Toast preserves kind
+        win._set_connected("Zurich — Alphorn · stealth:443", rows[0])
+        win.show_toast("Error test", kind="error", ms=0)
+        for th in THEME_ORDER:
+            win.switch_theme(th)
+            qtbot.wait(10)
+            pal = THEMES[th]
+            conn_style = win.hero._metric_labels["connect_time"][1].styleSheet().lower()
+            assert pal.TEXT.lower() in conn_style
+            assert win.toast._last_kind == "error"
+            assert pal.BAD_TEXT.lower() in win.toast._lbl.styleSheet().lower()
+    finally:
+        win._shutdown()

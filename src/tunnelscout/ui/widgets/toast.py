@@ -54,6 +54,7 @@ class ToastOverlay(QFrame):
         self._action_cb: Callable[[], None] | None = None
         self._bar_color = QColor(palette.ACCENT)
         self._bar_progress = 0.0
+        self._last_kind = "info"
 
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
@@ -91,9 +92,10 @@ class ToastOverlay(QFrame):
 
     def apply_palette(self, pal: ThemePalette) -> None:
         self._palette = pal
-        self._style_kind("info")
+        self._style_kind(self._last_kind)
 
     def _style_kind(self, kind: str) -> None:
+        self._last_kind = kind
         p = self._palette
         bg, fg, border, dot = {
             "success": (p.GOOD_SOFT, p.GOOD_TEXT, p.GOOD_LINE, p.GOOD),

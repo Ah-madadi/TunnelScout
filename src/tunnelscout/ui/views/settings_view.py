@@ -155,7 +155,8 @@ class SettingsView(QWidget):
         cw_lay.setContentsMargins(0, 0, 0, 0)
         cw_lay.setSpacing(6)
         self.entry_cli = QLineEdit(cli_wrap)
-        self.entry_cli.setMinimumWidth(220)
+        self.entry_cli.setMinimumWidth(340)
+        self.entry_cli.setClearButtonEnabled(True)
         self.entry_cli.editingFinished.connect(self._emit_settings)
         self._btn_browse_cli = ActionButton(esc_amp(t("browse")), "folder", palette.TEXT_2, 14, cli_wrap)
         self._btn_browse_cli.setFixedHeight(30)
@@ -189,6 +190,7 @@ class SettingsView(QWidget):
         uw_lay.setSpacing(8)
         self.btn_check_updates = ActionButton(esc_amp(t("check_updates_btn")), "refresh", palette.TEXT_2, 14, upd_wrap)
         self.btn_check_updates.setFixedHeight(32)
+        self.btn_check_updates.setToolTip(t("check_updates_btn_tip"))
         self.btn_check_updates.clicked.connect(self.checkUpdatesRequested.emit)
         self.btn_open_releases = ActionButton(esc_amp(t("open_release_page")), "external", palette.TEXT_2, 13, upd_wrap)
         self.btn_open_releases.setProperty("variant", "ghost")
@@ -247,6 +249,11 @@ class SettingsView(QWidget):
         self._btn_browse_cli.set_vector_icon("folder", pal.TEXT_2, 14)
         self.btn_check_updates.set_vector_icon("refresh", pal.TEXT_2, 14)
         self.btn_open_releases.set_vector_icon("external", pal.TEXT_2, 13)
+        self._lbl_docker_status.setStyleSheet(f"color: {pal.GOOD if self._docker_ok else pal.MUTED}; font-size: 11.5px;")
+
+    def set_detected_cli_hint(self, resolved_path: str, default_cmd: str) -> None:
+        self.entry_cli.setPlaceholderText(resolved_path or t("cli_auto_placeholder", p=default_cmd))
+        self.entry_cli.setToolTip(resolved_path or default_cmd)
 
     def set_update_busy(self, busy: bool) -> None:
         self.btn_check_updates.setEnabled(not busy)
@@ -315,6 +322,7 @@ class SettingsView(QWidget):
         self._hdr_about.setText(t("settings_group_about"))
         self._row_about.set_texts(f"TunnelScout v{APP_VERSION}", t("about_version_sub", v=APP_VERSION))
         self.btn_check_updates.setText(esc_amp(t("check_updates_btn")))
+        self.btn_check_updates.setToolTip(t("check_updates_btn_tip"))
         self.btn_open_releases.setText(esc_amp(t("open_release_page")))
 
         self._row_lang.set_texts(t("language"))

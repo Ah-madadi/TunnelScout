@@ -624,11 +624,46 @@ STRINGS: dict[str, dict[str, str]] = {
     },
     "settings_group_about": {"en": "About & Updates", "fa": "درباره و به‌روزرسانی", "ru": "О программе и обновления"},
     "about_version_sub": {
-        "en": "TunnelScout v{v} · Open-source · MIT License",
-        "fa": "تانل‌اسکات v{v} · متن‌باز · لایسنس MIT",
-        "ru": "TunnelScout v{v} · Open-source · MIT License",
+        "en": "Free & open-source · MIT License · SHA-256 verified updates",
+        "fa": "رایگان و متن‌باز · لایسنس MIT · آپدیت امن با تأیید SHA-256",
+        "ru": "Открытый исходный код · Лицензия MIT · Обновления с SHA-256",
     },
     "check_updates_btn": {"en": "Check for updates", "fa": "بررسی آپدیت", "ru": "Проверить обновления"},
+    "check_updates_btn_tip": {
+        "en": "Check GitHub Releases for updates (Shift+Click to preview auto-update)",
+        "fa": "بررسی انتشار نسخهٔ جدید در گیت‌هاب (برای تست عملی آپدیت خودکار: Shift+Click)",
+        "ru": "Проверить обновления на GitHub (Shift+Клик — тест автообновления)",
+    },
+    "update_capsule_dl_pct": {
+        "en": "Downloading {v} · {pct}%",
+        "fa": "دانلود {v} · {pct}%",
+        "ru": "Загрузка {v} · {pct}%",
+    },
+    "update_capsule_verifying": {
+        "en": "Verifying {v}…",
+        "fa": "بررسی امنیتی {v}…",
+        "ru": "Проверка {v}…",
+    },
+    "update_capsule_ready": {
+        "en": "Update ready · {v}",
+        "fa": "آپدیت آماده · {v}",
+        "ru": "Готово · {v}",
+    },
+    "update_capsule_ready_tip": {
+        "en": "Update {v} downloaded and verified — click to view notes or restart",
+        "fa": "نسخهٔ {v} دانلود و تأیید شد — برای مشاهدهٔ تغییرات یا راه‌اندازی مجدد کلیک کنید",
+        "ru": "Обновление {v} скачано и проверено — нажмите для перезапуска",
+    },
+    "update_sim_done": {
+        "en": "Auto-update preview complete — in a real release, TunnelScout now installs silently and restarts.",
+        "fa": "تست آپدیت خودکار با موفقیت انجام شد — در انتشار واقعی، نصاب بی‌صدا اجرا و برنامه ری‌استارت می‌شود.",
+        "ru": "Тест автообновления завершён — в реальном релизе запускается тихая установка и перезапуск.",
+    },
+    "cli_auto_placeholder": {
+        "en": "Auto-detect ({p})",
+        "fa": "تشخیص خودکار ({p})",
+        "ru": "Автоопределение ({p})",
+    },
     "update_modal_sub_auto": {
         "en": "Downloads in the background and verifies SHA-256 before installing.",
         "fa": "در پس‌زمینه دانلود می‌شود و پیش از نصب با SHA-256 بررسی امنیتی می‌شود.",
