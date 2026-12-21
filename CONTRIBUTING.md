@@ -19,7 +19,7 @@ and lint tools, so the headless CI job never needs a display (`QT_QPA_PLATFORM=o
 ## Before you open a PR
 
 ```bash
-python -m pytest -p no:qt tests/unit -q
+python -m pytest -p no:pytest-qt tests/unit -q
 QT_QPA_PLATFORM=offscreen python -m pytest tests/ui -q
 node tools/telemetry_worker/selftest.mjs
 ruff check --select E4,E7,E9,F --ignore E741 src tests tools/route_yield.py tools/watch_client_log.py tools/gen_installer_art.py

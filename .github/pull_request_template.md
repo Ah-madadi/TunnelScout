@@ -6,7 +6,7 @@
 
 <!-- Commands you ran, tests you added, or the manual steps. -->
 
-- [ ] `python -m pytest -p no:qt tests/unit -q` passes
+- [ ] `python -m pytest -p no:pytest-qt tests/unit -q` passes
 - [ ] `QT_QPA_PLATFORM=offscreen python -m pytest tests/ui -q` passes
 - [ ] `node tools/telemetry_worker/selftest.mjs` passes
 - [ ] `ruff check --select E4,E7,E9,F --ignore E741 src tests tools/route_yield.py tools/watch_client_log.py tools/gen_installer_art.py` is clean
