@@ -1,6 +1,6 @@
 pkgbase = tunnelscout-bin
 	pkgdesc = Find the Windscribe servers, protocols, and speeds that actually work on your network.
-	pkgver = 2.0.0
+	pkgver = 2.0.1
 	pkgrel = 1
 	url = https://github.com/Ah-madadi/TunnelScout
 	arch = x86_64
@@ -23,9 +23,9 @@ pkgbase = tunnelscout-bin
 	provides = tunnelscout
 	conflicts = tunnelscout
 	options = !strip
-	source_x86_64 = https://github.com/Ah-madadi/TunnelScout/releases/download/v2.0.0/TunnelScout-linux-x64.deb
-	sha256sums_x86_64 = 132ac93ed26afee91724a7d60d59cd0b270f249cd6e35d1de1e3b7f47718c597
-	source_aarch64 = https://github.com/Ah-madadi/TunnelScout/releases/download/v2.0.0/TunnelScout-linux-arm64.deb
-	sha256sums_aarch64 = 88069069a8b4919027b89899318efd9f0059f870e92d1c97fd023d374afad8a8
+	source_x86_64 = https://github.com/Ah-madadi/TunnelScout/releases/download/v2.0.1/TunnelScout-linux-x64.deb
+	sha256sums_x86_64 = 8542dc157ee21e8b61588e8bde66e551deec4380e0339349f5e7e4b455bb6a9c
+	source_aarch64 = https://github.com/Ah-madadi/TunnelScout/releases/download/v2.0.1/TunnelScout-linux-arm64.deb
+	sha256sums_aarch64 = 953faa35f910c16d5199bd95fcc2678bd95bb5feb81878dccc1a6c8b79934897
 
 pkgname = tunnelscout-bin
