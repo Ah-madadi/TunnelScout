@@ -351,7 +351,7 @@ class HeroStatusCard(QFrame):
         self._btn_stop_hero = ActionButton(esc_amp(t("stop")), "square", palette.BAD_TEXT, 13, self)
         self._btn_stop_hero.setProperty("variant", "danger")
         self._btn_stop_hero.setFixedHeight(34)
-        self._btn_stop_hero.set_reserved_texts((t("stop"), "Stop    "))
+        self._btn_stop_hero.set_reserved_texts((t("stop"), t("stopping")))
         self._btn_stop_hero.setToolTip(t("stop_tip"))
         self._btn_stop_hero.setVisible(False)
         self._btn_stop_hero.clicked.connect(self.stopRequested.emit)
@@ -693,7 +693,7 @@ class HeroStatusCard(QFrame):
         self._btn_faster.setVisible(False)
         self._btn_star.setVisible(False)
         self._btn_stop_hero.setVisible(True)
-        self._btn_stop_hero.setEnabled(True)
+        self.reset_stop_button()
         self._progress.setVisible(False)
         self.phase_bar.reset()
         self.phase_bar.set_speed_visible(self._speed_visible)
@@ -754,6 +754,7 @@ class HeroStatusCard(QFrame):
         self._btn_star.setVisible(False)
         self._btn_faster.setVisible(False)
         self._btn_stop_hero.setVisible(True)
+        self.reset_stop_button()
         self._refresh_mode_chrome()
         self._sync_pulse()
         self.update()
@@ -849,6 +850,15 @@ class HeroStatusCard(QFrame):
                 return
         self._lbl_flag_small.setVisible(False)
 
+    def set_stopping(self) -> None:
+        self._btn_stop_hero.setEnabled(False)
+        self._btn_stop_hero.setText(esc_amp(t("stopping")))
+        self._lbl_caption.setText(t("stopping") if self._mode == "connecting" else t("cap_stopping"))
+
+    def reset_stop_button(self) -> None:
+        self._btn_stop_hero.setEnabled(True)
+        self._btn_stop_hero.setText(esc_amp(t("stop")))
+
     def retranslate(self) -> None:
         self.phase_bar.retranslate()
         self._btn_hero_qf.setText(esc_amp(t("quick_find")))
@@ -857,7 +867,8 @@ class HeroStatusCard(QFrame):
         self._btn_disconnect_hero.setText(esc_amp(t("disconnect")))
         self._btn_faster.setText("" if self._compact_hero else esc_amp(t("next_faster")))
         self._btn_faster.setToolTip(t("next_faster_tip"))
-        self._btn_stop_hero.setText(esc_amp(t("stop")))
+        self._btn_stop_hero.set_reserved_texts((t("stop"), t("stopping")))
+        self._btn_stop_hero.setText(esc_amp(t("stop") if self._btn_stop_hero.isEnabled() else t("stopping")))
         self._btn_stop_hero.setToolTip(t("stop_tip"))
         self._sync_star_button_width()
         for mkey, (lk, _) in self._metric_labels.items():

@@ -90,12 +90,19 @@ class TestRunner:
     def tunnel_carries_traffic(
         self, ping_host: str, ping_count: int, expected: str | None = None
     ) -> tuple[bool, dict[str, float] | None, str | None]:
+        if self.stop_event.is_set():
+            return False, None, "stopped"
         before = self.backend.read_status(retries=1)
         if not before.connected:
             return False, None, "not connected before the ping"
         if expected and is_different_server(before.server, expected):
             return False, None, f"connected to {before.server} instead of {expected}"
-        result, err = self.pinger.run(ping_host, ping_count)
+        try:
+            result, err = self.pinger.run(ping_host, ping_count, stop_check=self._stop_check)
+        except TypeError:
+            result, err = self.pinger.run(ping_host, ping_count)
+        if self.stop_event.is_set():
+            return False, result, "stopped"
         after = self.backend.read_status(retries=1)
         if not after.connected:
             return False, result, "the connection dropped during the ping"
@@ -112,6 +119,8 @@ class TestRunner:
             self._phase(self.SETTLE, "done", float(settle))
         else:
             self._phase(self.SETTLE, "skip")
+        if self.stop_event.is_set():
+            return False, None, "stopped"
 
         self._phase(self.PING, "active")
         t_ping = self._clock()
@@ -285,9 +294,10 @@ class TestRunner:
             self._log(f"Connected to {r['city']} via {route_str} in {duration:.2f}s", "SUCCESS")
             carried, ping_res, err = self.settle_and_ping(ping_host, ping_count, settle, expected)
 
-            if not carried and self.stop_event.is_set():
+            if self.stop_event.is_set():
                 self._log("Stopped while pinging; this test was not recorded.", "WARN")
                 self.backend.disconnect_now()
+                connected = False
                 attempted = False
                 return
 
@@ -296,6 +306,8 @@ class TestRunner:
                 if quality_check:
                     self._phase(self.SPEED, "active")
                     try:
+                        q = self._quality_fn(stop_check=self._stop_check)
+                    except TypeError:
                         q = self._quality_fn()
                     except Exception:
                         q = None
@@ -450,7 +462,7 @@ class TestRunner:
                 switched_invalid = False
                 aborted = False
 
-                if opts.get("resume") and not is_probe and not opts.get("quick_find"):
+                if opts.get("resume") and opts.get("routes") is None and not is_probe and not opts.get("quick_find"):
                     before = len(batch_tasks)
                     tested = self.db.tested_route_keys(net_fp=net_fp or None)
                     batch_tasks = [
@@ -649,9 +661,11 @@ class TestRunner:
                             status_str = "SUCCESS"
                             ok += 1
                             cand_ok += 1
-                            if opts.get("quality_check") and diag.route_health(loss) <= 1:
+                            if opts.get("quality_check") and not self.stop_event.is_set() and diag.route_health(loss) <= 1:
                                 self._phase(self.SPEED, "active")
                                 try:
+                                    q = self._quality_fn(stop_check=self._stop_check)
+                                except TypeError:
                                     q = self._quality_fn()
                                 except Exception:
                                     q = None
@@ -686,6 +700,26 @@ class TestRunner:
                             else:
                                 self._phase(self.SPEED, "skip")
                         else:
+                            if self.stop_event.is_set() and err == "stopped":
+                                kept_connection = f"{self._loc_name(city, node)} · {route_str}"
+                                kept_route = {
+                                    "city": city,
+                                    "node": node,
+                                    "country": country,
+                                    "proto": proto,
+                                    "port": int(port),
+                                    "status": "SUCCESS",
+                                    "duration": duration,
+                                    "ping": ping_avg,
+                                    "loss": loss,
+                                    "reason": "",
+                                    "net_fp": net_fp,
+                                    "speed_mbps": speed_mbps,
+                                    "tested_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                                }
+                                self._log(f"Stopped while connected; staying on {kept_connection}.", "SUCCESS")
+                                aborted = True
+                                break
                             fail += 1
                             status_str = "DROPPED"
                             reason = diag.classify_failure(

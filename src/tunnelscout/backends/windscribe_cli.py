@@ -115,25 +115,60 @@ class WindscribeCliBackend(VpnBackend):
             return True, resolved
         return False, ""
 
-    def run_cli(self, args: list[str], timeout: float = 30.0) -> tuple[int, str]:
+    def run_cli(
+        self,
+        args: list[str],
+        timeout: float = 30.0,
+        stop_check: Callable[[], bool] | None = None,
+    ) -> tuple[int, str]:
         """Execute windscribe-cli writing output to a file (avoids child-inherited pipe hangs)."""
         with self._cli_lock:
+            if stop_check is not None and stop_check():
+                return -2, ""
             cmd = [self.cli_cmd] + list(args)
             if self._cli_out_path is None:
                 fd, self._cli_out_path = tempfile.mkstemp(prefix="ts_cli_", suffix=".log")
                 os.close(fd)
             try:
-                with open(self._cli_out_path, "w", encoding="utf-8", errors="replace") as out_f:
-                    result = subprocess.run(
-                        cmd,
-                        stdout=out_f,
-                        stderr=subprocess.STDOUT,
-                        timeout=timeout,
-                        **hidden_process_kwargs(),
-                    )
+                if stop_check is not None:
+                    deadline = self._clock() + timeout
+                    with open(self._cli_out_path, "w", encoding="utf-8", errors="replace") as out_f:
+                        proc = subprocess.Popen(
+                            cmd,
+                            stdout=out_f,
+                            stderr=subprocess.STDOUT,
+                            **hidden_process_kwargs(),
+                        )
+                        while proc.poll() is None:
+                            if stop_check():
+                                try:
+                                    proc.kill()
+                                    proc.wait(timeout=2)
+                                except Exception:
+                                    pass
+                                return -2, ""
+                            if self._clock() >= deadline:
+                                try:
+                                    proc.kill()
+                                    proc.wait(timeout=2)
+                                except Exception:
+                                    pass
+                                raise subprocess.TimeoutExpired(cmd, timeout)
+                            time.sleep(0.15)
+                        rc = int(proc.returncode or 0)
+                else:
+                    with open(self._cli_out_path, "w", encoding="utf-8", errors="replace") as out_f:
+                        result = subprocess.run(
+                            cmd,
+                            stdout=out_f,
+                            stderr=subprocess.STDOUT,
+                            timeout=timeout,
+                            **hidden_process_kwargs(),
+                        )
+                        rc = int(result.returncode)
                 self.consecutive_timeouts = 0
                 with open(self._cli_out_path, encoding="utf-8", errors="replace") as f:
-                    return result.returncode, f.read()
+                    return rc, f.read()
             except subprocess.TimeoutExpired:
                 self.consecutive_timeouts += 1
                 self._log(f"CLI did not answer within {timeout}s: {' '.join(args)}", "WARN")
@@ -328,7 +363,10 @@ class WindscribeCliBackend(VpnBackend):
                 return False, 0.0
             if stop_check():
                 return False, 0.0
-            time.sleep(1.0)
+            for _ in range(5):
+                if stop_check():
+                    return False, 0.0
+                time.sleep(0.2)
 
     def connect_and_wait(
         self,
@@ -340,10 +378,13 @@ class WindscribeCliBackend(VpnBackend):
     ) -> ConnectResult:
         route = f"{proto}:{port}"
         start_ts = self._clock()
-        self.run_cli(["connect", "-n", target, route], timeout=timeout + 15)
+        self.run_cli(["connect", "-n", target, route], timeout=timeout + 15, stop_check=stop_check)
         if stop_check():
             return ConnectResult(connected=False, stopped=True)
-        time.sleep(1.0)
+        for _ in range(5):
+            if stop_check():
+                return ConnectResult(connected=False, stopped=True)
+            time.sleep(0.2)
         _, status_out = self.run_cli(["status"])
         if "Location does not exist" in status_out or "is disabled" in status_out:
             return ConnectResult(connected=False, invalid_location=True)

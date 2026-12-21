@@ -630,9 +630,9 @@ STRINGS: dict[str, dict[str, str]] = {
     },
     "check_updates_btn": {"en": "Check for updates", "fa": "بررسی آپدیت", "ru": "Проверить обновления"},
     "check_updates_btn_tip": {
-        "en": "Check GitHub Releases for updates (Shift+Click to preview auto-update)",
-        "fa": "بررسی انتشار نسخهٔ جدید در گیت‌هاب (برای تست عملی آپدیت خودکار: Shift+Click)",
-        "ru": "Проверить обновления на GitHub (Shift+Клик — тест автообновления)",
+        "en": "Check GitHub Releases for a newer version",
+        "fa": "بررسی انتشار نسخهٔ جدید در گیت‌هاب",
+        "ru": "Проверить наличие новой версии на GitHub",
     },
     "update_capsule_dl_pct": {
         "en": "Downloading {v} · {pct}%",

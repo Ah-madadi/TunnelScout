@@ -10,7 +10,6 @@ AppId={{8F64D9C2-3F1B-4A6A-9D7A-9B0D3F7E1801}
 AppName=TunnelScout
 AppVersion={#AppVersion}
 AppVerName=TunnelScout {#AppVersion}
-AppMutex=TunnelScoutAppMutex
 AppPublisher=Amir Hossein Madadi
 AppPublisherURL=https://github.com/Ah-madadi/TunnelScout
 AppSupportURL=https://github.com/Ah-madadi/TunnelScout/issues
@@ -41,8 +40,7 @@ WizardImageFile=wizard-banner.png
 WizardSmallImageFile=wizard-small.png
 Compression=lzma2/max
 SolidCompression=yes
-CloseApplications=yes
-CloseApplicationsFilter=*.exe,*.dll,*.pyd
+CloseApplications=no
 RestartApplications=yes
 
 [Languages]
@@ -385,9 +383,11 @@ var
 begin
   Result := '';
   if FileExists(ExpandConstant('{app}\TunnelScout.exe')) then begin
-    Exec('taskkill.exe', '/F /IM TunnelScout.exe', '', SW_HIDE, ewWaitUntilTerminated, ErrCode);
-    Sleep(250);
+    Exec(ExpandConstant('{app}\TunnelScout.exe'), '--quit-running', '', SW_HIDE, ewWaitUntilTerminated, ErrCode);
+    Sleep(200);
   end;
+  Exec('taskkill.exe', '/F /IM TunnelScout.exe', '', SW_HIDE, ewWaitUntilTerminated, ErrCode);
+  Sleep(250);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

@@ -18,38 +18,38 @@
 TunnelScout **v2.0.0** is a **PySide6 (Qt6)** desktop app that drives the official **Windscribe CLI** for you. It works through every server, protocol and port you pick, connects to each one, measures ping, packet loss and real HTTPS throughput through the tunnel, and ranks the combinations that work best. It is built for networks where VPNs are filtered or throttled and you would otherwise have to test routes by hand.
 
 <p align="center">
-  <img src="docs/screenshots/overview-velvet.png" alt="TunnelScout 1.8.0 in the Velvet theme" width="880">
+  <img src="docs/screenshots/overview-velvet.png" alt="TunnelScout 2.0.0 in the Velvet theme" width="880">
 </p>
 
 <table>
   <tr>
     <td align="center" width="50%">
       <img src="docs/screenshots/best-routes-velvet.jpg" alt="Best routes leaderboard in Velvet theme">
-      <br><sub><b>Best routes</b> — throughput-aware Smart Rank &amp; status dots</sub>
+      <br><sub><b>Best routes</b> — throughput-aware Smart Rank &amp; instant multi-sort</sub>
     </td>
     <td align="center" width="50%">
-      <img src="docs/screenshots/sidebar-velvet.png" alt="Full sidebar controls in Velvet theme">
-      <br><sub><b>Sidebar controls</b> — protocol priority, Watchdog &amp; live theme switcher</sub>
+      <img src="docs/screenshots/sidebar-velvet.png" alt="Servers & Protocols setup page in Velvet theme">
+      <br><sub><b>Servers &amp; Protocols</b> — priority order, yield badges &amp; Community ISP Advisory</sub>
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
       <img src="docs/screenshots/locations-picker.png" alt="Choose locations server picker">
-      <br><sub><b>Choose locations</b> — bundled country flags, <code>◉ / ◐ / ○</code> badges &amp; region filters</sub>
+      <br><sub><b>Choose locations</b> — bundled country flags, tri-state checkboxes &amp; region filters</sub>
     </td>
     <td align="center" width="50%">
       <img src="docs/screenshots/welcome-wizard.png" alt="Welcome wizard and 30-second interactive tour">
-      <br><sub><b>Onboarding wizard</b> — live CLI readiness &amp; 30-second interactive tour</sub>
+      <br><sub><b>Onboarding wizard</b> — live CLI readiness &amp; 30-second interactive spotlight tour</sub>
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/screenshots/best-routes-light.jpg" alt="TunnelScout 1.8.0 in the Light theme">
+      <img src="docs/screenshots/best-routes-light.jpg" alt="TunnelScout 2.0.0 in the Light theme">
       <br><sub><b>Light theme</b> — live theme switching without restarting</sub>
     </td>
     <td align="center" width="50%">
-      <img src="docs/screenshots/best-routes-persian.jpg" alt="TunnelScout 1.8.0 in Persian RTL layout">
-      <br><sub><b>English · فارسی (RTL) · Русский</b> — full right-to-left support</sub>
+      <img src="docs/screenshots/best-routes-persian.jpg" alt="TunnelScout 2.0.0 in Persian RTL layout">
+      <br><sub><b>English · فارسی (RTL) · Русский</b> — native Qt6 HarfBuzz shaping &amp; RTL tables</sub>
     </td>
   </tr>
 </table>
@@ -60,21 +60,26 @@ TunnelScout **v2.0.0** is a **PySide6 (Qt6)** desktop app that drives the offici
 
 ## Features
 
-**New in 1.8:**
+**New in 2.0.0:**
 
-- **Seven live themes, Velvet by default** – switch between **Velvet**, **Dark**, **Light**, **Ocean**,
-  **Emerald**, **Rose** and **High contrast** (or switch English / فارسی / Русский) on the fly without
-  restarting.
-- **Guided onboarding & interactive tour** – first-run welcome modal with Windscribe CLI check, quick
-  feature overview and a 3-step live tour highlighting key controls.
-- **Modernized server picker & adaptive toolbars** – country flags, `◉ / ◐ / ○` indicators and
-  **Expand all / Collapse all** in **Choose locations**; responsive action toolbars across **Results**,
-  **Best routes**, **★ Starred** and **Log**.
-- **Proportional Hero flags & theme-aware status** – crisp, proportionally fitted country backdrops in the
-  Hero card with clean connected glow and smart protocol insights.
-- **Hardened Auto-failover Watchdog & speed-tier ranking** – crawly routes (`< 0.5 Mbps`) are marked and
-  ranked below healthy routes across all tables and Watchdog failover, failed Watchdog steps advance to
-  the next candidate cleanly, and Windscribe stays minimized in the background.
+- **Ground-up PySide6 (Qt6) rewrite** – native Arabic/Persian shaping (`Vazirmatn` + HarfBuzz),
+  full RTL tables with right-edge status dots, responsive narrow-window layout, and clean
+  `src/tunnelscout/` layering (`core/`, `backends/`, `ui/`).
+- **Velvet multi-page UI & 7 live themes** – collapsible navigation rail (`Dashboard`,
+  `Servers & Protocols`, `Settings`), frosted in-window modal sheets, optical icon alignment,
+  30-second spotlight tour, and live theme/language switching without restarting.
+- **Instant Timsort & `Shift+Click` multi-column sort** – zero-lag sorting across `Results`,
+  `Best routes`, and `★ Starred` with numbered priority badges (`1`, `2`) and missing values kept
+  strictly at the bottom.
+- **Zero-permission Network Scope & Community ISP Advisory (48h / 7d)** – identifies physical
+  networks without Location Permission or CMD popups, and surfaces anonymized `ISP + proto:port`
+  rankings (never exposing server names or IPs).
+- **Silent SHA-256 auto-update capsule** – background release download with an inline sidebar
+  progress capsule, checksum verification, and one-click **Restart to update**.
+- **Single-instance tray restore & instant Stop cancellation** – reopening the app wakes the
+  existing window/tray icon instead of spawning duplicates, and pressing **Stop** immediately
+  cancels blocking connects, pings, and HTTPS quality checks.
+- **Pure MIT License** – clean v2.0 rewrite licensed under standard MIT.
 
 **Also included:**
 
@@ -138,7 +143,7 @@ Download from [GitHub Releases](https://github.com/Ah-madadi/TunnelScout/release
 ### Option 2 — Run from source
 
 ```bash
-git clone -b v2-pyside6 https://github.com/Ah-madadi/TunnelScout.git
+git clone https://github.com/Ah-madadi/TunnelScout.git
 cd TunnelScout
 python -m venv .venv
 .venv\Scripts\activate          # Linux/macOS: source .venv/bin/activate
@@ -219,23 +224,25 @@ python contrib/route_yield.py
 
 | File | Purpose |
 |---|---|
-| `main.py` | The application |
-| `i18n.py` | Translations and right-to-left text handling |
+| `src/tunnelscout/` | Clean modular PySide6 application (`core/`, `backends/`, `ui/`, `instance.py`) |
+| `src/tunnelscout/core/i18n.py` | Translations (EN/FA/RU) and bidi-safe helpers |
+| `packaging/pyinstaller/TunnelScout.spec` | Cross-platform PyInstaller `--onedir` spec |
+| `installer/TunnelScout.iss` | Windows Inno Setup v2 Velvet installer |
 | `contrib/route_yield.py` | Log analyser showing per-route traffic yield |
 | `locations.json` | Windscribe server list used by the location picker. Click **Update list** in the app to download the latest one |
 | `config.json` | Your settings, profiles and starred routes (created automatically) |
 | `windscribe_results.db` | SQLite database of results (created automatically) |
 | `reports/` | Exported CSV files |
-| `tests/` | Automated tests, run with `python -m pytest` |
+| `tests/` | Automated unit & UI tests (`tests/unit`, `tests/ui`) |
 
 ## Building a standalone .exe
 
 ```bash
-pip install pyinstaller
-pyinstaller --noconsole --onefile --name TunnelScout --collect-data customtkinter main.py
+pip install -r requirements.txt pyinstaller
+pyinstaller --noconfirm --clean packaging/pyinstaller/TunnelScout.spec
 ```
 
-Put `locations.json` in the same folder as `dist\TunnelScout.exe`.
+The standalone bundle is created in `dist\TunnelScout\TunnelScout.exe` with `locations.json` bundled automatically.
 
 ### Antivirus false positives on the `.exe`
 

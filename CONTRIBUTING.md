@@ -10,17 +10,19 @@ cd TunnelScout
 python -m venv .venv
 .venv\Scripts\activate          # Linux/macOS: source .venv/bin/activate
 pip install -r requirements.txt -r requirements-dev.txt
-python main.py
+python -m tunnelscout
 ```
 
-`requirements.txt` has the GUI dependency (customtkinter). `requirements-dev.txt` has only the test
-and lint tools, so the headless CI job never needs a display.
+`requirements.txt` has the GUI dependency (`PySide6`). `requirements-dev.txt` has only the test
+and lint tools, so the headless CI job never needs a display (`QT_QPA_PLATFORM=offscreen`).
 
 ## Before you open a PR
 
 ```bash
-python -m pytest -q
-ruff check --select E4,E7,E9,F --ignore E741 .
+python -m pytest tests/unit -q
+QT_QPA_PLATFORM=offscreen python -m pytest tests/ui -q
+node tools/telemetry_worker/selftest.mjs
+ruff check --select E4,E7,E9,F --ignore E741 src tests
 ```
 
 Both must be clean. The suite runs the real UI tests on Windows too, so run it locally on Windows if
@@ -28,7 +30,7 @@ your change touches widgets, focus, or bindings - on Linux a few UI modules skip
 
 ## House rules
 
-**Three languages, always.** Any user-visible string goes through `i18n.py` and needs `en`, `fa` and
+**Three languages, always.** Any user-visible string goes through `src/tunnelscout/core/i18n.py` and needs `en`, `fa` and
 `ru` entries. Farsi is fully right-to-left: never hardcode a label, and check that the layout still
 reads correctly in Farsi before submitting. A bare English string in a widget is a bug.
 

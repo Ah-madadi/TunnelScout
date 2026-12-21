@@ -413,3 +413,97 @@ def test_download_asset_progress_and_multi_sort_helpers(tmp_path):
         lambda c, r: r.get(c) or "",
     )
     assert [r["city"] for r in sorted_rows] == ["C", "A", "B", "M"]
+
+
+def test_single_instance_ipc_explicit_resume_and_instant_ping_stop(tmp_path):
+    import time
+
+    from tunnelscout.core.network import PingRunner
+    from tunnelscout.instance import SingleInstanceGuard, instance_file, notify_existing_instance
+
+    # 1. SingleInstanceGuard SHOW & QUIT + stale metadata cleanup
+    from PySide6.QtCore import Qt
+
+    guard = SingleInstanceGuard(tmp_path)
+    seen_cmds: list[str] = []
+    guard.showRequested.connect(lambda: seen_cmds.append("SHOW"), Qt.ConnectionType.DirectConnection)
+    guard.quitRequested.connect(lambda: seen_cmds.append("QUIT"), Qt.ConnectionType.DirectConnection)
+    assert guard.start() is True
+    assert notify_existing_instance(tmp_path, "SHOW") is True
+    assert notify_existing_instance(tmp_path, "QUIT") is True
+    time.sleep(0.05)
+    assert "SHOW" in seen_cmds
+    assert "QUIT" in seen_cmds
+    guard.stop()
+
+    stale = instance_file(tmp_path)
+    stale.write_text('{"pid": 999999, "port": 1, "token": "dead"}', encoding="utf-8")
+    assert notify_existing_instance(tmp_path, "SHOW", timeout=0.2) is False
+    assert not stale.exists()
+
+    # 2. Explicit routes (Test selected / Test Starred) ignore resume=True; full runs still skip
+    db = DatabaseManager(tmp_path / "r2.db", tmp_path / "rep2")
+    loc_mgr = LocationManager(tmp_path / "loc2.json")
+    import json
+
+    (tmp_path / "loc2.json").write_text(
+        json.dumps({
+            "data": {
+                "locations": {
+                    "de": {
+                        "name": "Germany",
+                        "country_code": "DE",
+                        "continent": "Europe",
+                        "pops": [
+                            {"name": "Frankfurt - Castle", "is_premium": 0, "status": 1},
+                            {"name": "Berlin - Wall", "is_premium": 0, "status": 1},
+                        ],
+                    }
+                }
+            }
+        }),
+        encoding="utf-8",
+    )
+    db.record_result("Castle", "Frankfurt", "Germany", "stealth", 443, "SUCCESS", 3.0, 100.0, 0.0, "Manual", net_fp="n1")
+    events = _CaptureEvents()
+    backend = _StubBackend()
+    runner = TestRunner(backend, db, loc_mgr, events, pinger=_StubPinger())
+
+    base_opts = {
+        "keys": set(),
+        "scoped": False,
+        "resume": True,
+        "timeout": 10,
+        "settle": 0,
+        "ping_host": "1.1.1.1",
+        "ping_count": 3,
+        "random_cities": False,
+        "chaos_mode": False,
+        "stop_on_success": False,
+        "quality_check": False,
+        "minimize_windscribe": False,
+        "parallel_workers": 1,
+        "profile_name": "Manual",
+        "net_fp": "n1",
+    }
+    # Full sweep with resume=True skips pre-seeded Frankfurt and only tests Berlin
+    runner._run({"stealth": [443]}, {**base_opts, "routes": None})
+    assert len(events.results) == 1
+    assert events.results[0]["city"] == "Berlin"
+
+    # Explicit routes (Test selected / Test Starred) ignore resume=True and test ALL selected routes
+    events.results.clear()
+    explicit = [
+        {"city": "Frankfurt", "node": "Castle", "country": "Germany", "proto": "stealth", "port": 443, "is_free": True},
+        {"city": "Berlin", "node": "Wall", "country": "Germany", "proto": "stealth", "port": 443, "is_free": True},
+    ]
+    runner._run({"stealth": [443]}, {**base_opts, "routes": explicit})
+    assert len(events.results) == 2
+    db.close()
+
+    # 3. PingRunner aborts immediately when stop_check returns True (even with count=20)
+    t0 = time.monotonic()
+    res, err = PingRunner().run("1.1.1.1", count=20, stop_check=lambda: True)
+    assert res is None
+    assert err == "stopped"
+    assert (time.monotonic() - t0) < 0.5

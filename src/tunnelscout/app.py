@@ -15,25 +15,10 @@ from tunnelscout.constants import resolve_app_paths
 from tunnelscout.core.config import ConfigManager
 from tunnelscout.core.database import DatabaseManager
 from tunnelscout.core.locations import LocationManager
+from tunnelscout.instance import SingleInstanceGuard, notify_existing_instance
 from tunnelscout.ui.resources import app_icon, load_bundled_fonts
 from tunnelscout.ui.theme import ThemeManager
 from tunnelscout.ui.views.main_window import MainWindow
-
-
-_APP_MUTEX_HANDLE = None
-
-
-def _acquire_windows_app_mutex() -> None:
-    """Register a named mutex so Inno Setup & Restart Manager detect running instances cleanly."""
-    global _APP_MUTEX_HANDLE
-    if os.name != "nt" or _APP_MUTEX_HANDLE is not None:
-        return
-    try:
-        import ctypes
-
-        _APP_MUTEX_HANDLE = ctypes.windll.kernel32.CreateMutexW(None, False, "TunnelScoutAppMutex")
-    except Exception:
-        pass
 
 
 def _redirect_frozen_streams(log_file: str) -> None:
@@ -54,16 +39,23 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="tunnelscout")
     parser.add_argument("--smoke-test", action="store_true", help="Boot into an isolated temp dir and exit cleanly")
     parser.add_argument("--minimized", action="store_true", help="Start minimized to system tray")
-    parser.add_argument("--simulate-update", action="store_true", help="Preview the auto-update capsule & modal flow")
+    parser.add_argument("--quit-running", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--simulate-update", action="store_true", help=argparse.SUPPRESS)
     args, qt_args = parser.parse_known_args(argv)
 
     tmp_dir: tempfile.TemporaryDirectory[str] | None = None
+    if args.quit_running:
+        paths = resolve_app_paths()
+        notify_existing_instance(paths.data_dir, "QUIT")
+        return 0
+
     if args.smoke_test:
         tmp_dir = tempfile.TemporaryDirectory(prefix="ts_smoke_")
         paths = resolve_app_paths(data_dir_override=tmp_dir.name)
     else:
-        _acquire_windows_app_mutex()
         paths = resolve_app_paths()
+        if notify_existing_instance(paths.data_dir, "SHOW"):
+            return 0
         _redirect_frozen_streams(str(paths.log_file))
 
     qt_app = QApplication([sys.argv[0], *qt_args])
@@ -90,6 +82,13 @@ def main(argv: list[str] | None = None) -> int:
         disable_background_io=args.smoke_test,
     )
 
+    guard: SingleInstanceGuard | None = None
+    if not args.smoke_test:
+        guard = SingleInstanceGuard(paths.data_dir, qt_app)
+        guard.start()
+        guard.showRequested.connect(win.present_window)
+        guard.quitRequested.connect(win._force_quit)
+
     if args.smoke_test:
         qt_app.processEvents()
         win.close()
@@ -98,12 +97,17 @@ def main(argv: list[str] | None = None) -> int:
             tmp_dir.cleanup()
         return 0
 
-    win.show()
+    if not args.minimized or not win.tray.is_supported():
+        win.show()
     if args.simulate_update:
         QTimer.singleShot(800, win.start_simulated_update)
-    rc = qt_app.exec()
-    if tmp_dir is not None:
-        tmp_dir.cleanup()
+    try:
+        rc = qt_app.exec()
+    finally:
+        if guard is not None:
+            guard.stop()
+        if tmp_dir is not None:
+            tmp_dir.cleanup()
     return rc
 
 

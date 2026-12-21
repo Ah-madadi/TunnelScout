@@ -5,7 +5,7 @@ All notable changes to TunnelScout, newest first. Versions follow
 app is used, a minor release adds features, a major release changes or removes something existing
 setups rely on.
 
-## 2.0.0 (v2-pyside6 rewrite)
+## 2.0.0
 
 ### Changed
 

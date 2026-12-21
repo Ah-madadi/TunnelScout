@@ -381,7 +381,7 @@ class MainWindow(QMainWindow):
         self.btn_start.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.btn_start.set_reserved_texts((t("start"), t("start_n", n="99,999")))
         self.btn_stop.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        self.btn_stop.set_reserved_texts((t("stop"), "Stop    "))
+        self.btn_stop.set_reserved_texts((t("stop"), t("stopping")))
 
     def _on_connected_pill_clicked(self) -> None:
         self.switch_page(0)
@@ -682,10 +682,17 @@ class MainWindow(QMainWindow):
         self.save_all_config()
         self.db.close()
 
-    def _restore_from_tray(self) -> None:
-        self.showNormal()
+    def present_window(self) -> None:
+        if self.isMinimized():
+            self.showNormal()
+        elif not self.isVisible():
+            self.show()
+        self.setWindowState((self.windowState() & ~Qt.WindowState.WindowMinimized) | Qt.WindowState.WindowActive)
         self.raise_()
         self.activateWindow()
+
+    def _restore_from_tray(self) -> None:
+        self.present_window()
 
     # ---------------- Config & Settings ----------------
     def _gather_settings(self) -> dict[str, Any]:
@@ -1059,7 +1066,7 @@ class MainWindow(QMainWindow):
             "routes": routes,
             "keys": keys,
             "scoped": scoped,
-            "resume": self.settings_view.chk_resume.isChecked(),
+            "resume": (routes is None and not probe_candidates and self.settings_view.chk_resume.isChecked()),
             "timeout": ov.get("timeout", timeout),
             "settle": ov.get("settle", settle),
             "ping_host": ping_host,
@@ -1210,10 +1217,16 @@ class MainWindow(QMainWindow):
             return
         self.test_routes(expanded)
 
+    def _reset_stop_buttons(self) -> None:
+        self.btn_stop.setEnabled(True)
+        self.btn_stop.setText(esc_amp(t("stop")))
+        self.hero.reset_stop_button()
+
     def stop_run(self) -> None:
         self.runner.stop()
         self.btn_stop.setEnabled(False)
-        self.btn_stop.setText(t("stopping"))
+        self.btn_stop.setText(esc_amp(t("stopping")))
+        self.hero.set_stopping()
 
     def connect_route(self, route: dict[str, Any]) -> None:
         if self.runner.running:
@@ -1314,8 +1327,7 @@ class MainWindow(QMainWindow):
 
     def _on_job_finished(self, kept_connection: str | None, kept_route: dict[str, Any] | None, ok: int, fail: int) -> None:
         self._set_running_ui(False)
-        self.btn_stop.setEnabled(True)
-        self.btn_stop.setText(esc_amp(t("stop")))
+        self._reset_stop_buttons()
 
         if self._probing_routes is not None:
             probed = self._probing_routes
@@ -1342,6 +1354,7 @@ class MainWindow(QMainWindow):
 
     def _on_connect_finished(self, route: dict[str, Any], connected: bool, kw: dict[str, Any]) -> None:
         self._set_running_ui(False)
+        self._reset_stop_buttons()
         place = f"{route['city']} — {route['node']}" if route.get("node") else route["city"]
         r_str = f"{route['proto']}:{route['port']}"
         live_row: dict[str, Any] = route
@@ -1379,6 +1392,7 @@ class MainWindow(QMainWindow):
 
     def _on_disconnect_finished(self, ok: bool) -> None:
         self._set_running_ui(False)
+        self._reset_stop_buttons()
         if ok:
             self._set_connected(None, None)
             self.show_toast(t("disconnected"), "info")
@@ -2136,8 +2150,7 @@ class MainWindow(QMainWindow):
                 self._prompt_and_download_update(rel)
 
     def check_updates_manual(self, *, force_simulate: bool = False) -> None:
-        shift_held = bool(QApplication.keyboardModifiers() & Qt.KeyboardModifier.ShiftModifier)
-        if force_simulate or shift_held:
+        if force_simulate:
             self.start_simulated_update()
             return
         if self._update_downloading or self._staged_update_path is not None or self._pending_update is not None:

@@ -10,30 +10,30 @@
 [![CI](https://github.com/Ah-madadi/TunnelScout/actions/workflows/ci.yml/badge.svg)](https://github.com/Ah-madadi/TunnelScout/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Ah-madadi/TunnelScout)](https://github.com/Ah-madadi/TunnelScout/releases)
 [![Downloads](https://img.shields.io/github/downloads/Ah-madadi/TunnelScout/total)](https://github.com/Ah-madadi/TunnelScout/releases)
-[![License: MIT](https://img.shields.io/badge/license-MIT%20%2B%20removal--on--request-blue)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 </div>
 
 ---
 
 <p align="center">
-  <img src="docs/screenshots/overview-velvet.png" alt="TunnelScout 1.8.0 با تم Velvet" width="880">
+  <img src="docs/screenshots/overview-velvet.png" alt="TunnelScout 2.0.0 با تم Velvet" width="880">
 </p>
 
 <table>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/screenshots/best-routes-persian.jpg" alt="نمای فارسی راست‌به‌چپ TunnelScout 1.8.0">
-      <br><sub><b>نمای فارسی (RTL)</b> — چیدمان کامل راست‌به‌چپ و رتبه‌بندی هوشمند</sub>
+      <img src="docs/screenshots/best-routes-persian.jpg" alt="نمای فارسی راست‌به‌چپ TunnelScout 2.0.0">
+      <br><sub><b>نمای فارسی (RTL)</b> — رندر بومی Qt6/HarfBuzz با فونت Vazirmatn</sub>
     </td>
     <td align="center" width="50%">
-      <img src="docs/screenshots/sidebar-velvet.png" alt="نوار کناری و تنظیمات در تم Velvet">
-      <br><sub><b>نوار کناری</b> — اولویت پروتکل‌ها، Watchdog و تغییر زندهٔ تم</sub>
+      <img src="docs/screenshots/sidebar-velvet.png" alt="صفحه سرورها و پروتکل‌ها در تم Velvet">
+      <br><sub><b>سرورها و پروتکل‌ها</b> — اولویت‌بندی، درصد موفقیت و پیشنهاد زندهٔ اپراتور</sub>
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
       <img src="docs/screenshots/locations-picker.png" alt="پنجره انتخاب سرورها">
-      <br><sub><b>انتخاب مکان‌ها</b> — پرچم کشورها، نشانگرهای <code>◉ / ◐ / ○</code> و فیلتر منطقه‌ای</sub>
+      <br><sub><b>انتخاب مکان‌ها</b> — پرچم کشورها، چک‌باکس سه‌حالته و فیلتر منطقه‌ای</sub>
     </td>
     <td align="center" width="50%">
       <img src="docs/screenshots/welcome-wizard.png" alt="خوش‌آمدگویی و راهنمای ۳۰ ثانیه‌ای">
@@ -42,12 +42,12 @@
   </tr>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/screenshots/best-routes-light.jpg" alt="TunnelScout 1.8.0 در تم Light">
+      <img src="docs/screenshots/best-routes-light.jpg" alt="TunnelScout 2.0.0 در تم Light">
       <br><sub><b>تم روشن (Light)</b> — تغییر فوری تم بدون نیاز به راه‌اندازی دوباره</sub>
     </td>
     <td align="center" width="50%">
       <img src="docs/screenshots/starred-velvet.png" alt="تب ستاره‌شده در تم Velvet">
-      <br><sub><b>★ ستاره‌شده</b> — تست دسته‌ای مسیرهای برگزیده و اتصال سریع به بهترین</sub>
+      <br><sub><b>★ ستاره‌شده</b> — تست دسته‌ای مسیرهای برگزیده و مرتب‌سازی چندستونه</sub>
     </td>
   </tr>
 </table>
@@ -66,7 +66,15 @@ TunnelScout یک برنامهٔ دسکتاپ است که **Windscribe CLI** رس
 
 ## امکانات
 
-**تازه در ۱٫۸:**
+**تازه در ۲٫۰٫۰:**
+
+- **بازنویسی کامل روی PySide6 (Qt6)** — رندر بومی فارسی (`Vazirmatn` + HarfBuzz) در ویندوز، لینوکس و مک، جدول‌های تمام‌راست‌به‌چپ، چیدمان واکنش‌گرا در پنجره‌های باریک و معماری تمیز `src/tunnelscout/`.
+- **رابط کاربری مدرن Velvet و ۷ تم زنده** — نوار کناری جمع‌شونده (`Dashboard`، `Servers & Protocols`، `Settings`)، پنجره‌های محو داخل برنامه، تور تعاملی ۳۰ ثانیه‌ای و تغییر آنی زبان/تم بدون ری‌استارت.
+- **مرتب‌سازی آنی Timsort و `Shift+Click` چندستونه** — بدون لگ و بدون جابه‌جایی عرض ستون‌ها، با نمایش شمارهٔ اولویت (`1`، `2`).
+- **تشخیص بی‌مجوز شبکه و پیشنهاد زندهٔ اپراتور (۴۸ ساعت / ۷ روز)** — بدون Location Permission و بدون پنجرهٔ CMD، همراه با پیشنهاد `ISP + proto:port` (بدون افشای نام یا IP سرور).
+- **کپسول آپدیت خودکار با تأیید `SHA-256`** — دانلود بی‌صدا در پس‌زمینه، نوار پیشرفت داخل کپسول سایدبار و راه‌اندازی مجدد با یک کلیک.
+- **تک‌نمونه‌ای (Single-instance) در تری و توقف آنی** — باز کردن دوبارهٔ برنامه همان پنجره/آیکون تری را بالا می‌آورد و دکمهٔ **Stop** در کمتر از نیم‌ثانیه اتصال، پینگ و تست سرعت را متوقف می‌کند.
+- **لایسنس MIT خالص** — نسخهٔ v2.0 تحت مجوز استاندارد MIT منتشر می‌شود.
 
 - **هفت تم زنده با پیش‌فرض Velvet** – جابه‌جایی فوری بین **Velvet**، **Dark**، **Light**، **Ocean**،
   **Emerald**، **Rose** و **High contrast** (و تغییر زبان انگلیسی / فارسی / روسی) بدون نیاز به
@@ -226,27 +234,29 @@ python contrib/route_yield.py
 
 | فایل | کاربرد |
 |---|---|
-| `main.py` | خود برنامه |
-| `i18n.py` | ترجمه‌ها و مدیریت متن راست‌به‌چپ |
+| `src/tunnelscout/` | معماری ماژولار PySide6 (`core/`, `backends/`, `ui/`, `instance.py`) |
+| `src/tunnelscout/core/i18n.py` | ترجمه‌های EN/FA/RU و مدیریت متن راست‌به‌چپ |
+| `packaging/pyinstaller/TunnelScout.spec` | تنظیمات بیلد PyInstaller (`--onedir`) |
+| `installer/TunnelScout.iss` | اسکریپت اینستالر ویندوز Inno Setup v2 |
 | `contrib/route_yield.py` | تحلیل‌گر لاگ برای بررسی بازده واقعی پروتکل‌ها |
 | `locations.json` | فهرست سرورهای Windscribe که انتخاب‌گر مکان از آن استفاده می‌کند. برای دریافت جدیدترین نسخه، در برنامه روی **به‌روزرسانی فهرست** کلیک کنید |
 | `config.json` | تنظیمات، پروفایل‌ها و مسیرهای ستاره‌دار شما (خودکار ساخته می‌شود) |
 | `windscribe_results.db` | پایگاه دادهٔ SQLite نتایج (خودکار ساخته می‌شود) |
 | `reports/` | فایل‌های CSV خروجی |
-| `tests/` | تست‌های خودکار (اجرا با `python -m pytest`) |
+| `tests/` | تست‌های خودکار واحد و رابط کاربری (`tests/unit`, `tests/ui`) |
 
 ## ساخت فایل اجرایی (.exe)
 
 </div>
 
 ```bash
-pip install pyinstaller
-pyinstaller --noconsole --onefile --name TunnelScout --collect-data customtkinter main.py
+pip install -r requirements.txt pyinstaller
+pyinstaller --noconfirm --clean packaging/pyinstaller/TunnelScout.spec
 ```
 
 <div dir="rtl">
 
-فایل `locations.json` را کنار `dist\TunnelScout.exe` قرار دهید.
+خروجی در `dist\TunnelScout\TunnelScout.exe` ساخته می‌شود و `locations.json` به‌صورت خودکار کنار آن قرار می‌گیرد.
 
 ### هشدار آنتی‌ویروس برای فایل `.exe`
 
@@ -280,9 +290,7 @@ ruff check --select E4,E7,E9,F --ignore E741 .    # the same lint CI runs
 
 ## مجوز
 
-این پروژه تحت **مجوز MIT همراه با شرط حذف در صورت درخواست** منتشر شده است. متن کامل در فایل [LICENSE](LICENSE) آمده است.
-شما می‌توانید از این کد استفاده کنید، آن را بهبود دهید و منتشرش کنید، اما **اگر دارندهٔ حق نشر از شما بخواهد
-نسخهٔ خودتان یا هر اثری را که بر پایهٔ آن ساخته‌اید حذف کنید، باید حتماً این کار را انجام دهید.**
+این پروژه تحت **مجوز MIT خالص** منتشر شده است. متن کامل در فایل [LICENSE](LICENSE) آمده است.
 
 ## سلب مسئولیت
 

@@ -11,10 +11,11 @@ import re
 import socket
 import struct
 import subprocess
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from tunnelscout import APP_NAME, APP_VERSION
 from tunnelscout.core.models import NetworkInfo
@@ -321,28 +322,80 @@ class PingRunner:
                 times.append(float(left[-1].group(1).replace(",", ".")))
         return times
 
-    def run(self, host: str, count: int = 5, reply_timeout_ms: int = 2000) -> tuple[dict[str, float] | None, str | None]:
+    def run(
+        self,
+        host: str,
+        count: int = 5,
+        reply_timeout_ms: int = 2000,
+        stop_check: Callable[[], bool] | None = None,
+    ) -> tuple[dict[str, float] | None, str | None]:
         if not valid_ping_host(host):
             return None, "invalid ping host"
+        if stop_check is not None and stop_check():
+            return None, "stopped"
         cmd = ping_command(host, count, reply_timeout_ms)
-        try:
-            result = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=count * (reply_timeout_ms / 1000 + 1) + 5,
-                **hidden_process_kwargs(),
-            )
-        except FileNotFoundError:
-            return None, "ping command not found"
-        except subprocess.TimeoutExpired:
-            return None, "ping timed out"
-        except Exception as exc:
-            return None, str(exc)
+        total_timeout = count * (reply_timeout_ms / 1000 + 1) + 5
+        stdout = ""
+        if stop_check is not None:
+            out_path = ""
+            try:
+                fd, out_path = tempfile.mkstemp(prefix="ts_ping_", suffix=".log")
+                os.close(fd)
+                deadline = time.monotonic() + total_timeout
+                with open(out_path, "w", encoding="utf-8", errors="replace") as out_f:
+                    proc = subprocess.Popen(
+                        cmd,
+                        stdout=out_f,
+                        stderr=subprocess.STDOUT,
+                        **hidden_process_kwargs(),
+                    )
+                    while proc.poll() is None:
+                        if stop_check():
+                            try:
+                                proc.kill()
+                                proc.wait(timeout=2)
+                            except Exception:
+                                pass
+                            return None, "stopped"
+                        if time.monotonic() >= deadline:
+                            try:
+                                proc.kill()
+                                proc.wait(timeout=2)
+                            except Exception:
+                                pass
+                            return None, "ping timed out"
+                        time.sleep(0.15)
+                stdout = Path(out_path).read_text(encoding="utf-8", errors="replace")
+            except FileNotFoundError:
+                return None, "ping command not found"
+            except Exception as exc:
+                return None, str(exc)
+            finally:
+                if out_path:
+                    try:
+                        os.remove(out_path)
+                    except OSError:
+                        pass
+        else:
+            try:
+                result = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=total_timeout,
+                    **hidden_process_kwargs(),
+                )
+                stdout = result.stdout
+            except FileNotFoundError:
+                return None, "ping command not found"
+            except subprocess.TimeoutExpired:
+                return None, "ping timed out"
+            except Exception as exc:
+                return None, str(exc)
 
-        times = self.parse(result.stdout)
+        times = self.parse(stdout)
         if not times:
             return None, "no replies"
         return {
@@ -375,7 +428,10 @@ def measure_tunnel_quality(
     speed_url: str = "https://speed.cloudflare.com/__down?bytes=600000",
     probe_url: str = "https://www.gstatic.com/generate_204",
     timeout: float = 5.5,
+    stop_check: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
+    if stop_check is not None and stop_check():
+        return {"ok": False, "mbps": None, "ttfb_ms": None, "error": "stopped"}
     headers = {"User-Agent": f"{APP_NAME}/{APP_VERSION}"}
     t0 = time.monotonic()
     total = 0
@@ -391,6 +447,8 @@ def measure_tunnel_quality(
                 sock.settimeout(min(3.0, float(timeout)))
             wall_deadline = time.perf_counter() + min(3.5, max(1.5, float(timeout) - 1.5))
             while total < 700_000:
+                if stop_check is not None and stop_check():
+                    return {"ok": False, "mbps": None, "ttfb_ms": None, "error": "stopped"}
                 chunk = resp.read(32768)
                 if not chunk:
                     break
@@ -403,6 +461,8 @@ def measure_tunnel_quality(
             return {"ok": True, "mbps": round(mbps, 2), "ttfb_ms": round(ttfb_ms, 1), "error": ""}
         err_msg = "empty response"
     except Exception as primary_err:
+        if stop_check is not None and stop_check():
+            return {"ok": False, "mbps": None, "ttfb_ms": None, "error": "stopped"}
         if total > 0 and t_body is not None:
             elapsed = max(0.05, time.monotonic() - t_body)
             ttfb_ms = (t_body - t0) * 1000.0
@@ -410,6 +470,8 @@ def measure_tunnel_quality(
             return {"ok": True, "mbps": round(mbps, 2), "ttfb_ms": round(ttfb_ms, 1), "error": ""}
         err_msg = str(primary_err)
 
+    if stop_check is not None and stop_check():
+        return {"ok": False, "mbps": None, "ttfb_ms": None, "error": "stopped"}
     fallback = probe_https(probe_url=probe_url, timeout=min(3.0, timeout))
     if fallback["ok"]:
         return fallback

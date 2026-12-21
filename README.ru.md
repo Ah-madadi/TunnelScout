@@ -10,7 +10,7 @@
 [![CI](https://github.com/Ah-madadi/TunnelScout/actions/workflows/ci.yml/badge.svg)](https://github.com/Ah-madadi/TunnelScout/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Ah-madadi/TunnelScout)](https://github.com/Ah-madadi/TunnelScout/releases)
 [![Downloads](https://img.shields.io/github/downloads/Ah-madadi/TunnelScout/total)](https://github.com/Ah-madadi/TunnelScout/releases)
-[![License: MIT](https://img.shields.io/badge/license-MIT%20%2B%20removal--on--request-blue)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 </div>
 
 ---
@@ -21,24 +21,24 @@ TunnelScout — это настольное приложение, которое
 блокируют или замедляют и маршруты иначе пришлось бы проверять вручную.
 
 <p align="center">
-  <img src="docs/screenshots/overview-velvet.png" alt="TunnelScout 1.8.0 в теме Velvet" width="880">
+  <img src="docs/screenshots/overview-velvet.png" alt="TunnelScout 2.0.0 в теме Velvet" width="880">
 </p>
 
 <table>
   <tr>
     <td align="center" width="50%">
       <img src="docs/screenshots/best-routes-velvet.jpg" alt="Лучшие маршруты в теме Velvet">
-      <br><sub><b>Лучшие маршруты</b> — умный рейтинг по пингу и скорости</sub>
+      <br><sub><b>Лучшие маршруты</b> — умный рейтинг и мгновенная мульти-сортировка</sub>
     </td>
     <td align="center" width="50%">
-      <img src="docs/screenshots/sidebar-velvet.png" alt="Боковая панель настроек в теме Velvet">
-      <br><sub><b>Боковая панель</b> — приоритет протоколов, Watchdog и смена тем на лету</sub>
+      <img src="docs/screenshots/sidebar-velvet.png" alt="Серверы и протоколы в теме Velvet">
+      <br><sub><b>Серверы и протоколы</b> — приоритет, процент успеха и советы ISP</sub>
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
       <img src="docs/screenshots/locations-picker.png" alt="Окно выбора серверов">
-      <br><sub><b>Выбор локаций</b> — флаги стран, метки <code>◉ / ◐ / ○</code> и фильтры регионов</sub>
+      <br><sub><b>Выбор локаций</b> — флаги стран, трёхсостоячные флажки и фильтры регионов</sub>
     </td>
     <td align="center" width="50%">
       <img src="docs/screenshots/welcome-wizard.png" alt="Мастер приветствия и интерактивный тур">
@@ -47,12 +47,12 @@ TunnelScout — это настольное приложение, которое
   </tr>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/screenshots/best-routes-light.jpg" alt="TunnelScout 1.8.0 в светлой теме Light">
+      <img src="docs/screenshots/best-routes-light.jpg" alt="TunnelScout 2.0.0 в светлой теме Light">
       <br><sub><b>Светлая тема (Light)</b> — переключение без перезапуска</sub>
     </td>
     <td align="center" width="50%">
       <img src="docs/screenshots/best-routes-persian.jpg" alt="Интерфейс RTL на персидском языке">
-      <br><sub><b>English · فارسی (RTL) · Русский</b> — полная поддержка RTL</sub>
+      <br><sub><b>English · فارسی (RTL) · Русский</b> — нативный Qt6/HarfBuzz RTL</sub>
     </td>
   </tr>
 </table>
@@ -63,7 +63,15 @@ TunnelScout — это настольное приложение, которое
 
 ## Возможности
 
-**Новое в 1.8:**
+**Новое в 2.0.0:**
+
+- **Полная перепись на PySide6 (Qt6)** — нативный рендеринг персидского/RTL (`Vazirmatn` + HarfBuzz), адаптивная вёрстка для узких окон и чистая архитектура `src/tunnelscout/`.
+- **Новый интерфейс Velvet и 7 живых тем** — сворачиваемая боковая панель, размытые встроенные диалоги, 30-секундный интерактивный тур и мгновенная смена тем/языка.
+- **Мгновенный Timsort и `Shift+Клик` сортировка** — без задержек и скачков ширины столбцов.
+- **Определение сети без разрешений и советы ISP (48ч / 7д)** — только уровень `ISP + proto:port`, без имён серверов и IP.
+- **Тихое автообновление с проверкой `SHA-256`** — компактная капсула загрузки в боковой панели и перезапуск в один клик.
+- **Один экземпляр в трее и мгновенная остановка** — повторный запуск открывает существующее окно, а **Стоп** сразу прерывает подключение, пинг и замер скорости.
+- **Чистая лицензия MIT** — стандартная лицензия MIT.
 
 - **Семь живых тем, Velvet по умолчанию** — мгновенное переключение между **Velvet**, **Dark**,
   **Light**, **Ocean**, **Emerald**, **Rose** и **High contrast** (а также смена языка EN / فا / RU)
@@ -217,23 +225,25 @@ python contrib/route_yield.py
 
 | Файл | Назначение |
 |---|---|
-| `main.py` | Само приложение |
-| `i18n.py` | Переводы и поддержка письма справа налево |
+| `src/tunnelscout/` | Модульная архитектура PySide6 (`core/`, `backends/`, `ui/`, `instance.py`) |
+| `src/tunnelscout/core/i18n.py` | Переводы (EN/FA/RU) и поддержка RTL |
+| `packaging/pyinstaller/TunnelScout.spec` | Спецификация сборки PyInstaller (`--onedir`) |
+| `installer/TunnelScout.iss` | Установщик Windows Inno Setup v2 |
 | `contrib/route_yield.py` | Анализатор журнала с реальной доходностью протоколов |
 | `locations.json` | Список серверов Windscribe для выбора локаций. Чтобы получить свежий список, нажмите **Update list** в приложении |
 | `config.json` | Ваши настройки, профили и избранные маршруты (создаётся автоматически) |
 | `windscribe_results.db` | База результатов SQLite (создаётся автоматически) |
 | `reports/` | Экспортированные CSV-файлы |
-| `tests/` | Автоматические тесты, запуск: `python -m pytest` |
+| `tests/` | Автоматические тесты (`tests/unit`, `tests/ui`) |
 
 ## Сборка .exe
 
 ```bash
-pip install pyinstaller
-pyinstaller --noconsole --onefile --name TunnelScout --collect-data customtkinter main.py
+pip install -r requirements.txt pyinstaller
+pyinstaller --noconfirm --clean packaging/pyinstaller/TunnelScout.spec
 ```
 
-Положите `locations.json` в ту же папку, что и `dist\TunnelScout.exe`.
+Сборка создаётся в `dist\TunnelScout\TunnelScout.exe` вместе с `locations.json`.
 
 ### Ложные срабатывания антивируса на `.exe`
 
@@ -263,9 +273,7 @@ ruff check --select E4,E7,E9,F --ignore E741 .    # the same lint CI runs
 
 ## Лицензия
 
-Проект распространяется по **лицензии MIT с условием удаления по требованию**. Полный текст — в файле [LICENSE](LICENSE).
-Вы можете использовать, улучшать и публиковать этот код, но **если правообладатель попросит удалить вашу копию или
-созданную на её основе работу, вы обязаны это сделать.**
+Проект распространяется по **чистой лицензии MIT**. Полный текст — в файле [LICENSE](LICENSE).
 
 ## Отказ от ответственности
 
