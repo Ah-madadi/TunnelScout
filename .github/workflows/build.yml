@@ -124,6 +124,8 @@ jobs:
             chmod +x packaging/macos/build_dmg.sh
             ./packaging/macos/build_dmg.sh "$ARCH_SHORT"
           fi
+          echo "=== Packaged file sizes ==="
+          ls -la TunnelScout-*.zip TunnelScout-Setup-*.exe TunnelScout-*.AppImage TunnelScout-*.deb TunnelScout-*.dmg 2>/dev/null || true
 
       - uses: actions/upload-artifact@v4
         with:
