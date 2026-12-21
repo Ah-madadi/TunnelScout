@@ -93,6 +93,10 @@ def test_ping_parser_handles_localized_windows_and_linux_output():
 
 def test_advisory_rejects_unknown_protocols_and_normalizes_isps():
     assert normalize_isp_key("AS197207 Mobile Telecommunication Company of Iran") == "mci"
+    assert normalize_isp_key("Mobile Communication Company of Iran") == "mci"
+    assert normalize_isp_key("Iran Telecommunication Company PJS") == "mokhaberat"
+    assert normalize_isp_key("Shatel Mobile") == "shatel_mobile"
+    assert normalize_isp_key("Aria Shatel") == "shatel"
     adv = match_advisory_for_isp(
         {
             "isps": {
@@ -102,10 +106,23 @@ def test_advisory_rejects_unknown_protocols_and_normalizes_isps():
                         {"proto": "badproto", "port": 443, "tried": 10, "ok": 9, "rate": 0.9, "score": 0.8},
                         {"proto": "wstunnel", "port": 443, "tried": 20, "ok": 15, "rate": 0.75, "score": 0.65},
                     ],
-                }
+                },
+                "shatel": {
+                    "display_name": "Shatel",
+                    "w48h": [
+                        {"proto": "stealth", "port": 443, "tried": 12, "ok": 10, "rate": 0.83, "score": 0.6},
+                    ],
+                },
             }
         },
         "Hamrah-e Aval",
     )
     assert adv is not None
     assert [(r.proto, r.port) for r in adv.w48h] == [("wstunnel", 443)]
+    assert (
+        match_advisory_for_isp(
+            {"isps": {"shatel": {"display_name": "Shatel", "w48h": []}}},
+            "Shatel Mobile",
+        )
+        is None
+    )

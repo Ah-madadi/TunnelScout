@@ -3,7 +3,16 @@
 //   node selftest.mjs
 import assert from "node:assert/strict";
 
-import { buildAdvisorySnapshot, cleanPayload, normalizeIspKey, parseProtoPort, routeRows, summarise } from "./worker.mjs";
+import {
+  buildAdvisoryMetadata,
+  buildAdvisorySnapshot,
+  cleanPayload,
+  normalizeIspKey,
+  parseProtoPort,
+  readAdvisoryEvents,
+  routeRows,
+  summarise,
+} from "./worker.mjs";
 
 const sample = {
   app: "TunnelScout",
@@ -217,6 +226,13 @@ assert.ok(failures.some((line) => line.includes("kv store")), "the KV failure is
 // ISP Advisory aggregation (48h & 7d, k-anonymity, zero server/IP leakage)
 // ---------------------------------------------------------------------------
 assert.equal(normalizeIspKey("AS44244 MTN Irancell"), "irancell");
+assert.equal(normalizeIspKey("Mobile Communication Company of Iran"), "mci");
+assert.equal(normalizeIspKey("Iran Telecommunication Company PJS"), "mokhaberat");
+assert.equal(normalizeIspKey("Shatel Mobile"), "shatel_mobile");
+assert.equal(normalizeIspKey("Aria Shatel"), "shatel");
+assert.equal(normalizeIspKey("Zitel"), "ziatel");
+assert.equal(normalizeIspKey("Pishgaman"), "pishgaman");
+assert.equal(normalizeIspKey("Datacamp Limited"), "datacamp limited");
 assert.equal(parseProtoPort("stealth:443")?.proto, "stealth");
 assert.equal(parseProtoPort("Berlin:443"), null, "non-protocol route names are rejected");
 
@@ -231,6 +247,14 @@ const advisoryEvents = [
       { route: "stealth:443", tried: 6, connected: 6, ok: 5 },
       { route: "Berlin - Castle", tried: 99, connected: 99, ok: 99 },
     ],
+  },
+  {
+    // Older cumulative log from the same client inside 48h must not double-count
+    ts: "2026-12-18T08:00:00Z",
+    client: "ts-user1",
+    country: "Iran",
+    isp: "Irancell",
+    routes: [{ route: "stealth:443", tried: 5, connected: 5, ok: 4 }],
   },
   {
     ts: "2026-12-17T10:00:00Z",
@@ -268,17 +292,116 @@ assert.equal(snap.isps.rightel, undefined, "single-client noise is withheld by k
 assert.equal(snap.isps.irancell.w48h.length, 1);
 assert.equal(snap.isps.irancell.w48h[0].proto, "stealth");
 assert.equal(snap.isps.irancell.w48h[0].port, 443);
-assert.equal(snap.isps.irancell.w48h[0].tried, 10);
+assert.equal(snap.isps.irancell.w48h[0].tried, 10, "same client cumulative logs are deduplicated");
 assert.equal(snap.isps.irancell.w48h[0].ok, 8);
 assert.equal(snap.isps.irancell.w7d.length, 2);
 const snapJson = JSON.stringify(snap);
 assert.ok(!snapJson.includes("Berlin") && !snapJson.includes("ts-user"), "never leaks server names or client IDs");
 
-const advResp = await call(new Request("https://x.workers.dev/advisory"), { ...readEnv, TELEMETRY_KV: kv });
+// Metadata fast-path: buildAdvisoryMetadata stays under KV's 1024-byte limit and enables 0 per-event KV.get()
+const builtMeta = buildAdvisoryMetadata({
+  event: "run_finished",
+  client: "ts-meta-1",
+  ts: "2026-12-18T12:00:00.000Z",
+  isp: "Mobile Communication Company of Iran",
+  country: "Iran",
+  routes: [
+    { route: "stealth:443", tried: 6, ok: 5 },
+    { route: "Berlin - Castle", tried: 50, ok: 50 },
+  ],
+});
+assert.ok(builtMeta.adv, "metadata includes compact advisory summary");
+assert.equal(builtMeta.adv.r.length, 1, "only allowed proto:port routes enter metadata");
+assert.ok(new TextEncoder().encode(JSON.stringify(builtMeta)).length <= 950);
+
+const fastStore = new Map();
+let fastGetCount = 0;
+const fastKv = {
+  async put(name, value, opts = {}) {
+    fastStore.set(name, { value, ...opts });
+  },
+  async get(name) {
+    fastGetCount += 1;
+    return fastStore.get(name)?.value ?? null;
+  },
+  async list({ prefix = "", limit = 1000 } = {}) {
+    const keys = [...fastStore.entries()]
+      .filter(([name]) => name.startsWith(prefix))
+      .slice(0, limit)
+      .map(([name, o]) => ({ name, metadata: o.metadata }));
+    return { keys, list_complete: true };
+  },
+};
+const fastEnv = { ...readEnv, TELEMETRY_KV: fastKv };
+await call(
+  post(JSON.stringify({ ...sample, client_id: "ts-fast-1", isp: "MTN Irancell", route_yields: { "stealth:443": { tried: 4, connected: 4, ok: 3 } } })),
+  fastEnv,
+);
+await call(
+  post(JSON.stringify({ ...sample, client_id: "ts-fast-2", isp: "Irancell", route_yields: { "stealth:443": { tried: 3, connected: 3, ok: 2 } } })),
+  fastEnv,
+);
+await Promise.all(pending.splice(0));
+
+const advOpt = await call(new Request("https://x.workers.dev/advisory", { method: "OPTIONS" }), fastEnv);
+assert.equal(advOpt.status, 204);
+assert.equal(advOpt.headers.get("access-control-allow-origin"), "*");
+
+const advPost = await call(new Request("https://x.workers.dev/advisory", { method: "POST" }), fastEnv);
+assert.equal(advPost.status, 405);
+
+fastGetCount = 0;
+const advResp = await call(new Request("https://x.workers.dev/advisory"), fastEnv);
 await Promise.all(pending.splice(0));
 assert.equal(advResp.status, 200);
+assert.equal(fastGetCount, 1, "only advisory cache key is fetched via KV.get(); events come from metadata");
+assert.equal(advResp.headers.get("access-control-allow-origin"), "*");
+assert.equal(advResp.headers.get("x-content-type-options"), "nosniff");
+assert.equal(advResp.headers.get("cache-control"), "public, max-age=900");
 const advBody = await advResp.json();
 assert.equal(advBody.ok, true);
+assert.equal(advBody.isps.irancell.w48h[0].tried, 7);
+assert.equal(advBody.isps.irancell.w48h[0].ok, 5);
+
+const advFilteredResp = await call(new Request("https://x.workers.dev/advisory?isp=MTN%20Irancell&window=48h"), fastEnv);
+assert.equal(advFilteredResp.status, 200);
+const advFiltered = await advFilteredResp.json();
+assert.equal(advFiltered.ok, true);
+assert.equal(advFiltered.isp_key, "irancell");
+assert.equal(advFiltered.advisory.w48h[0].tried, 7);
+assert.deepEqual(advFiltered.advisory.w7d, []);
+assert.ok(advFiltered.isps.irancell);
+
+// Legacy fallback cap: fetches at most maxLegacyGets newest entries without metadata.adv
+const legacyStore = new Map();
+let legacyGetCalls = 0;
+const legacyFetched = [];
+for (let i = 0; i < 45; i++) {
+  const ts = new Date(Date.now() - i * 3600 * 1000).toISOString();
+  const keyName = `e:${ts}:legacy${String(i).padStart(2, "0")}`;
+  legacyStore.set(keyName, {
+    value: JSON.stringify({ ts, client: `ts-l${i}`, isp: "Irancell", routes: [] }),
+    metadata: { ts, event: "session", client: `ts-l${i}` },
+  });
+}
+const legacyKv = {
+  async get(name) {
+    legacyGetCalls += 1;
+    legacyFetched.push(name);
+    return legacyStore.get(name)?.value ?? null;
+  },
+  async list({ prefix = "", limit = 1000 } = {}) {
+    const keys = [...legacyStore.entries()]
+      .filter(([name]) => name.startsWith(prefix))
+      .slice(0, limit)
+      .map(([name, o]) => ({ name, metadata: o.metadata }));
+    return { keys, list_complete: true };
+  },
+};
+const legacyOut = await readAdvisoryEvents({ TELEMETRY_KV: legacyKv }, { days: 7, maxLegacyGets: 10 });
+assert.equal(legacyGetCalls, 10, "legacy KV.get() calls respect maxLegacyGets cap");
+assert.equal(legacyOut.length, 10);
+assert.ok(legacyFetched.every((k) => /legacy0[0-9]$/.test(k)), "newest legacy keys are prioritized");
 
 console.log("selftest ok");
 console.log(summary);

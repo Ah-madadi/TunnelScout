@@ -21,18 +21,27 @@ from tunnelscout.core.models import IspAdvisory, ProtocolRecommendation
 _ALLOWED_PROTOS = frozenset({"wireguard", "ikev2", "udp", "tcp", "stealth", "wstunnel"})
 
 _ISP_ALIASES: dict[str, tuple[str, ...]] = {
+    "shatel_mobile": ("shatel mobile",),
     "irancell": ("irancell", "mtn irancell", "iran cell"),
-    "mci": ("mci", "mobile telecommunication company of iran", "hamrah e aval", "hamrah aval"),
+    "mci": (
+        "mci",
+        "mobile communication company of iran",
+        "mobile telecommunication company of iran",
+        "hamrah e aval",
+        "hamrah aval",
+    ),
     "rightel": ("rightel", "righ tel"),
     "shatel": ("shatel", "aria shatel"),
-    "mokhaberat": ("telecommunication company of iran", "tci", "mokhaberat"),
+    "mokhaberat": ("iran telecommunication company", "telecommunication company of iran", "tci", "mokhaberat"),
     "asiatech": ("asiatech", "asia tech"),
     "parsonline": ("pars online", "parsonline"),
     "hiweb": ("hiweb", "hi web"),
     "mobinnet": ("mobinnet", "mobin net"),
-    "ziatel": ("ziatel", "zia tel"),
+    "ziatel": ("ziatel", "zitel", "zia tel"),
     "pishgaman": ("pishgaman",),
-    "shuttle": ("shatel mobile",),
+    "respina": ("respina",),
+    "fanava": ("fanava",),
+    "afranet": ("afranet",),
 }
 
 
@@ -81,9 +90,11 @@ def match_advisory_for_isp(payload: dict[str, Any], raw_isp: str) -> IspAdvisory
 
     entry = isps.get(key)
     matched_key = key
-    if entry is None:
-        # Substring fallback against canonical keys or display names
+    if entry is None and key not in _ISP_ALIASES:
+        # Substring fallback only for unknown/non-canonical keys so distinct carriers never cross-match
         for k, cand in isps.items():
+            if k in _ISP_ALIASES:
+                continue
             disp = normalize_isp_key(str((cand or {}).get("display_name", "")))
             if k in key or key in k or (disp and (disp in key or key in disp)):
                 entry = cand

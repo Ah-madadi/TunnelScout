@@ -25,17 +25,36 @@ const ADVISORY_CACHE_KEY = "advisory:snapshot:v1";
 const ADVISORY_TTL_MS = 15 * 60 * 1000;
 const ADVISORY_MIN_TRIED = 5;
 const ADVISORY_MIN_CLIENTS = 2;
+const ADVISORY_MAX_LEGACY_GETS = 35;
+const ADVISORY_META_MAX_BYTES = 950;
+const ADVISORY_HEADERS = {
+  "content-type": "application/json",
+  "cache-control": "public, max-age=900",
+  "access-control-allow-origin": "*",
+  "x-content-type-options": "nosniff",
+};
+const ADVISORY_CORS_HEADERS = {
+  "access-control-allow-origin": "*",
+  "access-control-allow-methods": "GET, OPTIONS",
+  "access-control-max-age": "86400",
+};
 
 const ISP_ALIASES = new Map([
+  ["shatel_mobile", ["shatel mobile"]],
   ["irancell", ["irancell", "mtn irancell", "iran cell"]],
-  ["mci", ["mci", "mobile telecommunication company of iran", "hamrah e aval", "hamrah aval"]],
+  ["mci", ["mci", "mobile communication company of iran", "mobile telecommunication company of iran", "hamrah e aval", "hamrah aval"]],
   ["rightel", ["rightel", "righ tel"]],
   ["shatel", ["shatel", "aria shatel"]],
-  ["mokhaberat", ["telecommunication company of iran", "tci", "mokhaberat"]],
+  ["mokhaberat", ["iran telecommunication company", "telecommunication company of iran", "tci", "mokhaberat"]],
   ["asiatech", ["asiatech", "asia tech"]],
   ["parsonline", ["pars online", "parsonline"]],
   ["hiweb", ["hiweb", "hi web"]],
   ["mobinnet", ["mobinnet", "mobin net"]],
+  ["ziatel", ["ziatel", "zitel", "zia tel"]],
+  ["pishgaman", ["pishgaman"]],
+  ["respina", ["respina"]],
+  ["fanava", ["fanava"]],
+  ["afranet", ["afranet"]],
 ]);
 
 export function normalizeIspKey(rawIsp) {
@@ -80,17 +99,24 @@ export function buildAdvisorySnapshot(events, nowMs = Date.now(), minTried = ADV
   const cutoff7d = nowMs - 7 * 24 * 3600 * 1000;
   const byIsp = new Map();
 
-  const ensureSlot = (ispKey, displayName, country, winMap, ppKey, proto, port) => {
+  const ensureSlot = (winMap, ppKey, proto, port) => {
     if (!winMap.has(ppKey)) {
-      winMap.set(ppKey, { proto, port, tried: 0, ok: 0, clients: new Set() });
+      winMap.set(ppKey, { proto, port, byClient: new Map() });
     }
     return winMap.get(ppKey);
+  };
+
+  const recordClient = (slot, client, tsMs, tried, ok) => {
+    const prev = slot.byClient.get(client);
+    if (!prev || tsMs > prev.tsMs || (tsMs === prev.tsMs && tried > prev.tried)) {
+      slot.byClient.set(client, { tsMs, tried, ok });
+    }
   };
 
   for (const ev of events || []) {
     if (!ev || typeof ev !== "object") continue;
     const client = String(ev.client || "").trim();
-    if (client.startsWith("ts-livetest")) continue;
+    if (!client || client.startsWith("ts-livetest")) continue;
     const ispDisplay = asLine(ev.isp, 80);
     const ispKey = normalizeIspKey(ispDisplay);
     if (!ispKey) continue;
@@ -116,16 +142,12 @@ export function buildAdvisorySnapshot(events, nowMs = Date.now(), minTried = ADV
       if (tried <= 0) continue;
       const ppKey = `${pp.proto}:${pp.port}`;
 
-      const s7 = ensureSlot(ispKey, ispDisplay, ispEntry.country, ispEntry.w7d, ppKey, pp.proto, pp.port);
-      s7.tried += tried;
-      s7.ok += ok;
-      if (client) s7.clients.add(client);
+      const s7 = ensureSlot(ispEntry.w7d, ppKey, pp.proto, pp.port);
+      recordClient(s7, client, tsMs, tried, ok);
 
       if (tsMs >= cutoff48h) {
-        const s48 = ensureSlot(ispKey, ispDisplay, ispEntry.country, ispEntry.w48h, ppKey, pp.proto, pp.port);
-        s48.tried += tried;
-        s48.ok += ok;
-        if (client) s48.clients.add(client);
+        const s48 = ensureSlot(ispEntry.w48h, ppKey, pp.proto, pp.port);
+        recordClient(s48, client, tsMs, tried, ok);
       }
     }
   }
@@ -133,10 +155,17 @@ export function buildAdvisorySnapshot(events, nowMs = Date.now(), minTried = ADV
   const finalize = (winMap) => {
     const out = [];
     for (const item of winMap.values()) {
-      if (item.tried < minTried || item.clients.size < minClients) continue;
-      const rate = Math.round((item.ok / item.tried) * 1000) / 1000;
-      const score = wilsonScore(item.ok, item.tried);
-      out.push({ proto: item.proto, port: item.port, tried: item.tried, ok: item.ok, rate, score });
+      const clientCount = item.byClient.size;
+      let tried = 0;
+      let ok = 0;
+      for (const sample of item.byClient.values()) {
+        tried += sample.tried;
+        ok += sample.ok;
+      }
+      if (tried < minTried || clientCount < minClients) continue;
+      const rate = Math.round((ok / tried) * 1000) / 1000;
+      const score = wilsonScore(ok, tried);
+      out.push({ proto: item.proto, port: item.port, tried, ok, rate, score });
     }
     out.sort((a, b) => b.score - a.score || b.tried - a.tried || a.proto.localeCompare(b.proto) || a.port - b.port);
     return out.slice(0, 16);
@@ -271,12 +300,40 @@ export function kvRecord(payload, now = new Date()) {
   };
 }
 
+export function buildAdvisoryMetadata(rec) {
+  const base = { event: rec.event, client: rec.client, ts: rec.ts };
+  const client = String(rec.client || "").trim();
+  const isp = asLine(rec.isp, 60);
+  if (!isp || !client || client.startsWith("ts-livetest")) return base;
+  const routes = [];
+  for (const row of rec.routes || []) {
+    const pp = parseProtoPort(row?.route);
+    if (!pp) continue;
+    const tried = asCount(row?.tried);
+    if (tried <= 0) continue;
+    const ok = Math.min(tried, asCount(row?.ok));
+    routes.push([`${pp.proto}:${pp.port}`, tried, ok]);
+    if (routes.length >= MAX_ROUTES) break;
+  }
+  if (!routes.length) return base;
+  const country = asLine(rec.country, 24);
+  const encoder = new TextEncoder();
+  while (routes.length) {
+    const candidate = { ...base, adv: { isp, c: country, r: routes } };
+    if (encoder.encode(JSON.stringify(candidate)).length <= ADVISORY_META_MAX_BYTES) {
+      return candidate;
+    }
+    routes.pop();
+  }
+  return base;
+}
+
 async function store(env, payload) {
   if (!env.TELEMETRY_KV) return false;
   const rec = kvRecord(payload);
   await env.TELEMETRY_KV.put(`e:${rec.ts}:${crypto.randomUUID().slice(0, 8)}`, JSON.stringify(rec), {
     expirationTtl: RETENTION_SECONDS,
-    metadata: { event: rec.event, client: rec.client, ts: rec.ts },
+    metadata: buildAdvisoryMetadata(rec),
   });
   return true;
 }
@@ -295,25 +352,80 @@ async function authorised(request, env) {
   return diff === 0;
 }
 
-export async function readEvents(env, { days = 7, event = "", limit = MAX_READ } = {}) {
+export async function readAdvisoryEvents(env, { days = 7, maxLegacyGets = ADVISORY_MAX_LEGACY_GETS } = {}) {
   const span = Math.min(Math.max(Number(days) || 7, 1), 90);
   const cutoff = new Date(Date.now() - span * 86400000).toISOString();
-  const cap = Math.min(Math.max(Number(limit) || MAX_READ, 1), MAX_READ);
   const out = [];
+  const legacyKeys = [];
   let cursor;
   for (let page = 0; page < 20; page++) {
     const list = await env.TELEMETRY_KV.list({ prefix: "e:", cursor, limit: 1000 });
     for (const key of list.keys) {
       const meta = key.metadata || {};
-      if ((meta.ts || "") < cutoff) continue;
-      if (event && meta.event !== event) continue;
-      const raw = await env.TELEMETRY_KV.get(key.name);
-      if (!raw) continue;
-      out.push(JSON.parse(raw));
-      if (out.length >= cap) break;
+      const ts = String(meta.ts || "");
+      if (ts < cutoff) continue;
+      const client = String(meta.client || "").trim();
+      if (client.startsWith("ts-livetest")) continue;
+      if (meta.adv && typeof meta.adv === "object" && Array.isArray(meta.adv.r)) {
+        out.push({
+          ts,
+          event: meta.event || "session",
+          client,
+          isp: meta.adv.isp || "",
+          country: meta.adv.c || "",
+          routes: meta.adv.r
+            .filter((row) => Array.isArray(row) && row.length >= 3)
+            .map(([route, tried, ok]) => ({ route, tried, ok })),
+        });
+      } else {
+        legacyKeys.push({ name: key.name, ts });
+      }
     }
-    if (list.list_complete || out.length >= cap) break;
+    if (list.list_complete) break;
     cursor = list.cursor;
+  }
+  legacyKeys.sort((a, b) => b.ts.localeCompare(a.ts));
+  const toFetch = legacyKeys.slice(0, Math.max(0, Number(maxLegacyGets) || 0));
+  const BATCH = 8;
+  for (let i = 0; i < toFetch.length; i += BATCH) {
+    const raws = await Promise.all(toFetch.slice(i, i + BATCH).map((k) => env.TELEMETRY_KV.get(k.name)));
+    for (const raw of raws) {
+      if (!raw) continue;
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object") out.push(parsed);
+      } catch {
+        // skip corrupted record
+      }
+    }
+  }
+  return out;
+}
+
+export async function readEvents(env, { days = 7, event = "", limit = MAX_READ } = {}) {
+  const span = Math.min(Math.max(Number(days) || 7, 1), 90);
+  const cutoff = new Date(Date.now() - span * 86400000).toISOString();
+  const cap = Math.min(Math.max(Number(limit) || MAX_READ, 1), MAX_READ);
+  const matched = [];
+  let cursor;
+  for (let page = 0; page < 20; page++) {
+    const list = await env.TELEMETRY_KV.list({ prefix: "e:", cursor, limit: 1000 });
+    for (const key of list.keys) {
+      const meta = key.metadata || {};
+      const ts = String(meta.ts || "");
+      if (ts < cutoff) continue;
+      if (event && meta.event !== event) continue;
+      matched.push({ name: key.name, ts });
+    }
+    if (list.list_complete) break;
+    cursor = list.cursor;
+  }
+  matched.sort((a, b) => b.ts.localeCompare(a.ts));
+  const out = [];
+  for (const item of matched.slice(0, cap)) {
+    const raw = await env.TELEMETRY_KV.get(item.name);
+    if (!raw) continue;
+    out.push(JSON.parse(raw));
   }
   out.sort((x, y) => (x.ts < y.ts ? 1 : -1));
   return out;
@@ -333,36 +445,68 @@ export default {
   async fetch(request, env, ctx = { waitUntil() {} }) {
     const url = new URL(request.url);
     if (url.pathname === "/advisory") {
-      if (request.method !== "GET") return json({ ok: false, error: "GET only" }, 405);
+      if (request.method === "OPTIONS") {
+        return new Response(null, { status: 204, headers: ADVISORY_CORS_HEADERS });
+      }
+      if (request.method !== "GET") {
+        return new Response(JSON.stringify({ ok: false, error: "GET only" }), {
+          status: 405,
+          headers: { ...ADVISORY_HEADERS, "cache-control": "no-store" },
+        });
+      }
       if (!env.TELEMETRY_KV) return json({ ok: false, error: "storage missing" }, 500);
       const nowMs = Date.now();
+      let snapshot = null;
+      let bodyStr = "";
       const cachedRaw = await env.TELEMETRY_KV.get(ADVISORY_CACHE_KEY);
       if (cachedRaw) {
         try {
           const cached = JSON.parse(cachedRaw);
           const genMs = Date.parse(cached?.generated_at || "");
           if (Number.isFinite(genMs) && nowMs - genMs < ADVISORY_TTL_MS) {
-            return new Response(cachedRaw, {
-              status: 200,
-              headers: { "content-type": "application/json", "cache-control": "public, max-age=900" },
-            });
+            snapshot = cached;
+            bodyStr = cachedRaw;
           }
         } catch {
           // rebuild below
         }
       }
-      const events = await readEvents(env, { days: 7, limit: MAX_READ });
-      const snapshot = buildAdvisorySnapshot(events, nowMs);
-      const bodyStr = JSON.stringify(snapshot);
-      ctx.waitUntil(
-        env.TELEMETRY_KV.put(ADVISORY_CACHE_KEY, bodyStr, { expirationTtl: 24 * 3600 }).catch((e) =>
-          console.error("advisory cache:", e),
-        ),
-      );
-      return new Response(bodyStr, {
-        status: 200,
-        headers: { "content-type": "application/json", "cache-control": "public, max-age=900" },
-      });
+      if (!snapshot) {
+        const events = await readAdvisoryEvents(env, { days: 7 });
+        snapshot = buildAdvisorySnapshot(events, nowMs);
+        bodyStr = JSON.stringify(snapshot);
+        ctx.waitUntil(
+          env.TELEMETRY_KV.put(ADVISORY_CACHE_KEY, bodyStr, { expirationTtl: 24 * 3600 }).catch((e) =>
+            console.error("advisory cache:", e),
+          ),
+        );
+      }
+      const rawIsp = url.searchParams.get("isp");
+      if (rawIsp !== null && rawIsp.trim() !== "") {
+        const ispKey = normalizeIspKey(rawIsp);
+        const winParam = (url.searchParams.get("window") || "").trim().toLowerCase();
+        const rawEntry = ispKey && snapshot?.isps ? snapshot.isps[ispKey] || null : null;
+        let filteredEntry = rawEntry;
+        if (rawEntry && (winParam === "48h" || winParam === "7d")) {
+          filteredEntry = {
+            display_name: rawEntry.display_name,
+            country: rawEntry.country,
+            w48h: winParam === "48h" ? rawEntry.w48h || [] : [],
+            w7d: winParam === "7d" ? rawEntry.w7d || [] : [],
+          };
+        }
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            generated_at: snapshot.generated_at,
+            isp_key: ispKey,
+            advisory: filteredEntry,
+            isps: filteredEntry && ispKey ? { [ispKey]: filteredEntry } : {},
+          }),
+          { status: 200, headers: ADVISORY_HEADERS },
+        );
+      }
+      return new Response(bodyStr, { status: 200, headers: ADVISORY_HEADERS });
     }
     if (url.pathname === "/events") {
       if (request.method !== "GET") return json({ ok: false, error: "GET only" }, 405);
