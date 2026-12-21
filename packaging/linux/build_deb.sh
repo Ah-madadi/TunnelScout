@@ -30,4 +30,4 @@ Description: TunnelScout — Windscribe route, protocol, and HTTPS throughput sc
  ports, and real HTTPS throughput to rank reliable VPN routes.
 CONTROL
 
-dpkg-deb --build --root-owner-group "$STAGE" "$OUT_DEB"
+dpkg-deb -Zxz -z9 --build --root-owner-group "$STAGE" "$OUT_DEB"

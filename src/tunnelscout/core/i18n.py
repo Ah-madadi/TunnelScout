@@ -624,9 +624,9 @@ STRINGS: dict[str, dict[str, str]] = {
     },
     "settings_group_about": {"en": "About & Updates", "fa": "درباره و به‌روزرسانی", "ru": "О программе и обновления"},
     "about_version_sub": {
-        "en": "Free & open-source · MIT License · SHA-256 verified updates",
-        "fa": "رایگان و متن‌باز · لایسنس MIT · آپدیت امن با تأیید SHA-256",
-        "ru": "Открытый исходный код · Лицензия MIT · Обновления с SHA-256",
+        "en": "Free & open-source · AGPL-3.0 License · SHA-256 verified updates",
+        "fa": "رایگان و متن‌باز · لایسنس AGPL-3.0 · آپدیت امن با تأیید SHA-256",
+        "ru": "Открытый исходный код · Лицензия AGPL-3.0 · Обновления с SHA-256",
     },
     "check_updates_btn": {"en": "Check for updates", "fa": "بررسی آپدیت", "ru": "Проверить обновления"},
     "check_updates_btn_tip": {

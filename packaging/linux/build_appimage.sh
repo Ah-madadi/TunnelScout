@@ -24,7 +24,7 @@ chmod +x "$APPDIR/AppRun"
 
 if command -v appimagetool >/dev/null 2>&1; then
   ARCH_VAL="$( [ "$ARCH" = "arm64" ] && echo "aarch64" || echo "x86_64" )"
-  ARCH="$ARCH_VAL" appimagetool --no-appstream "$APPDIR" "$OUT_APPIMAGE"
+  ARCH="$ARCH_VAL" appimagetool --comp xz --no-appstream "$APPDIR" "$OUT_APPIMAGE"
 else
   echo "appimagetool not found; please install appimagetool to build $OUT_APPIMAGE" >&2
   exit 1

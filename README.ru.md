@@ -10,7 +10,7 @@
 [![CI](https://github.com/Ah-madadi/TunnelScout/actions/workflows/ci.yml/badge.svg)](https://github.com/Ah-madadi/TunnelScout/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Ah-madadi/TunnelScout)](https://github.com/Ah-madadi/TunnelScout/releases)
 [![Downloads](https://img.shields.io/github/downloads/Ah-madadi/TunnelScout/total)](https://github.com/Ah-madadi/TunnelScout/releases)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![License: AGPL v3](https://img.shields.io/badge/license-AGPLv3-blue)](LICENSE)
 </div>
 
 ---
@@ -71,7 +71,7 @@ TunnelScout — это настольное приложение, которое
 - **Определение сети без разрешений и советы ISP (48ч / 7д)** — только уровень `ISP + proto:port`, без имён серверов и IP.
 - **Тихое автообновление с проверкой `SHA-256`** — компактная капсула загрузки в боковой панели и перезапуск в один клик.
 - **Один экземпляр в трее и мгновенная остановка** — повторный запуск открывает существующее окно, а **Стоп** сразу прерывает подключение, пинг и замер скорости.
-- **Чистая лицензия MIT** — стандартная лицензия MIT.
+- **Лицензия GNU AGPL-3.0-or-later и защита бренда** — сильный копилефт и правила использования имени/логотипа ([TRADEMARK.md](TRADEMARK.md)).
 
 - **Семь живых тем, Velvet по умолчанию** — мгновенное переключение между **Velvet**, **Dark**,
   **Light**, **Ocean**, **Emerald**, **Rose** и **High contrast** (а также смена языка EN / فا / RU)
@@ -278,7 +278,7 @@ ruff check --select E4,E7,E9,F --ignore E741 src tests tools/route_yield.py tool
 
 ## Лицензия
 
-Проект распространяется по **чистой лицензии MIT**. Полный текст — в файле [LICENSE](LICENSE).
+Проект распространяется по лицензии **GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`)**. Полный текст — в файле [LICENSE](LICENSE), правила использования имени и логотипа — в [TRADEMARK.md](TRADEMARK.md), политика подписи кода — в [docs/CODE_SIGNING_POLICY.md](docs/CODE_SIGNING_POLICY.md).
 
 ## Отказ от ответственности
 

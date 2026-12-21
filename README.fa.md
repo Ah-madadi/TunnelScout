@@ -10,7 +10,7 @@
 [![CI](https://github.com/Ah-madadi/TunnelScout/actions/workflows/ci.yml/badge.svg)](https://github.com/Ah-madadi/TunnelScout/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Ah-madadi/TunnelScout)](https://github.com/Ah-madadi/TunnelScout/releases)
 [![Downloads](https://img.shields.io/github/downloads/Ah-madadi/TunnelScout/total)](https://github.com/Ah-madadi/TunnelScout/releases)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![License: AGPL v3](https://img.shields.io/badge/license-AGPLv3-blue)](LICENSE)
 </div>
 
 ---
@@ -74,7 +74,7 @@ TunnelScout یک برنامهٔ دسکتاپ است که **Windscribe CLI** رس
 - **تشخیص بی‌مجوز شبکه و پیشنهاد زندهٔ اپراتور (۴۸ ساعت / ۷ روز)** — بدون Location Permission و بدون پنجرهٔ CMD، همراه با پیشنهاد `ISP + proto:port` (بدون افشای نام یا IP سرور).
 - **کپسول آپدیت خودکار با تأیید `SHA-256`** — دانلود بی‌صدا در پس‌زمینه، نوار پیشرفت داخل کپسول سایدبار و راه‌اندازی مجدد با یک کلیک.
 - **تک‌نمونه‌ای (Single-instance) در تری و توقف آنی** — باز کردن دوبارهٔ برنامه همان پنجره/آیکون تری را بالا می‌آورد و دکمهٔ **Stop** در کمتر از نیم‌ثانیه اتصال، پینگ و تست سرعت را متوقف می‌کند.
-- **لایسنس MIT خالص** — نسخهٔ v2.0 تحت مجوز استاندارد MIT منتشر می‌شود.
+- **لایسنس GNU AGPL-3.0-or-later + محافظت از برند** — مجوز کپی‌لفت قوی همراه با سیاست حفاظت از نام و لوگوی TunnelScout ([TRADEMARK.md](TRADEMARK.md)).
 
 - **هفت تم زنده با پیش‌فرض Velvet** – جابه‌جایی فوری بین **Velvet**، **Dark**، **Light**، **Ocean**،
   **Emerald**، **Rose** و **High contrast** (و تغییر زبان انگلیسی / فارسی / روسی) بدون نیاز به
@@ -294,7 +294,9 @@ ruff check --select E4,E7,E9,F --ignore E741 src tests tools/route_yield.py tool
 
 ## مجوز
 
-این پروژه تحت **مجوز MIT خالص** منتشر شده است. متن کامل در فایل [LICENSE](LICENSE) آمده است.
+این پروژه تحت مجوز **GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`)** منتشر شده است. متن کامل در فایل [LICENSE](LICENSE)، سیاست نام و لوگو در [TRADEMARK.md](TRADEMARK.md) و سیاست امضای کد در [docs/CODE_SIGNING_POLICY.md](docs/CODE_SIGNING_POLICY.md) قرار دارد.
+
+امضای کد رایگان توسط [SignPath.io](https://about.signpath.io/) و گواهی توسط [SignPath Foundation](https://signpath.org/) (در حال آماده‌سازی طبق [docs/DISTRIBUTION_AND_SIGNING.md](docs/DISTRIBUTION_AND_SIGNING.md)).
 
 ## سلب مسئولیت
 

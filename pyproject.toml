@@ -7,11 +7,11 @@ name = "tunnelscout"
 version = "2.0.0"
 description = "Cross-platform PySide6 desktop app that tests Windscribe servers, protocols, ports, and real HTTPS throughput."
 readme = "README.md"
-license = { text = "MIT" }
+license = { text = "AGPL-3.0-or-later" }
 requires-python = ">=3.10"
 authors = [{ name = "Amir Hossein Madadi" }]
 dependencies = [
-    "PySide6>=6.8,<6.10",
+    "PySide6-Essentials>=6.8,<6.10",
 ]
 
 [project.optional-dependencies]

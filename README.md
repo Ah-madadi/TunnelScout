@@ -10,7 +10,7 @@
 [![CI](https://github.com/Ah-madadi/TunnelScout/actions/workflows/ci.yml/badge.svg)](https://github.com/Ah-madadi/TunnelScout/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Ah-madadi/TunnelScout)](https://github.com/Ah-madadi/TunnelScout/releases)
 [![Downloads](https://img.shields.io/github/downloads/Ah-madadi/TunnelScout/total)](https://github.com/Ah-madadi/TunnelScout/releases)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![License: AGPL v3](https://img.shields.io/badge/license-AGPLv3-blue)](LICENSE)
 </div>
 
 ---
@@ -79,7 +79,7 @@ TunnelScout **v2.0.0** is a **PySide6 (Qt6)** desktop app that drives the offici
 - **Single-instance tray restore & instant Stop cancellation** – reopening the app wakes the
   existing window/tray icon instead of spawning duplicates, and pressing **Stop** immediately
   cancels blocking connects, pings, and HTTPS quality checks.
-- **Pure MIT License** – clean v2.0 rewrite licensed under standard MIT.
+- **GNU AGPL-3.0-or-later & Trademark Policy** – strong copyleft open-source licensing with explicit brand protection ([TRADEMARK.md](TRADEMARK.md)).
 
 **Also included:**
 
@@ -283,9 +283,13 @@ ruff check --select E4,E7,E9,F --ignore E741 src tests tools/route_yield.py tool
 
 Translations live in `src/tunnelscout/core/i18n.py`. Every string needs an `en`, `fa` and `ru` entry, and the `{placeholders}` must be the same in all three (a test checks this).
 
+## Code Signing Policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/). See [docs/CODE_SIGNING_POLICY.md](docs/CODE_SIGNING_POLICY.md) and the package-manager distribution guide in [docs/DISTRIBUTION_AND_SIGNING.md](docs/DISTRIBUTION_AND_SIGNING.md).
+
 ## License
 
-Released under the pure **MIT License**. See [LICENSE](LICENSE).
+Released under the **GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`)**. See [LICENSE](LICENSE) for full license terms and [TRADEMARK.md](TRADEMARK.md) for name and logo usage rules.
 
 ## Disclaimer
 

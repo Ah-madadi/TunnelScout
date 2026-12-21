@@ -1,0 +1,24 @@
+# Maintainer: Amir Hossein Madadi <https://github.com/Ah-madadi/TunnelScout>
+pkgname=tunnelscout-bin
+pkgver=2.0.0
+pkgrel=1
+pkgdesc="Find the Windscribe servers, protocols, and speeds that actually work on your network."
+arch=('x86_64' 'aarch64')
+url="https://github.com/Ah-madadi/TunnelScout"
+license=('AGPL-3.0-or-later')
+depends=('glibc' 'libglvnd' 'libx11' 'libxkbcommon' 'libxkbcommon-x11' 'xcb-util-cursor' 'xcb-util-wm' 'xcb-util-image' 'xcb-util-keysyms' 'xcb-util-renderutil' 'libxcb' 'dbus' 'fontconfig')
+optdepends=('windscribe-v2-bin: official Windscribe desktop client and CLI')
+provides=('tunnelscout')
+conflicts=('tunnelscout')
+options=('!strip')
+source_x86_64=("https://github.com/Ah-madadi/TunnelScout/releases/download/v${pkgver}/TunnelScout-linux-x64.deb")
+source_aarch64=("https://github.com/Ah-madadi/TunnelScout/releases/download/v${pkgver}/TunnelScout-linux-arm64.deb")
+sha256sums_x86_64=('132ac93ed26afee91724a7d60d59cd0b270f249cd6e35d1de1e3b7f47718c597')
+sha256sums_aarch64=('88069069a8b4919027b89899318efd9f0059f870e92d1c97fd023d374afad8a8')
+
+package() {
+  local data_tar
+  data_tar=$(find "${srcdir}" -maxdepth 1 -name "data.tar.*" -print -quit)
+  bsdtar -xf "${data_tar}" -C "${pkgdir}"
+  chmod 755 "${pkgdir}/opt/tunnelscout/TunnelScout"
+}

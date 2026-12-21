@@ -62,6 +62,10 @@ jobs:
       - name: Build PyInstaller bundle
         run: pyinstaller --noconfirm --clean packaging/pyinstaller/TunnelScout.spec
 
+      - name: Strip Linux shared libraries (keeps bootloader intact)
+        if: runner.os == 'Linux'
+        run: find dist/TunnelScout/_internal -type f \( -name '*.so' -o -name '*.so.*' \) -exec strip --strip-unneeded {} + 2>/dev/null || true
+
       - name: Smoke test built bundle
         shell: bash
         run: |
@@ -84,7 +88,7 @@ jobs:
           if [ "$RUNNER_OS" = "Windows" ]; then
             # Portable --onedir ZIP with .portable marker
             touch dist/TunnelScout/.portable
-            (cd dist && 7z a "../TunnelScout-${{ matrix.platform }}-portable.zip" TunnelScout)
+            (cd dist && 7z a -mx=9 "../TunnelScout-${{ matrix.platform }}-portable.zip" TunnelScout)
             rm -f dist/TunnelScout/.portable
 
             ISCC_BIN=$(command -v iscc || true)
