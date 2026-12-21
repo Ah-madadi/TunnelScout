@@ -1,8 +1,8 @@
 ; TunnelScout v2 Velvet Windows Installer (Inno Setup 6.7+, PySide6 --onedir bundle)
-; Compiles via: ISCC.exe /DAppVersion=2.0.0 packaging\windows\TunnelScout.iss
+; Compiles via: ISCC.exe /DAppVersion=2.0.1 packaging\windows\TunnelScout.iss
 
 #ifndef AppVersion
-  #define AppVersion "2.0.0"
+  #define AppVersion "2.0.1"
 #endif
 
 [Setup]

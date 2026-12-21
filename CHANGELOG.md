@@ -5,6 +5,32 @@ All notable changes to TunnelScout, newest first. Versions follow
 app is used, a minor release adds features, a major release changes or removes something existing
 setups rely on.
 
+## 2.0.1
+
+### Changed
+
+- **Smaller cross-platform release bundles (-27.5% total across all 8 release assets).** Switched to
+  `PySide6-Essentials`, bundled only OS-relevant icons (`tunnelscout.icns` macOS-only, `.ico`
+  Windows-only), pruned unused Qt6 frameworks/plugins/headers (macOS and Linux/Windows naming),
+  thinned macOS `universal2` binaries with `lipo -thin` + ad-hoc re-signing + `ULMO` (LZMA) DMG
+  compression, stripped Linux `.so` debug symbols with `dpkg-deb -Zxz -z9`, and used `7z -mx=9` for
+  the Windows portable ZIP.
+- **License transition to `AGPL-3.0-or-later` + trademark policy.** Replaced MIT with pure GNU
+  Affero General Public License v3.0 (OSI-approved & SignPath Foundation eligible) and added
+  [TRADEMARK.md](TRADEMARK.md) protecting the TunnelScout name and icons under Section 7(e).
+
+### Added
+
+- **Hardened `GET /advisory` Cloudflare Worker.** Compact KV `metadata.adv` fast-path keeps
+  rebuilds within Cloudflare Free-plan subrequest limits (0 per-event `KV.get()` calls, capped legacy
+  fallback at 35), prevents per-client double-counting, adds CORS/`OPTIONS` and optional
+  `?isp=&window=` filtering, and aligns Iranian ISP aliases (`mci`, `mokhaberat`, `shatel_mobile`,
+  etc.) across `worker.mjs` and `src/tunnelscout/core/telemetry.py`.
+- **Distribution manifests & SignPath Foundation policy.** Added `tools/render_manifests.py`,
+  manifests for **Winget** (Schema 1.10.0), **Homebrew Cask**, and **AUR (`tunnelscout-bin`)**,
+  [docs/CODE_SIGNING_POLICY.md](docs/CODE_SIGNING_POLICY.md), and
+  [docs/DISTRIBUTION_AND_SIGNING.md](docs/DISTRIBUTION_AND_SIGNING.md).
+
 ## 2.0.0
 
 ### Changed

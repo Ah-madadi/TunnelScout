@@ -7,14 +7,20 @@ import subprocess
 import sys
 from pathlib import Path
 
-from tunnelscout import APP_VERSION
-
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def _manifest_version() -> str:
+    cask = (ROOT / "packaging" / "homebrew" / "Casks" / "tunnelscout.rb").read_text(encoding="utf-8")
+    match = re.search(r'^  version "([^"]+)"$', cask, re.MULTILINE)
+    assert match is not None, "Could not parse version from Homebrew Cask"
+    return match.group(1)
+
+
 def test_render_manifests_check_passes():
+    version = _manifest_version()
     proc = subprocess.run(
-        [sys.executable, str(ROOT / "tools" / "render_manifests.py"), "--check"],
+        [sys.executable, str(ROOT / "tools" / "render_manifests.py"), "--version", version, "--check"],
         cwd=ROOT,
         capture_output=True,
         text=True,
@@ -23,7 +29,8 @@ def test_render_manifests_check_passes():
 
 
 def test_winget_manifests_match_inno_and_version():
-    winget_dir = ROOT / "packaging" / "winget" / "manifests" / "a" / "Ah-madadi" / "TunnelScout" / APP_VERSION
+    version = _manifest_version()
+    winget_dir = ROOT / "packaging" / "winget" / "manifests" / "a" / "Ah-madadi" / "TunnelScout" / version
     version_yml = (winget_dir / "Ah-madadi.TunnelScout.yaml").read_text(encoding="utf-8")
     installer_yml = (winget_dir / "Ah-madadi.TunnelScout.installer.yaml").read_text(encoding="utf-8")
     locale_yml = (winget_dir / "Ah-madadi.TunnelScout.locale.en-US.yaml").read_text(encoding="utf-8")
@@ -33,7 +40,7 @@ def test_winget_manifests_match_inno_and_version():
     assert iss_match is not None
     expected_code = f"{{{iss_match.group(1)}}}_is1"
 
-    assert f"PackageVersion: {APP_VERSION}" in version_yml
+    assert f"PackageVersion: {version}" in version_yml
     assert f"ProductCode: '{expected_code}'" in installer_yml
     sha_match = re.search(r"InstallerSha256:\s*([A-F0-9]{64})", installer_yml)
     assert sha_match is not None
@@ -41,16 +48,17 @@ def test_winget_manifests_match_inno_and_version():
 
 
 def test_homebrew_cask_and_aur_consistency():
+    version = _manifest_version()
     cask = (ROOT / "packaging" / "homebrew" / "Casks" / "tunnelscout.rb").read_text(encoding="utf-8")
-    assert f'version "{APP_VERSION}"' in cask
+    assert f'version "{version}"' in cask
     assert re.search(r'arm:\s*"[0-9a-f]{64}"', cask)
     assert re.search(r'intel:\s*"[0-9a-f]{64}"', cask)
     assert 'app "TunnelScout.app"' in cask
 
     pkgbuild = (ROOT / "packaging" / "aur" / "PKGBUILD").read_text(encoding="utf-8")
     srcinfo = (ROOT / "packaging" / "aur" / ".SRCINFO").read_text(encoding="utf-8")
-    assert f"pkgver={APP_VERSION}" in pkgbuild
-    assert f"pkgver = {APP_VERSION}" in srcinfo
+    assert f"pkgver={version}" in pkgbuild
+    assert f"pkgver = {version}" in srcinfo
     assert "options=('!strip')" in pkgbuild
     assert "license=('AGPL-3.0-or-later')" in pkgbuild
     assert "license = AGPL-3.0-or-later" in srcinfo
