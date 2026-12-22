@@ -320,8 +320,8 @@ if SYS == "Darwin":
         icon=icon_file,
         bundle_identifier="com.ahmadadi.tunnelscout",
         info_plist={
-            "CFBundleShortVersionString": "2.0.1",
-            "CFBundleVersion": "2.0.1",
+            "CFBundleShortVersionString": "2.0.2",
+            "CFBundleVersion": "2.0.2",
             "NSHighResolutionCapable": True,
         },
     )

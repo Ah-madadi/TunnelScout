@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ARCH="${1:-x64}"
-VERSION="${2:-2.0.1}"
+VERSION="${2:-2.0.2}"
 BUNDLE_DIR="dist/TunnelScout"
 OUT_APPIMAGE="TunnelScout-linux-${ARCH}.AppImage"
 APPDIR="build/AppDir"

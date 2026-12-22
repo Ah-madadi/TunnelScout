@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ARCH="${1:-x64}"
-VERSION="${2:-2.0.1}"
+VERSION="${2:-2.0.2}"
 DEB_ARCH="$( [ "$ARCH" = "arm64" ] && echo "arm64" || echo "amd64" )"
 BUNDLE_DIR="dist/TunnelScout"
 STAGE="build/deb_stage"

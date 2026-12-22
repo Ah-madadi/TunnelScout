@@ -5,6 +5,36 @@ All notable changes to TunnelScout, newest first. Versions follow
 app is used, a minor release adds features, a major release changes or removes something existing
 setups rely on.
 
+## 2.0.2
+
+### Security
+
+- **Fail-closed SHA-256 updater & path-hardening.** Added `download_and_verify_release_asset()`
+  (fails closed if `SHA256SUMS.txt` or entry is missing/mismatched and cleans up temp staging),
+  fixed sibling-prefix zip-slip check using `Path.is_relative_to()`, shell-quoted macOS DMG swap
+  script paths via `shlex.quote()`, restricted `Authorization: Bearer 1234` strictly to
+  `https://api.windscribe.com`, validated `ping_host` in `ParallelDockerPool`, and hardened
+  `packaging/docker/probe_entrypoint.sh` against shell/expect injection.
+- **Single-instance & process-matching hardening.** Switched IPC token check to
+  `hmac.compare_digest()`, wrote `.instance.json` with `0o600` on POSIX, and changed non-Windows
+  Windscribe detection/recovery from `pgrep -f`/`pkill -f` to exact `pgrep -x`/`pkill -x`.
+
+### Fixed
+
+- **Real ISP / ASN detection & VPN-poisoning prevention.** Added `fetch_isp_if_vpn_disconnected()`
+  checking explicit `Disconnected` state before and after lookup, switched lookup priority to HTTPS
+  `ipwho.is` before HTTP `ip-api.com`, migrated SQLite `networks` with `asn` + `PRAGMA busy_timeout=5000`,
+  and localized the `"Unknown (VPN active)"` scope label (`en` / `fa` / `ru`).
+- **Thread safety, Windows metadata, and installer art.** Marshaled `FeedbackDialog` background
+  callbacks onto the Qt GUI thread via a signal, added guarded `_AsyncSignalHelper.close()`, fixed
+  non-Windows Windscribe GUI path resolution in `recover_engine()`, embedded Windows
+  `VSVersionInfo` metadata into `TunnelScout.exe`, and refreshed the installer banner footer to
+  `AGPL-3.0-or-later`.
+- **Worker Free-plan `GET /events` & `asn` support.** Added compact digest metadata (`d`) and
+  `connected` route counts to `worker.mjs` keeping `GET /events` under Cloudflare's 50-subrequest
+  cap (`EVENTS_MAX_GETS=40`), accepted and stored sanitized `asn`, and removed hardcoded local
+  paths from `digest.py`.
+
 ## 2.0.1
 
 ### Changed
