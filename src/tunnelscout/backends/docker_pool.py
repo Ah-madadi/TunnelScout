@@ -9,9 +9,10 @@ import threading
 import time
 from typing import Any, Callable
 
+from tunnelscout.backends.windscribe_cli import connect_target_for
 from tunnelscout.constants import DOCKER_MAX_WORKERS
 from tunnelscout.core.database import DatabaseManager
-from tunnelscout.core.network import hidden_process_kwargs
+from tunnelscout.core.network import hidden_process_kwargs, valid_ping_host
 
 DEFAULT_IMAGE = "tunnelscout/windscribe-probe:latest"
 
@@ -64,6 +65,8 @@ def build_probe_command(
     timeout: int = 30,
     ping_host: str = "1.1.1.1",
 ) -> list[str]:
+    if not valid_ping_host(ping_host):
+        raise ValueError(f"invalid ping host: {ping_host!r}")
     return [
         "docker",
         "run",
@@ -164,7 +167,11 @@ class ParallelDockerPool:
         summary = {"ok": 0, "fail": 0, "ran": 0}
         stop_on_success = bool(opts.get("stop_on_success"))
         timeout = int(opts.get("timeout", 25))
-        ping_host = str(opts.get("ping_host", "1.1.1.1"))
+        ping_host = str(opts.get("ping_host", "1.1.1.1")).strip() or "1.1.1.1"
+        if not valid_ping_host(ping_host):
+            if self._on_log:
+                self._on_log(f"Invalid ping host: {ping_host!r}", "FAILURE")
+            raise ValueError(f"invalid ping host: {ping_host!r}")
         profile_name = str(opts.get("profile_name", "default"))
         net_fp = str(opts.get("net_fp", ""))
 
@@ -181,7 +188,7 @@ class ParallelDockerPool:
                 city = loc.get("city", "")
                 node = loc.get("location", "")
                 country = loc.get("country", "")
-                target = f"{city} - {node}" if node else city
+                target = connect_target_for(city, node)
                 cname = build_container_name(f"{worker_idx}_{seq}", run_id)
                 cmd = build_probe_command(
                     cname, self.image, target, proto, port, timeout=timeout, ping_host=ping_host

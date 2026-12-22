@@ -25,33 +25,50 @@ import urllib.request
 from collections import Counter, defaultdict
 from pathlib import Path
 
-ENV_PATH = Path(os.environ.get("TUNNELSCOUT_DIGEST_ENV", "")) if os.environ.get("TUNNELSCOUT_DIGEST_ENV") else (
-    Path(os.environ.get("LOCALAPPDATA", r"C:\Users\AmirHossein\AppData\Local")) / "hermes" / "secrets" / "tunnelscout-digest.env"
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_DATA_HOME = Path(
+    os.environ.get("LOCALAPPDATA")
+    or os.environ.get("XDG_CONFIG_HOME")
+    or (Path.home() / ".config")
 )
-DIGEST_PATH = Path(r"D:\Programs\Agents\Hermes Agent\projects\AutoScribe\.growth\LOG_DIGEST.md")
-STATE_PATH = Path(os.environ.get("LOCALAPPDATA", r"C:\Users\AmirHossein\AppData\Local")) / "hermes" / "scripts" / "tunnelscout_alerts_state.json"
+ENV_PATH = (
+    Path(os.environ["TUNNELSCOUT_DIGEST_ENV"]).expanduser()
+    if os.environ.get("TUNNELSCOUT_DIGEST_ENV")
+    else (_DATA_HOME / "hermes" / "secrets" / "tunnelscout-digest.env")
+)
+DIGEST_PATH = (
+    Path(os.environ["TUNNELSCOUT_DIGEST_PATH"]).expanduser()
+    if os.environ.get("TUNNELSCOUT_DIGEST_PATH")
+    else (_REPO_ROOT / ".growth" / "LOG_DIGEST.md")
+)
+STATE_PATH = (
+    Path(os.environ["TUNNELSCOUT_DIGEST_STATE"]).expanduser()
+    if os.environ.get("TUNNELSCOUT_DIGEST_STATE")
+    else (_DATA_HOME / "hermes" / "scripts" / "tunnelscout_alerts_state.json")
+)
 UA = "TunnelScoutDigest/1.0 (+https://github.com/Ah-madadi/TunnelScout)"
 TEST_CLIENTS = ("ts-livetest",)  # smoke-test rows written by hand; never counted
 URGENT = ("feedback", "tk_error")
 TEHRAN = dt.timezone(dt.timedelta(hours=3, minutes=30))
 
 
-def load_env() -> tuple[str, str]:
-    if not ENV_PATH.exists():
-        raise SystemExit(f"missing {ENV_PATH}")
+def load_env(env_path: Path | None = None) -> tuple[str, str]:
+    path = env_path or ENV_PATH
+    if not path.exists():
+        raise SystemExit(f"missing {path}")
     values = {}
-    for line in ENV_PATH.read_text(encoding="utf-8").splitlines():
+    for line in path.read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if line and not line.startswith("#") and "=" in line:
             key, value = line.split("=", 1)
             values[key.strip()] = value.strip()
     if not values.get("DIGEST_TOKEN") or not values.get("TELEMETRY_BASE"):
-        raise SystemExit(f"{ENV_PATH} needs DIGEST_TOKEN and TELEMETRY_BASE")
+        raise SystemExit(f"{path} needs DIGEST_TOKEN and TELEMETRY_BASE")
     return values["DIGEST_TOKEN"], values["TELEMETRY_BASE"].rstrip("/")
 
 
-def fetch_events(days: int, event: str = "") -> list[dict]:
-    token, base = load_env()
+def fetch_events(days: int, event: str = "", env_path: Path | None = None) -> list[dict]:
+    token, base = load_env(env_path)
     query = {"days": str(days)}
     if event:
         query["event"] = event
@@ -185,46 +202,49 @@ def render(events: list[dict], now: dt.datetime) -> str:
     return "\n".join(lines)
 
 
-def write_digest(section: str) -> None:
-    if not DIGEST_PATH.parent.exists():
-        raise SystemExit(f"missing {DIGEST_PATH.parent}")
-    header = "" if DIGEST_PATH.exists() else (
+def write_digest(section: str, digest_path: Path | None = None) -> None:
+    path = digest_path or DIGEST_PATH
+    if not path.parent.exists():
+        raise SystemExit(f"missing {path.parent}")
+    header = "" if path.exists() else (
         "# TunnelScout — Telemetry & Feedback Digest\n\n"
         "> Shared with the Antigravity development session. Written by Hermes from the Cloudflare\n"
         "> Worker's KV store (`GET /events`, 90-day retention). Local only — `.growth/` is gitignored.\n\n"
     )
-    with DIGEST_PATH.open("a", encoding="utf-8", newline="") as handle:
+    with path.open("a", encoding="utf-8", newline="") as handle:
         handle.write(header + section + "\n")
 
 
-def cmd_weekly(days: int) -> int:
-    events = fetch_events(days)
+def cmd_weekly(days: int, env_path: Path | None = None, digest_path: Path | None = None) -> int:
+    events = fetch_events(days, env_path=env_path)
     now = dt.datetime.now(TEHRAN)
     if not events:
         # Nothing this week: one line to Telegram, nothing added to the shared file.
         print(f"TunnelScout weekly telemetry: no events in the last {days} days ({now:%Y-%m-%d}).")
         return 0
     section = render(events, now)
-    write_digest(section)
+    write_digest(section, digest_path=digest_path)
     print(section)
     return 0
 
 
-def load_state() -> str:
+def load_state(state_path: Path | None = None) -> str:
+    path = state_path or STATE_PATH
     try:
-        return json.loads(STATE_PATH.read_text(encoding="utf-8")).get("last_seen", "")
+        return json.loads(path.read_text(encoding="utf-8")).get("last_seen", "")
     except Exception:
         return ""
 
 
-def save_state(value: str) -> None:
-    STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    STATE_PATH.write_text(json.dumps({"last_seen": value}), encoding="utf-8")
+def save_state(value: str, state_path: Path | None = None) -> None:
+    path = state_path or STATE_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"last_seen": value}), encoding="utf-8")
 
 
-def cmd_alerts() -> int:
-    last_seen = load_state()
-    events = [e for e in fetch_events(2) if e.get("event") in URGENT]
+def cmd_alerts(env_path: Path | None = None, state_path: Path | None = None) -> int:
+    last_seen = load_state(state_path)
+    events = [e for e in fetch_events(2, env_path=env_path) if e.get("event") in URGENT]
     events.sort(key=lambda e: e.get("ts", ""))
     fresh = [e for e in events if e.get("ts", "") > last_seen]
     if not fresh:
@@ -242,7 +262,7 @@ def cmd_alerts() -> int:
         if extra.get("contact"):
             out.append(f"  contact: {extra['contact']}")
     print("\n".join(out))
-    save_state(max(e.get("ts", "") for e in fresh))
+    save_state(max(e.get("ts", "") for e in fresh), state_path)
     return 0
 
 
@@ -288,17 +308,20 @@ def cmd_selftest() -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="TunnelScout telemetry digest")
+    parser.add_argument("--env-file", type=Path, default=None, help="Path to tunnelscout-digest.env")
     sub = parser.add_subparsers(dest="command", required=True)
     weekly = sub.add_parser("weekly")
     weekly.add_argument("--days", type=int, default=7)
-    sub.add_parser("alerts")
+    weekly.add_argument("--digest-path", type=Path, default=None, help="Path to markdown digest output")
+    alerts = sub.add_parser("alerts")
+    alerts.add_argument("--state-path", type=Path, default=None, help="Path to alert cursor JSON")
     sub.add_parser("selftest")
     args = parser.parse_args(argv)
     if args.command == "weekly":
-        return cmd_weekly(args.days)
+        return cmd_weekly(args.days, env_path=args.env_file, digest_path=args.digest_path)
     if args.command == "selftest":
         return cmd_selftest()
-    return cmd_alerts()
+    return cmd_alerts(env_path=args.env_file, state_path=args.state_path)
 
 
 if __name__ == "__main__":

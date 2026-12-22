@@ -164,7 +164,7 @@ def _draw_banner(out_path: Path, assets_dir: Path, ui_fam: str) -> None:
     f_foot.setPixelSize(10)
     p.setFont(f_foot)
     p.setPen(QColor("#6E6964"))
-    p.drawText(QRectF(16, h - 34, w - 32, 20), Qt.AlignmentFlag.AlignCenter, "Open-source · MIT License")
+    p.drawText(QRectF(16, h - 34, w - 32, 20), Qt.AlignmentFlag.AlignCenter, "Open-source · AGPL-3.0-or-later")
 
     # Right 1px divider blending banner into WizardBackColor=#121215
     p.setPen(Qt.PenStyle.NoPen)

@@ -707,6 +707,7 @@ def build_telemetry_payload(
         "country": sanitize_report_text(isp.get("country", "")),
         "city": sanitize_report_text(isp.get("city", "")),
         "isp": sanitize_report_text(isp.get("isp", "")),
+        "asn": sanitize_report_text(isp.get("asn", "")),
         "route_yields": {k: dict(v) for k, v in list((agg or {}).items())[:12]},
         "log_excerpt": excerpt,
         "extra": dict(extra) if isinstance(extra, dict) else {},

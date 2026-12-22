@@ -446,7 +446,7 @@ class WindscribeCliBackend(VpnBackend):
                 **hidden_process_kwargs(),
             ).stdout
             return "windscribe.exe" in out.lower()
-        out = subprocess.run(["pgrep", "-f", "Windscribe"], capture_output=True, text=True).stdout
+        out = subprocess.run(["pgrep", "-x", "Windscribe"], capture_output=True, text=True).stdout
         return bool(out.strip())
 
     def minimize_client_window(self) -> bool:
@@ -492,12 +492,45 @@ class WindscribeCliBackend(VpnBackend):
         except Exception:
             return False
 
+    def _resolve_gui_path(self) -> tuple[str | None, str]:
+        if IS_WINDOWS:
+            gui = self.cli_cmd.replace("windscribe-cli.exe", "Windscribe.exe")
+            if os.path.exists(gui):
+                return gui, gui
+            fallback = DEFAULT_CLI.replace("windscribe-cli.exe", "Windscribe.exe")
+            if os.path.exists(fallback):
+                return fallback, fallback
+            return None, fallback
+
+        candidates: list[str] = []
+        cli_resolved = resolve_cli_path(self.cli_cmd) or self.cli_cmd
+        for base in (self.cli_cmd, cli_resolved, os.path.realpath(cli_resolved)):
+            parent = os.path.dirname(base)
+            stem = os.path.basename(base)
+            if parent and stem == "windscribe-cli":
+                candidates.append(os.path.join(parent, "Windscribe"))
+        which_gui = shutil.which("Windscribe")
+        if which_gui:
+            candidates.append(which_gui)
+        candidates.extend(
+            (
+                "/Applications/Windscribe.app/Contents/MacOS/Windscribe",
+                "/opt/windscribe/Windscribe",
+            )
+        )
+        seen: list[str] = []
+        for cand in candidates:
+            if cand in seen:
+                continue
+            seen.append(cand)
+            if os.path.exists(cand):
+                return cand, cand
+        return None, seen[0] if seen else "Windscribe"
+
     def recover_engine(self, stop_check: Callable[[], bool], wait_seconds: int = 60) -> bool:
-        gui = self.cli_cmd.replace("windscribe-cli.exe", "Windscribe.exe")
-        if not os.path.exists(gui):
-            gui = DEFAULT_CLI.replace("windscribe-cli.exe", "Windscribe.exe")
-        if not os.path.exists(gui):
-            self._log(f"Cannot restart Windscribe: {gui} not found.", "FAILURE")
+        gui, missing_label = self._resolve_gui_path()
+        if not gui:
+            self._log(f"Cannot restart Windscribe: {missing_label} not found.", "FAILURE")
             return False
 
         self._log("Restarting Windscribe to clear the stuck VPN engine...", "WARN")
@@ -508,7 +541,7 @@ class WindscribeCliBackend(VpnBackend):
                 **hidden_process_kwargs(),
             )
         else:
-            subprocess.run(["pkill", "-f", "Windscribe"], capture_output=True)
+            subprocess.run(["pkill", "-x", "Windscribe"], capture_output=True)
 
         gone = time.monotonic() + 15
         while time.monotonic() < gone and self.windscribe_gui_running():

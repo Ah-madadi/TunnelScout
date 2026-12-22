@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Callable
 
-from PySide6.QtCore import QSize
+from PySide6.QtCore import QSize, Signal
 from PySide6.QtWidgets import (
     QButtonGroup,
     QDialog,
@@ -23,6 +23,8 @@ from tunnelscout.ui.theme import THEMES, ThemePalette
 
 
 class FeedbackDialog(QDialog):
+    _submit_done = Signal(bool, str)
+
     def __init__(
         self,
         parent: QWidget,
@@ -88,6 +90,7 @@ class FeedbackDialog(QDialog):
         self._btn_send = QPushButton(t("feedback_send"), self)
         self._btn_send.setProperty("variant", "primary")
         self._btn_send.clicked.connect(self._submit)
+        self._submit_done.connect(self._on_submit_done)
         foot.addStretch(1)
         foot.addWidget(btn_cancel)
         foot.addWidget(self._btn_send)
@@ -101,6 +104,14 @@ class FeedbackDialog(QDialog):
             b.setIcon(vector_icon(self._icon_map.get(idx, "help"), p.ON_ACCENT if active else p.CHIP_TEXT, 14))
             b.style().unpolish(b)
             b.style().polish(b)
+
+    def _on_submit_done(self, ok: bool, _err: str) -> None:
+        if not self.isVisible():
+            return
+        self._btn_send.setEnabled(True)
+        self._btn_send.setText(t("feedback_send"))
+        if ok:
+            self.accept()
 
     def _submit(self) -> None:
         msg = self.txt_msg.toPlainText().strip()
@@ -116,13 +127,11 @@ class FeedbackDialog(QDialog):
         self._btn_send.setEnabled(False)
         self._btn_send.setText(t("feedback_sending"))
 
-        def done(ok: bool, _err: str) -> None:
-            if not self.isVisible():
-                return
-            self._btn_send.setEnabled(True)
-            self._btn_send.setText(t("feedback_send"))
-            if ok:
-                self.accept()
+        def done(ok: bool, err: str) -> None:
+            try:
+                self._submit_done.emit(bool(ok), str(err or ""))
+            except RuntimeError:
+                pass
 
         started = self._on_submit(extra, done)
         if not started:

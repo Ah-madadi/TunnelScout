@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import hashlib
+import hmac
 import json
 import os
 import secrets
@@ -91,6 +92,20 @@ def notify_existing_instance(data_dir: Path, command: str = "SHOW", timeout: flo
         return False
 
 
+def _write_private_text(path: Path, payload: str, *, is_posix: bool | None = None) -> None:
+    """Write *payload* atomically with 0o600 permissions on POSIX."""
+    use_posix = (os.name == "posix") if is_posix is None else is_posix
+    tmp = Path(str(path) + ".tmp")
+    if use_posix:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(payload)
+        os.chmod(tmp, 0o600)
+    else:
+        tmp.write_text(payload, encoding="utf-8")
+    os.replace(tmp, path)
+
+
 class SingleInstanceGuard(QObject):
     """Owns the per-data-dir loopback listener and optional Windows named mutexes."""
 
@@ -146,9 +161,7 @@ class SingleInstanceGuard(QObject):
         self._token = secrets.token_hex(16)
 
         payload = json.dumps({"pid": os.getpid(), "port": port, "token": self._token})
-        tmp = Path(str(self._meta_path) + ".tmp")
-        tmp.write_text(payload, encoding="utf-8")
-        os.replace(tmp, self._meta_path)
+        _write_private_text(self._meta_path, payload)
 
         self._thread = threading.Thread(target=self._serve, daemon=True, name="SingleInstanceIPC")
         self._thread.start()
@@ -167,7 +180,9 @@ class SingleInstanceGuard(QObject):
                 conn.settimeout(0.5)
                 raw = conn.recv(256).decode("utf-8", errors="replace").strip()
                 parts = raw.split(None, 1)
-                if len(parts) == 2 and parts[1] == self._token:
+                if len(parts) == 2 and hmac.compare_digest(
+                    parts[1].encode("utf-8"), self._token.encode("utf-8")
+                ):
                     cmd = parts[0].upper()
                     if cmd == "SHOW":
                         conn.sendall(b"OK\n")

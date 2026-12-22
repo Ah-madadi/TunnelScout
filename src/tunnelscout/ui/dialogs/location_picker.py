@@ -221,7 +221,7 @@ class LocationPickerDialog(QDialog):
         palette: ThemePalette | None = None,
         on_sync_favs: Callable[[], None] | None = None,
         on_update_list: Callable[[], None] | None = None,
-        on_star_keys: Callable[[set[str], bool], None] | None = None,
+        on_star_keys: Callable[[list[dict[str, Any]], bool], None] | None = None,
         show_favourites: bool = False,
         show_free: bool = False,
     ) -> None:
