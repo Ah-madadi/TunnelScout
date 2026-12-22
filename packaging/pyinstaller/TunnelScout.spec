@@ -2,9 +2,68 @@
 import glob
 import os
 import platform
+import re
 
 ROOT = os.path.abspath(os.path.join(SPECPATH, "..", ".."))
 SYS = platform.system()
+
+
+def _read_app_version():
+    init_path = os.path.join(ROOT, "src", "tunnelscout", "__init__.py")
+    with open(init_path, "r", encoding="utf-8") as fh:
+        match = re.search(r'^APP_VERSION\s*=\s*"([^"]+)"', fh.read(), re.MULTILINE)
+    return match.group(1) if match else "0.0.0"
+
+
+APP_VER = _read_app_version()
+version_info = None
+if SYS == "Windows":
+    from PyInstaller.utils.win32.versioninfo import (
+        FixedFileInfo,
+        StringFileInfo,
+        StringStruct,
+        StringTable,
+        VarFileInfo,
+        VarStruct,
+        VSVersionInfo,
+    )
+
+    _nums = [int(p) for p in re.findall(r"\d+", APP_VER)][:4]
+    while len(_nums) < 4:
+        _nums.append(0)
+    _ver_tuple = tuple(_nums)
+    version_info = VSVersionInfo(
+        ffi=FixedFileInfo(
+            filevers=_ver_tuple,
+            prodvers=_ver_tuple,
+            mask=0x3F,
+            flags=0x0,
+            OS=0x40004,
+            fileType=0x1,
+            subtype=0x0,
+            date=(0, 0),
+        ),
+        kids=[
+            StringFileInfo(
+                [
+                    StringTable(
+                        "040904B0",
+                        [
+                            StringStruct("CompanyName", "Amir Hossein Madadi"),
+                            StringStruct("FileDescription", "TunnelScout — Windscribe route, protocol, and throughput scout"),
+                            StringStruct("FileVersion", APP_VER),
+                            StringStruct("InternalName", "TunnelScout"),
+                            StringStruct("LegalCopyright", "Copyright (c) 2026 Amir Hossein Madadi (AGPL-3.0-or-later)"),
+                            StringStruct("OriginalFilename", "TunnelScout.exe"),
+                            StringStruct("ProductName", "TunnelScout"),
+                            StringStruct("ProductVersion", APP_VER),
+                        ],
+                    )
+                ]
+            ),
+            VarFileInfo([VarStruct("Translation", [0x0409, 1200])]),
+        ],
+    )
 
 icon_file = os.path.join(ROOT, "assets", "icons", "tunnelscout.ico")
 if SYS == "Darwin":
@@ -242,6 +301,7 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     icon=icon_file,
+    version=version_info,
 )
 
 coll = COLLECT(

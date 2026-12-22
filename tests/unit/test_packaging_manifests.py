@@ -79,8 +79,10 @@ def test_license_trademark_signpath_and_spec_pruning():
     policy_text = (ROOT / "docs" / "CODE_SIGNING_POLICY.md").read_text(encoding="utf-8")
     assert "SignPath.io" in policy_text and "SignPath Foundation" in policy_text
     assert "AGPL-3.0-or-later" in policy_text
+    assert "MFA/2FA" in policy_text and "GET /advisory" in policy_text and "windscribe-cli" in policy_text
 
     spec_text = (ROOT / "packaging" / "pyinstaller" / "TunnelScout.spec").read_text(encoding="utf-8")
     assert 'elif SYS == "Darwin":' in spec_text and "tunnelscout.icns" in spec_text
+    assert "VSVersionInfo" in spec_text and "version=version_info" in spec_text
     for needle in ('"qtpdf"', '"qtqml"', '"qtquick"', '"qtprintsupport"'):
         assert needle in spec_text
