@@ -45,7 +45,7 @@ from tunnelscout.core.locations import LocationManager
 from tunnelscout.core.models import IspAdvisory, NetworkInfo
 from tunnelscout.core.network import (
     detect_physical_network,
-    fetch_coarse_isp_info,
+    fetch_isp_if_vpn_disconnected,
     probe_https,
     valid_ping_host,
 )
@@ -58,12 +58,10 @@ from tunnelscout.core.updater import (
     check_for_update,
     close_other_windows_instances,
     detect_install_kind,
-    download_asset,
+    download_and_verify_release_asset,
     find_checksums_url,
-    parse_sha256sums,
     release_notes,
     select_release_asset,
-    verify_sha256,
 )
 from tunnelscout.core.watchdog import TunnelWatchdog
 from tunnelscout.ui.bridge import RunnerSignalBridge
@@ -99,9 +97,27 @@ class _AsyncSignalHelper(QObject):
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
+        self._lock = threading.Lock()
+        self._closed = False
         self.invoke.connect(self._run)
 
+    def post(self, fn: Callable[[], None]) -> None:
+        with self._lock:
+            if self._closed:
+                return
+        try:
+            self.invoke.emit(fn)
+        except RuntimeError:
+            pass
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+
     def _run(self, fn: Callable[[], None]) -> None:
+        with self._lock:
+            if self._closed:
+                return
         try:
             fn()
         except Exception as exc:
@@ -172,12 +188,17 @@ class MainWindow(QMainWindow):
         self._update_downloading = False
         self._is_simulated_update = False
         self._sim_timer: QTimer | None = None
-        self._coarse_isp: dict[str, str] = {"country": "", "city": "", "isp": ""}
+        self._coarse_isp: dict[str, str] = {"country": "", "city": "", "isp": "", "asn": ""}
+        self._isp_refresh_lock = threading.Lock()
+        self._isp_refresh_in_flight = False
+        self._isp_last_attempt_ts = 0.0
+        self._isp_verified_fp = ""
         self._current_net: NetworkInfo = NetworkInfo(net_fp="")
         self._current_advisory: IspAdvisory | None = None
         self._last_wd_log_offset = self.backend.read_client_log_offset()
         self._last_firewall_state: bool | None = None
         self._poll_disconnect_streak = 0
+        self._poll_lock = threading.Lock()
         self._poll_in_flight = False
         self._last_poll_ts = 0.0
         self._connected_pill_full = ""
@@ -673,7 +694,12 @@ class MainWindow(QMainWindow):
         QApplication.quit()
 
     def _shutdown(self) -> None:
+        self._async.close()
         self._poll_timer.stop()
+        if self._sim_timer is not None:
+            self._sim_timer.stop()
+            self._sim_timer.deleteLater()
+            self._sim_timer = None
         self.modal_host.close_all()
         self.watchdog.stop()
         self.runner.stop()
@@ -1395,6 +1421,7 @@ class MainWindow(QMainWindow):
         self._reset_stop_buttons()
         if ok:
             self._set_connected(None, None)
+            self._refresh_real_isp_async(force=True)
             self.show_toast(t("disconnected"), "info")
         else:
             self.show_toast(t("could_not_disconnect"), "error")
@@ -1477,7 +1504,7 @@ class MainWindow(QMainWindow):
         return "ok"
 
     def _on_watchdog_failover(self, nxt: dict[str, Any]) -> None:
-        self._async.invoke.emit(lambda: self.connect_route(nxt))
+        self._async.post(lambda: self.connect_route(nxt))
 
     def _on_watchdog_event(self, kind: str, payload: Any) -> None:
         if kind == "manual_disconnect":
@@ -1495,10 +1522,13 @@ class MainWindow(QMainWindow):
             self.show_toast(t("watchdog_exhausted"), "warn")
 
     def _on_poll_tick(self) -> None:
-        if self._disable_bg_io or self.runner.running or self._poll_in_flight:
+        if self._disable_bg_io or self.runner.running:
             return
+        with self._poll_lock:
+            if self._poll_in_flight:
+                return
+            self._poll_in_flight = True
         self._poll_timer.setInterval(4000 if self.isVisible() else 12000)
-        self._poll_in_flight = True
         self._last_poll_ts = time.monotonic()
 
         def work() -> None:
@@ -1507,8 +1537,9 @@ class MainWindow(QMainWindow):
                 raw = self.backend.probe_status_raw(timeout=4.0)
                 parsed = diag.parse_cli_status(raw)
             finally:
-                self._poll_in_flight = False
-            self._async.invoke.emit(lambda: self._apply_polled_status(parsed))
+                with self._poll_lock:
+                    self._poll_in_flight = False
+            self._async.post(lambda: self._apply_polled_status(parsed))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -1544,13 +1575,19 @@ class MainWindow(QMainWindow):
 
         if transient or not explicit_disc:
             return
-        if self._connected_label and not self.watchdog.running:
+        was_connected = bool(self._connected_label)
+        if was_connected and not self.watchdog.running:
             self._poll_disconnect_streak += 1
             if self._poll_disconnect_streak >= 2:
                 self._poll_disconnect_streak = 0
                 self._set_connected(None, None)
+                self._refresh_real_isp_async(force=True)
             else:
                 QTimer.singleShot(900, self._on_poll_tick)
+        elif not was_connected and not self.runner.running:
+            # Cleanly disconnected and no verified real ISP cached for this physical network.
+            if not self._coarse_isp.get("isp") or self._isp_verified_fp != self._current_net.net_fp:
+                self._refresh_real_isp_async(force=False)
 
     def _resolve_external_route(self, srv: str, proto_raw: str) -> dict[str, Any] | None:
         raw = srv.strip()
@@ -1720,7 +1757,11 @@ class MainWindow(QMainWindow):
         if not path:
             return
         payload = ConfigManager.build_shared_preset_payload(name, settings, stars_to_include)
-        Path(path).write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        try:
+            Path(path).write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        except OSError as exc:
+            self.show_toast(f"{t('export_profile')}: {exc}", "error")
+            return
         self.show_toast(t("profile_exported", n=name, f=os.path.basename(path)), "success")
 
     def import_profile(self) -> None:
@@ -1766,7 +1807,11 @@ class MainWindow(QMainWindow):
         if not path:
             return
         payload = {"starred_routes": self.starred}
-        Path(path).write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        try:
+            Path(path).write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        except OSError as exc:
+            self.show_toast(f"{t('export_starred')}: {exc}", "error")
+            return
         self.show_toast(t("starred_exported", n=num(len(self.starred)), f=os.path.basename(path)), "success")
 
     def export_csv(self) -> None:
@@ -1793,30 +1838,107 @@ class MainWindow(QMainWindow):
             self.show_toast(t("support_failed", e=str(exc)), "error")
 
     # ---------------- Network Identity & ISP Advisory ----------------
-    def _detect_and_store_network(self) -> NetworkInfo:
+    def _detect_and_store_network(
+        self,
+        *,
+        allow_fetch: bool = False,
+    ) -> tuple[NetworkInfo, dict[str, str], bool]:
+        """Identify physical network, fetch fresh ISP when VPN is cleanly off, or fall back to cached net_fp.
+
+        Returns `(network_info, isp_info, verified_isp)`.
+        """
         info = detect_physical_network()
-        if not self._coarse_isp.get("isp") and not self._disable_bg_io:
-            if not self._connected_label:
-                self._coarse_isp = fetch_coarse_isp_info(timeout=3.0)
+        saved = self.db.get_network(info.net_fp) if info.net_fp else None
+        isp_info = {"country": "", "city": "", "isp": "", "asn": ""}
+        verified = False
+        fresh = False
+        if allow_fetch and not self._disable_bg_io:
+            fetched = fetch_isp_if_vpn_disconnected(
+                lambda: self.backend.probe_status_raw(timeout=4.0),
+                is_busy_fn=lambda: self.runner.running,
+                timeout=3.0,
+            )
+            if fetched is not None:
+                isp_info = fetched
+                verified = True
+                fresh = True
+        if not fresh and saved and (saved.get("isp") or saved.get("country")):
+            isp_info = {
+                "country": saved.get("country", ""),
+                "city": saved.get("city", ""),
+                "isp": saved.get("isp", ""),
+                "asn": saved.get("asn", ""),
+            }
+            verified = True
         if info.net_fp:
             self.db.upsert_network(
                 info.net_fp,
-                isp=self._coarse_isp.get("isp", ""),
-                country=self._coarse_isp.get("country", ""),
-                city=self._coarse_isp.get("city", ""),
+                isp=isp_info.get("isp", "") if fresh else "",
+                asn=isp_info.get("asn", "") if fresh else "",
+                country=isp_info.get("country", "") if fresh else "",
+                city=isp_info.get("city", "") if fresh else "",
                 iface_hint=info.iface_hint,
+                replace_isp=fresh,
             )
             saved = self.db.get_network(info.net_fp)
             if saved:
                 info.label = saved.get("label", "")
-                info.isp = saved.get("isp", "") or self._coarse_isp.get("isp", "")
+                info.isp = saved.get("isp", "") or (isp_info.get("isp", "") if verified else "")
                 info.country = saved.get("country", "")
-        return info
+                info.city = saved.get("city", "")
+        return info, isp_info, verified
+
+    def _refresh_real_isp_async(self, *, force: bool = False) -> None:
+        if self._disable_bg_io or self.runner.running:
+            return
+        now = time.monotonic()
+        with self._isp_refresh_lock:
+            if self._isp_refresh_in_flight:
+                return
+            if not force and (now - self._isp_last_attempt_ts) < 60.0:
+                return
+            self._isp_refresh_in_flight = True
+            self._isp_last_attempt_ts = now
+        advisory_win = str(self.config_data.get("last_settings", {}).get("advisory_window") or "48h")
+
+        def work() -> None:
+            try:
+                net, isp_info, verified = self._detect_and_store_network(allow_fetch=True)
+                adv = None
+                if verified and isp_info.get("isp"):
+                    adv = self.advisory_client.get_for_isp(isp_info["isp"])
+
+                def _apply(
+                    n: NetworkInfo = net,
+                    isp: dict[str, str] = isp_info,
+                    ok: bool = verified,
+                    a: IspAdvisory | None = adv,
+                ) -> None:
+                    self._current_net = n
+                    if ok:
+                        self._coarse_isp = isp
+                        self._isp_verified_fp = n.net_fp
+                        if a is not None:
+                            self._current_advisory = a
+                            self.insights.set_advisory(a, advisory_win)
+                    self._refresh_networks_ui()
+
+                self._async.post(_apply)
+            finally:
+                with self._isp_refresh_lock:
+                    self._isp_refresh_in_flight = False
+
+        threading.Thread(target=work, daemon=True, name="IspRefresh").start()
 
     def _refresh_networks_ui(self) -> None:
         nets = self.db.list_networks()
         scope = str(self.config_data.get("last_settings", {}).get("network_scope") or "all")
-        self.network_scope.set_networks(nets, self._current_net.net_fp, scope)
+        self.network_scope.set_networks(
+            nets,
+            self._current_net.net_fp,
+            scope,
+            vpn_active=bool(self._connected_label),
+        )
 
     def _on_network_scope_changed(self, scope: str) -> None:
         self.results_model.set_network_scope(scope)
@@ -1826,7 +1948,11 @@ class MainWindow(QMainWindow):
 
     def open_network_manager(self) -> None:
         def redetect() -> list[dict[str, str]]:
-            self._current_net = self._detect_and_store_network()
+            net, isp_info, verified = self._detect_and_store_network(allow_fetch=True)
+            self._current_net = net
+            if verified:
+                self._coarse_isp = isp_info
+                self._isp_verified_fp = net.net_fp
             self._refresh_networks_ui()
             return self.db.list_networks()
 
@@ -1862,9 +1988,9 @@ class MainWindow(QMainWindow):
             try:
                 self.locations_mgr.download()
                 locs = self.locations_mgr.load_locations()
-                self._async.invoke.emit(lambda: self._on_locations_updated(locs, None))
+                self._async.post(lambda: self._on_locations_updated(locs, None))
             except Exception as exc:
-                self._async.invoke.emit(lambda e=exc: self._on_locations_updated(None, str(e)))
+                self._async.post(lambda e=exc: self._on_locations_updated(None, str(e)))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -1889,19 +2015,21 @@ class MainWindow(QMainWindow):
             self.show_toast(t("set_cli_path"), "warn")
             return
 
+        locs_snap = list(self.locations)
+
         def work() -> None:
             favs, err = self.backend.read_favourites()
             if err:
-                self._async.invoke.emit(lambda: self.show_toast(t("favourites_failed", e=err), "error"))
+                self._async.post(lambda e=err: self.show_toast(t("favourites_failed", e=e), "error"))
                 return
             fav_set = set(favs or [])
             keys = {
                 location_key(l)
-                for l in self.locations
+                for l in locs_snap
                 if (l["city"], l.get("location", "")) in fav_set
                 or any(fc == l["city"] and not fn for fc, fn in fav_set)
             }
-            self._async.invoke.emit(lambda: self._apply_favourites(keys))
+            self._async.post(lambda k=keys: self._apply_favourites(k))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -1916,19 +2044,21 @@ class MainWindow(QMainWindow):
             self.show_toast(t("set_cli_path"), "warn")
             return
 
+        locs_snap = list(self.locations)
+
         def work() -> None:
             favs, err = self.backend.read_favourites()
             if err:
-                self._async.invoke.emit(lambda: self.show_toast(t("favourites_failed", e=err), "error"))
+                self._async.post(lambda e=err: self.show_toast(t("favourites_failed", e=e), "error"))
                 return
             fav_set = set(favs or [])
             matched = [
                 l
-                for l in self.locations
+                for l in locs_snap
                 if (l["city"], l.get("location", "")) in fav_set
                 or any(fc == l["city"] and not fn for fc, fn in fav_set)
             ]
-            self._async.invoke.emit(lambda: self._merge_ws_favs_into_starred(matched))
+            self._async.post(lambda m=matched: self._merge_ws_favs_into_starred(m))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -1964,7 +2094,7 @@ class MainWindow(QMainWindow):
 
         def work() -> None:
             ok, _ = self.backend.set_firewall(target)
-            self._async.invoke.emit(lambda: self._on_firewall_toggled(ok, target))
+            self._async.post(lambda: self._on_firewall_toggled(ok, target))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -1978,7 +2108,7 @@ class MainWindow(QMainWindow):
     def rotate_ip(self) -> None:
         def work() -> None:
             ok, _ = self.backend.rotate_ip()
-            self._async.invoke.emit(
+            self._async.post(
                 lambda: self.show_toast(t("rotate_ip_done" if ok else "rotate_ip_failed"), "success" if ok else "error")
             )
 
@@ -1987,7 +2117,7 @@ class MainWindow(QMainWindow):
     def open_feedback_dialog(self) -> None:
         def submit(extra: dict[str, str], on_done: Callable[[bool, str], None]) -> bool:
             def ui_cb(ok: bool, err: str) -> None:
-                self._async.invoke.emit(
+                self._async.post(
                     lambda: (
                         on_done(ok, err),
                         self.show_toast(t("feedback_sent" if ok else "feedback_failed"), "success" if ok else "warn"),
@@ -2062,44 +2192,66 @@ class MainWindow(QMainWindow):
         if not self.config_data.get("welcome_seen"):
             QTimer.singleShot(250, self.open_welcome_wizard)
 
+        # Snapshot GUI/mutable state on the main thread before spawning StartupBg.
+        cli_text = self.settings_view.entry_cli.text()
+        locs_snap = list(self.locations)
+        favs_snap = set(self.client_favs)
+        install_id = str(self.config_data.get("install_id", ""))
+        diag_opt_in = bool(self.config_data.get("diagnostics_opt_in"))
+        advisory_win = str(self.config_data.get("last_settings", {}).get("advisory_window") or "48h")
+
         def work() -> None:
             dok, dinfo = docker_available()
-            self._async.invoke.emit(lambda: self.settings_view.set_docker_status(dok, dinfo))
+            self._async.post(lambda: self.settings_view.set_docker_status(dok, dinfo))
 
-            if resolve_cli_path(self.settings_view.entry_cli.text()):
+            if resolve_cli_path(cli_text):
                 favs, err = self.backend.read_favourites()
                 if not err and favs:
                     fav_set = set(favs)
                     keys = {
                         location_key(l)
-                        for l in self.locations
+                        for l in locs_snap
                         if (l["city"], l.get("location", "")) in fav_set
                         or any(fc == l["city"] and not fn for fc, fn in fav_set)
                     }
-                    if keys and keys != self.client_favs:
-                        self._async.invoke.emit(lambda: self._set_silent_client_favs(keys))
+                    if keys and keys != favs_snap:
+                        self._async.post(lambda k=keys: self._set_silent_client_favs(k))
 
-            net = self._detect_and_store_network()
-            self._current_net = net
-            self._async.invoke.emit(self._refresh_networks_ui)
+            net, isp_info, verified = self._detect_and_store_network(allow_fetch=True)
+
+            def _apply_net(
+                n: NetworkInfo = net,
+                isp: dict[str, str] = isp_info,
+                ok: bool = verified,
+            ) -> None:
+                self._current_net = n
+                if ok:
+                    self._coarse_isp = isp
+                    self._isp_verified_fp = n.net_fp
+                self._refresh_networks_ui()
+
+            self._async.post(_apply_net)
 
             if self.advisory_client.is_stale():
                 self.advisory_client.fetch_sync()
-            if self._coarse_isp.get("isp"):
-                adv = self.advisory_client.get_for_isp(self._coarse_isp["isp"])
-                self._current_advisory = adv
-                win = str(self.config_data.get("last_settings", {}).get("advisory_window") or "48h")
-                self._async.invoke.emit(lambda: self.insights.set_advisory(adv, win))
+            if verified and isp_info.get("isp"):
+                adv = self.advisory_client.get_for_isp(isp_info["isp"])
+
+                def _apply_adv(a: IspAdvisory | None = adv) -> None:
+                    self._current_advisory = a
+                    self.insights.set_advisory(a, advisory_win)
+
+                self._async.post(_apply_adv)
 
             rel, reason = check_for_update(APP_VERSION)
             if reason == "newer" and rel:
-                self._async.invoke.emit(lambda r=rel: self._handle_discovered_update(r))
+                self._async.post(lambda r=rel: self._handle_discovered_update(r))
 
             self.telemetry.send_async(
                 event="session",
-                client_id=self.config_data.get("install_id", ""),
-                isp_info=self._coarse_isp,
-                opted_in=bool(self.config_data.get("diagnostics_opt_in")),
+                client_id=install_id,
+                isp_info=isp_info if verified else {"country": "", "city": "", "isp": "", "asn": ""},
+                opted_in=diag_opt_in,
             )
 
         threading.Thread(target=work, daemon=True, name="StartupBg").start()
@@ -2107,25 +2259,49 @@ class MainWindow(QMainWindow):
     def _retry_pending_network_ops(self) -> None:
         if self._disable_bg_io:
             return
+        install_id = str(self.config_data.get("install_id", ""))
+        diag_opt_in = bool(self.config_data.get("diagnostics_opt_in"))
+        coarse_isp_snap = dict(self._coarse_isp)
+        isp_verified = bool(self._isp_verified_fp and self._isp_verified_fp == self._current_net.net_fp)
+        check_update = self._pending_update is None
 
         def work() -> None:
+            isp_info = coarse_isp_snap
+            verified = isp_verified
+            if not verified:
+                net, fetched, ok = self._detect_and_store_network(allow_fetch=True)
+                if ok:
+                    isp_info = fetched
+                    verified = True
+
+                    def _apply_net(n: NetworkInfo = net, isp: dict[str, str] = fetched) -> None:
+                        self._current_net = n
+                        self._coarse_isp = isp
+                        self._isp_verified_fp = n.net_fp
+                        self._refresh_networks_ui()
+
+                    self._async.post(_apply_net)
             if self.telemetry.retry_pending and not self.telemetry.sent_session:
                 self.telemetry.send_async(
                     event="session",
-                    client_id=self.config_data.get("install_id", ""),
-                    isp_info=self._coarse_isp,
-                    opted_in=bool(self.config_data.get("diagnostics_opt_in")),
+                    client_id=install_id,
+                    isp_info=isp_info if verified else {"country": "", "city": "", "isp": "", "asn": ""},
+                    opted_in=diag_opt_in,
                 )
             if self.advisory_client.is_stale():
                 self.advisory_client.fetch_sync()
-                if self._coarse_isp.get("isp"):
-                    adv = self.advisory_client.get_for_isp(self._coarse_isp["isp"])
-                    self._current_advisory = adv
-                    self._async.invoke.emit(lambda: self.insights.set_advisory(adv))
-            if self._pending_update is None:
+                if verified and isp_info.get("isp"):
+                    adv = self.advisory_client.get_for_isp(isp_info["isp"])
+
+                    def _apply_adv(a: IspAdvisory | None = adv) -> None:
+                        self._current_advisory = a
+                        self.insights.set_advisory(a)
+
+                    self._async.post(_apply_adv)
+            if check_update:
                 rel, reason = check_for_update(APP_VERSION)
                 if reason == "newer" and rel:
-                    self._async.invoke.emit(lambda r=rel: self._handle_discovered_update(r))
+                    self._async.post(lambda r=rel: self._handle_discovered_update(r))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -2160,7 +2336,7 @@ class MainWindow(QMainWindow):
 
         def check_work() -> None:
             rel, reason = check_for_update(APP_VERSION)
-            self._async.invoke.emit(lambda: self._on_manual_update_checked(rel, reason))
+            self._async.post(lambda: self._on_manual_update_checked(rel, reason))
 
         threading.Thread(target=check_work, daemon=True).start()
 
@@ -2376,39 +2552,33 @@ class MainWindow(QMainWindow):
                             tooltip=t("update_available", v=tag),
                         )
 
-            self._async.invoke.emit(_ui)
+            self._async.post(_ui)
 
         def dl_work() -> None:
-            import tempfile
+            def _verify_ui() -> None:
+                if self._active_update_dlg is not None:
+                    self._active_update_dlg.set_verifying()
+                self.nav.set_update_capsule(
+                    t("update_capsule_verifying", v=tag),
+                    state="downloading",
+                    progress=1.0,
+                    tooltip=t("update_verifying_sha"),
+                )
 
-            dest = Path(tempfile.gettempdir()) / asset_name
-            ok = download_asset(asset_url, dest, on_progress=on_prog)
-            if ok and sums_url:
-                def _verify_ui() -> None:
-                    if self._active_update_dlg is not None:
-                        self._active_update_dlg.set_verifying()
-                    self.nav.set_update_capsule(
-                        t("update_capsule_verifying", v=tag),
-                        state="downloading",
-                        progress=1.0,
-                        tooltip=t("update_verifying_sha"),
-                    )
-
-                self._async.invoke.emit(_verify_ui)
-                sums_path = Path(tempfile.gettempdir()) / f"SHA256SUMS_{tag}.txt"
-                if download_asset(sums_url, sums_path, timeout=20.0):
-                    mapping = parse_sha256sums(sums_path.read_text(encoding="utf-8", errors="replace"))
-                    expected = mapping.get(asset_name)
-                    if expected and not verify_sha256(dest, expected):
-                        ok = False
-                        dest.unlink(missing_ok=True)
-            self._async.invoke.emit(lambda: self._on_update_downloaded(ok, dest, tag))
+            ok, dest, _err = download_and_verify_release_asset(
+                asset_name,
+                asset_url,
+                sums_url,
+                on_progress=on_prog,
+                on_verifying=lambda: self._async.post(_verify_ui),
+            )
+            self._async.post(lambda: self._on_update_downloaded(ok, dest, tag))
 
         threading.Thread(target=dl_work, daemon=True).start()
 
-    def _on_update_downloaded(self, ok: bool, dest: Path, tag: str) -> None:
+    def _on_update_downloaded(self, ok: bool, dest: Path | None, tag: str) -> None:
         self._update_downloading = False
-        if not ok:
+        if not ok or dest is None:
             self.nav.set_update_capsule(
                 t("update_pill_version", v=tag),
                 state="available",

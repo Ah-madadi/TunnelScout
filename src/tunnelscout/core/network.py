@@ -11,6 +11,7 @@ import re
 import socket
 import struct
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.request
@@ -182,7 +183,7 @@ def _linux_physical_network(
                 continue
             metric = int(metric_s)
             raw_gw = bytes.fromhex(gw_hex)
-            gw_ip = socket.inet_ntoa(raw_gw[::-1]) if os.sys.byteorder == "little" else socket.inet_ntoa(raw_gw)
+            gw_ip = socket.inet_ntoa(raw_gw[::-1]) if sys.byteorder == "little" else socket.inet_ntoa(raw_gw)
         except Exception:
             continue
         candidates.append((metric, iface, gw_ip))
@@ -478,20 +479,49 @@ def measure_tunnel_quality(
     return {"ok": False, "mbps": None, "ttfb_ms": None, "error": fallback["error"] or err_msg}
 
 
+def _format_asn(raw: Any) -> str:
+    val = str(raw or "").strip()
+    if not val:
+        return ""
+    if val.isdigit():
+        return f"AS{val}"
+    m = re.match(r"^(AS\d+)\b", val, re.I)
+    return m.group(1).upper() if m else val
+
+
+def is_vpn_active_or_transitioning(status_raw: str) -> bool:
+    """Return True unless Windscribe CLI explicitly reports a clean Disconnected state."""
+    from tunnelscout.core import diagnostics as diag
+
+    raw = (status_raw or "").strip()
+    if not raw:
+        return True
+    parsed = diag.parse_cli_status(raw)
+    if parsed.get("connected") or parsed.get("transient"):
+        return True
+    return not bool(parsed.get("explicit_disconnected"))
+
+
 def fetch_coarse_isp_info(timeout: float = 3.0) -> dict[str, str]:
-    """Best-effort pre-VPN lookup of coarse country, city and ISP/ASN name only (never raw IP)."""
+    """Best-effort pre-VPN lookup of coarse country, city, ISP and ASN only (never raw IP)."""
     headers = {"User-Agent": f"{APP_NAME}/{APP_VERSION}"}
     endpoints = (
-        (
-            "http://ip-api.com/json/?fields=status,country,city,isp,as",
-            lambda d: (d.get("country", ""), d.get("city", ""), d.get("isp", "") or d.get("as", "")),
-        ),
         (
             "https://ipwho.is/",
             lambda d: (
                 d.get("country", ""),
                 d.get("city", ""),
                 (d.get("connection") or {}).get("isp", "") or (d.get("connection") or {}).get("org", ""),
+                _format_asn((d.get("connection") or {}).get("asn", "")),
+            ),
+        ),
+        (
+            "http://ip-api.com/json/?fields=status,country,city,isp,as",
+            lambda d: (
+                d.get("country", ""),
+                d.get("city", ""),
+                d.get("isp", "") or d.get("as", ""),
+                _format_asn(d.get("as", "")),
             ),
         ),
     )
@@ -501,13 +531,42 @@ def fetch_coarse_isp_info(timeout: float = 3.0) -> dict[str, str]:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 data = json.loads(resp.read(8192).decode("utf-8", errors="replace"))
             if isinstance(data, dict):
-                country, city, isp = extractor(data)
+                country, city, isp, asn = extractor(data)
                 if country or city or isp:
                     return {
                         "country": str(country or "").strip(),
                         "city": str(city or "").strip(),
                         "isp": str(isp or "").strip(),
+                        "asn": str(asn or "").strip(),
                     }
         except Exception:
             continue
-    return {"country": "", "city": "", "isp": ""}
+    return {"country": "", "city": "", "isp": "", "asn": ""}
+
+
+def fetch_isp_if_vpn_disconnected(
+    probe_status_fn: Callable[[], str],
+    *,
+    is_busy_fn: Callable[[], bool] | None = None,
+    fetch_fn: Callable[[float], dict[str, str]] | None = None,
+    timeout: float = 3.0,
+) -> dict[str, str] | None:
+    """Query coarse real ISP only when VPN explicitly reports Disconnected before AND after."""
+    if is_busy_fn is not None and is_busy_fn():
+        return None
+    if is_vpn_active_or_transitioning(probe_status_fn()):
+        return None
+    fetcher = fetch_fn or fetch_coarse_isp_info
+    info = fetcher(timeout)
+    if is_busy_fn is not None and is_busy_fn():
+        return None
+    if is_vpn_active_or_transitioning(probe_status_fn()):
+        return None
+    if not (info and (info.get("isp") or info.get("country") or info.get("city"))):
+        return None
+    return {
+        "country": str(info.get("country") or "").strip(),
+        "city": str(info.get("city") or "").strip(),
+        "isp": str(info.get("isp") or "").strip(),
+        "asn": str(info.get("asn") or "").strip(),
+    }

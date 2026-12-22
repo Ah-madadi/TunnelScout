@@ -21,6 +21,8 @@ const EVENTS = new Set(["run_finished", "quick_find", "tk_error", "session", "fe
 const ALLOWED_PROTOS = new Set(["wireguard", "ikev2", "udp", "tcp", "stealth", "wstunnel"]);
 const RETENTION_SECONDS = 90 * 24 * 3600;
 const MAX_READ = 500;
+const EVENTS_MAX_LIST_PAGES = 5;
+const EVENTS_MAX_GETS = 40; // stay under Cloudflare Free-plan 50-subrequest cap (list + get)
 const ADVISORY_CACHE_KEY = "advisory:snapshot:v1";
 const ADVISORY_TTL_MS = 15 * 60 * 1000;
 const ADVISORY_MIN_TRIED = 5;
@@ -253,6 +255,7 @@ export function cleanPayload(raw) {
     city: asLine(raw?.city, 60),
     clientId: asLine(raw?.client_id, 64),
     isp: asLine(raw?.isp, 80),
+    asn: asLine(raw?.asn, 32),
     routes: routeRows(raw?.route_yields),
     log: asText(raw?.log_excerpt, MAX_LOG),
     extra: cleanedExtra,
@@ -263,7 +266,8 @@ export function summarise(payload) {
   const lines = [`${payload.app} ${payload.version} · ${payload.event}`];
   if (payload.os) lines.push(`OS: ${payload.os}`);
   const place = [payload.country, payload.city].filter(Boolean).join(" · ");
-  const where = [place, payload.isp].filter(Boolean).join(" / ");
+  const ispPart = [payload.isp, payload.asn].filter(Boolean).join(" ");
+  const where = [place, ispPart].filter(Boolean).join(" / ");
   if (where) lines.push(`Location / ISP: ${where}`);
   if (payload.clientId) lines.push(`Client: ${payload.clientId}`);
   if (payload.routes.length) {
@@ -294,6 +298,7 @@ export function kvRecord(payload, now = new Date()) {
     country: payload.country,
     city: payload.city,
     isp: payload.isp,
+    asn: payload.asn,
     client: payload.clientId,
     routes: payload.routes,
     extra: payload.extra,
@@ -302,26 +307,41 @@ export function kvRecord(payload, now = new Date()) {
 
 export function buildAdvisoryMetadata(rec) {
   const base = { event: rec.event, client: rec.client, ts: rec.ts };
+  const encoder = new TextEncoder();
+  const byteLen = (obj) => encoder.encode(JSON.stringify(obj)).length;
+  const attachDigest = (meta, allRoutesIncluded) => {
+    if (rec.event === "feedback" || rec.event === "tk_error" || !allRoutesIncluded) return meta;
+    const d = { v: asLine(rec.version, 24), os: asLine(rec.os, 40), full: true };
+    if (rec.country && !meta.adv?.c) d.c = asLine(rec.country, 24);
+    if (rec.isp && !meta.adv?.isp) d.isp = asLine(rec.isp, 60);
+    const withDigest = { ...meta, d };
+    return byteLen(withDigest) <= ADVISORY_META_MAX_BYTES ? withDigest : meta;
+  };
+
   const client = String(rec.client || "").trim();
   const isp = asLine(rec.isp, 60);
-  if (!isp || !client || client.startsWith("ts-livetest")) return base;
+  const recRoutes = Array.isArray(rec.routes) ? rec.routes : [];
+  if (!isp || !client || client.startsWith("ts-livetest")) {
+    return attachDigest(base, recRoutes.length === 0);
+  }
   const routes = [];
-  for (const row of rec.routes || []) {
+  for (const row of recRoutes) {
     const pp = parseProtoPort(row?.route);
     if (!pp) continue;
     const tried = asCount(row?.tried);
     if (tried <= 0) continue;
     const ok = Math.min(tried, asCount(row?.ok));
-    routes.push([`${pp.proto}:${pp.port}`, tried, ok]);
+    const connected = Math.min(tried, asCount(row?.connected));
+    routes.push([`${pp.proto}:${pp.port}`, tried, ok, connected]);
     if (routes.length >= MAX_ROUTES) break;
   }
-  if (!routes.length) return base;
+  if (!routes.length) return attachDigest(base, recRoutes.length === 0);
   const country = asLine(rec.country, 24);
-  const encoder = new TextEncoder();
+  const origRouteCount = recRoutes.length;
   while (routes.length) {
     const candidate = { ...base, adv: { isp, c: country, r: routes } };
-    if (encoder.encode(JSON.stringify(candidate)).length <= ADVISORY_META_MAX_BYTES) {
-      return candidate;
+    if (byteLen(candidate) <= ADVISORY_META_MAX_BYTES) {
+      return attachDigest(candidate, routes.length === origRouteCount);
     }
     routes.pop();
   }
@@ -402,33 +422,64 @@ export async function readAdvisoryEvents(env, { days = 7, maxLegacyGets = ADVISO
   return out;
 }
 
-export async function readEvents(env, { days = 7, event = "", limit = MAX_READ } = {}) {
+export async function readEvents(env, { days = 7, event = "", limit = MAX_READ, maxGets = EVENTS_MAX_GETS } = {}) {
   const span = Math.min(Math.max(Number(days) || 7, 1), 90);
   const cutoff = new Date(Date.now() - span * 86400000).toISOString();
   const cap = Math.min(Math.max(Number(limit) || MAX_READ, 1), MAX_READ);
-  const matched = [];
+  const getCap = Math.max(0, Number(maxGets) || 0);
+  const out = [];
+  const needGet = [];
+  let listCalls = 0;
   let cursor;
-  for (let page = 0; page < 20; page++) {
+  for (let page = 0; page < EVENTS_MAX_LIST_PAGES; page++) {
     const list = await env.TELEMETRY_KV.list({ prefix: "e:", cursor, limit: 1000 });
+    listCalls += 1;
     for (const key of list.keys) {
       const meta = key.metadata || {};
       const ts = String(meta.ts || "");
       if (ts < cutoff) continue;
       if (event && meta.event !== event) continue;
-      matched.push({ name: key.name, ts });
+      if (meta.d && typeof meta.d === "object" && meta.d.full === true && meta.event !== "feedback" && meta.event !== "tk_error") {
+        out.push({
+          ts,
+          event: meta.event || "session",
+          version: meta.d.v || "?",
+          os: meta.d.os || "",
+          country: meta.adv?.c || meta.d.c || "",
+          isp: meta.adv?.isp || meta.d.isp || "",
+          client: meta.client || "",
+          routes: Array.isArray(meta.adv?.r)
+            ? meta.adv.r
+                .filter((row) => Array.isArray(row) && row.length >= 3)
+                .map(([route, tried, ok, connected = 0]) => ({ route, tried, connected, ok }))
+            : [],
+          extra: {},
+        });
+      } else {
+        needGet.push({ name: key.name, ts });
+      }
     }
     if (list.list_complete) break;
     cursor = list.cursor;
   }
-  matched.sort((a, b) => b.ts.localeCompare(a.ts));
-  const out = [];
-  for (const item of matched.slice(0, cap)) {
-    const raw = await env.TELEMETRY_KV.get(item.name);
-    if (!raw) continue;
-    out.push(JSON.parse(raw));
+  needGet.sort((a, b) => b.ts.localeCompare(a.ts));
+  const remainingGets = Math.max(0, Math.min(cap, Math.max(0, getCap - listCalls)));
+  const toFetch = needGet.slice(0, remainingGets);
+  const BATCH = 8;
+  for (let i = 0; i < toFetch.length; i += BATCH) {
+    const raws = await Promise.all(toFetch.slice(i, i + BATCH).map((item) => env.TELEMETRY_KV.get(item.name)));
+    for (const raw of raws) {
+      if (!raw) continue;
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object") out.push(parsed);
+      } catch {
+        // skip corrupted record
+      }
+    }
   }
   out.sort((x, y) => (x.ts < y.ts ? 1 : -1));
-  return out;
+  return out.slice(0, cap);
 }
 
 async function telegram(env, method, body) {

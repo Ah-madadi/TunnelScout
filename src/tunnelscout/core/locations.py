@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime
 import json
 import os
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, Callable
@@ -68,14 +69,14 @@ class LocationManager:
         if self._fetcher is not None:
             raw = self._fetcher(url)
         else:
-            req = urllib.request.Request(
-                url,
-                headers={
-                    "User-Agent": f"{APP_NAME}/{APP_VERSION}",
-                    "Accept": "application/json",
-                    "Authorization": "Bearer 1234",
-                },
-            )
+            headers = {
+                "User-Agent": f"{APP_NAME}/{APP_VERSION}",
+                "Accept": "application/json",
+            }
+            parsed = urllib.parse.urlsplit(url)
+            if parsed.scheme == "https" and parsed.hostname == "api.windscribe.com":
+                headers["Authorization"] = "Bearer 1234"
+            req = urllib.request.Request(url, headers=headers)
             with urllib.request.urlopen(req, timeout=20) as resp:
                 raw = resp.read(LOCATIONS_MAX_BYTES + 1)
         if len(raw) > LOCATIONS_MAX_BYTES:

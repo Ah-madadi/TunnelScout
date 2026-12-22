@@ -10,6 +10,7 @@ import {
   normalizeIspKey,
   parseProtoPort,
   readAdvisoryEvents,
+  readEvents,
   routeRows,
   summarise,
 } from "./worker.mjs";
@@ -23,6 +24,7 @@ const sample = {
   city: "Tehran",
   client_id: "6f3a91c2",
   isp: "Irancell",
+  asn: "AS44244",
   route_yields: {
     "stealth:443": { tried: 12, connected: 12, ok: 9 },
     "tcp:443": { tried: 8, connected: 8, ok: 5 },
@@ -39,7 +41,7 @@ assert.deepEqual(payload.extra, { ok: 9, fail: 1, kept: true });
 
 const summary = summarise(payload);
 assert.match(summary, /TunnelScout 1\.8\.0 · run_finished/);
-assert.match(summary, /Location \/ ISP: IR · Tehran \/ Irancell/);
+assert.match(summary, /Location \/ ISP: IR · Tehran \/ Irancell AS44244/);
 assert.match(summary, /Client: 6f3a91c2/);
 assert.match(summary, /stealth:443\s+12\/12\/9/);
 assert.match(summary, /kept:\s*yes/);
@@ -48,7 +50,7 @@ assert.match(summary, /log: 0\.0 KB attached/);
 assert.doesNotMatch(summary, /Country \/ ISP/);
 
 const noCity = summarise(cleanPayload({ ...sample, city: "", client_id: "" }));
-assert.match(noCity, /Location \/ ISP: IR \/ Irancell/);
+assert.match(noCity, /Location \/ ISP: IR \/ Irancell AS44244/);
 assert.doesNotMatch(noCity, /Client:/);
 
 // An unknown event is not a free-text field: it falls back rather than reaching the chat as-is.
@@ -62,6 +64,7 @@ const nasty = cleanPayload({
 });
 assert.equal(nasty.isp, "bad isp");
 assert.equal(cleanPayload({ ...sample, city: "c".repeat(200) }).city.length, 60);
+assert.equal(cleanPayload({ ...sample, asn: "AS" + "9".repeat(80) }).asn.length, 32);
 assert.equal(cleanPayload({ ...sample, client_id: "i".repeat(200) }).clientId.length, 64);
 assert.equal(nasty.log.length, 8000, "log excerpt is truncated to 8000 chars");
 
@@ -175,6 +178,7 @@ assert.equal(rec.metadata.event, "run_finished");
 assert.equal(rec.metadata.client, "6f3a91c2");
 const saved = JSON.parse(rec.value);
 assert.equal(saved.version, "1.8.0");
+assert.equal(saved.asn, "AS44244");
 assert.equal(saved.routes.length, 3);
 assert.equal(saved.log, undefined, "log excerpt is not duplicated into KV");
 assert.equal(kvStore.size, 1, "log filter: one key per post");
@@ -402,6 +406,81 @@ const legacyOut = await readAdvisoryEvents({ TELEMETRY_KV: legacyKv }, { days: 7
 assert.equal(legacyGetCalls, 10, "legacy KV.get() calls respect maxLegacyGets cap");
 assert.equal(legacyOut.length, 10);
 assert.ok(legacyFetched.every((k) => /legacy0[0-9]$/.test(k)), "newest legacy keys are prioritized");
+
+// readEvents fast-path & subrequest cap (stays under Free-plan 50 subrequests)
+let eventsListCalls = 0;
+let eventsGetCalls = 0;
+const eventsStore = new Map();
+for (let i = 0; i < 60; i++) {
+  const ts = new Date(Date.now() - i * 60 * 1000).toISOString();
+  const rec = {
+    ts,
+    event: i < 2 ? "run_finished" : "session",
+    version: "2.0.1",
+    os: "Windows-11",
+    country: "Iran",
+    isp: "Irancell",
+    client: `ts-ev-${i}`,
+    routes: i < 2 ? [{ route: "stealth:443", tried: 5, connected: 4, ok: 3 }] : [],
+    extra: {},
+  };
+  eventsStore.set(`e:${ts}:m${i}`, {
+    value: JSON.stringify(rec),
+    metadata: i < 50 ? buildAdvisoryMetadata(rec) : { ts, event: "session", client: rec.client },
+  });
+}
+const eventsKv = {
+  async get(name) {
+    eventsGetCalls += 1;
+    return eventsStore.get(name)?.value ?? null;
+  },
+  async list({ prefix = "", limit = 1000 } = {}) {
+    eventsListCalls += 1;
+    const keys = [...eventsStore.entries()]
+      .filter(([name]) => name.startsWith(prefix))
+      .slice(0, limit)
+      .map(([name, o]) => ({ name, metadata: o.metadata }));
+    return { keys, list_complete: true };
+  },
+};
+const fastEventsOut = await readEvents({ TELEMETRY_KV: eventsKv }, { days: 7 });
+assert.equal(fastEventsOut.length, 60, "metadata records avoid KV.get while legacy records fall back");
+assert.equal(eventsGetCalls, 10, "only the 10 legacy records without digest metadata trigger KV.get");
+assert.ok(eventsListCalls + eventsGetCalls < 50, "total subrequests stay under Free-plan limit");
+const stealthRow = fastEventsOut.find((e) => e.event === "run_finished")?.routes?.[0];
+assert.deepEqual(stealthRow, { route: "stealth:443", tried: 5, connected: 4, ok: 3 });
+
+// Even with 100 legacy-only records, readEvents caps total subrequests under 50
+eventsListCalls = 0;
+eventsGetCalls = 0;
+const allLegacy = new Map();
+for (let i = 0; i < 100; i++) {
+  const ts = new Date(Date.now() - i * 60 * 1000).toISOString();
+  allLegacy.set(`e:${ts}:l${i}`, {
+    value: JSON.stringify({ ts, event: "session", client: `ts-l-${i}` }),
+    metadata: { ts, event: "session", client: `ts-l-${i}` },
+  });
+}
+const cappedOut = await readEvents(
+  {
+    TELEMETRY_KV: {
+      async get(name) {
+        eventsGetCalls += 1;
+        return allLegacy.get(name)?.value ?? null;
+      },
+      async list({ prefix = "", limit = 1000 } = {}) {
+        eventsListCalls += 1;
+        return {
+          keys: [...allLegacy.entries()].filter(([n]) => n.startsWith(prefix)).slice(0, limit).map(([n, o]) => ({ name: n, metadata: o.metadata })),
+          list_complete: true,
+        };
+      },
+    },
+  },
+  { days: 7 },
+);
+assert.equal(cappedOut.length, 39, "legacy gets are capped to maxGets - listCalls (40 - 1)");
+assert.ok(eventsListCalls + eventsGetCalls <= 40, "stays well below 50 subrequest limit");
 
 console.log("selftest ok");
 console.log(summary);

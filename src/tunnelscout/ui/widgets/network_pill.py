@@ -21,6 +21,7 @@ class NetworkScopeWidget(QWidget):
         super().__init__(parent)
         self._palette = palette or THEMES["velvet"]
         self._current_fp = ""
+        self._vpn_active = False
         self._networks: list[dict[str, str]] = []
         self._updating = False
 
@@ -57,9 +58,17 @@ class NetworkScopeWidget(QWidget):
         self._btn_manage.setIcon(vector_icon("sliders", pal.TEXT_2, 15))
         self._btn_manage.setIconSize(QSize(15, 15))
 
-    def set_networks(self, networks: list[dict[str, str]], current_fp: str, selected_scope: str) -> None:
+    def set_networks(
+        self,
+        networks: list[dict[str, str]],
+        current_fp: str,
+        selected_scope: str,
+        *,
+        vpn_active: bool = False,
+    ) -> None:
         self._networks = list(networks)
         self._current_fp = current_fp or ""
+        self._vpn_active = bool(vpn_active)
         self._updating = True
         try:
             self._combo.clear()
@@ -67,7 +76,7 @@ class NetworkScopeWidget(QWidget):
             seen: set[str] = set()
             if self._current_fp:
                 cur_row = next((n for n in self._networks if n["net_fp"] == self._current_fp), None)
-                name = self._display_label(cur_row) if cur_row else t("net_unknown")
+                name = self._display_label(cur_row, vpn_active=self._vpn_active)
                 self._combo.addItem(t("net_this", name=name), self._current_fp)
                 seen.add(self._current_fp)
             for n in self._networks:
@@ -85,13 +94,15 @@ class NetworkScopeWidget(QWidget):
         return str(self._combo.currentData() or "all")
 
     @staticmethod
-    def _display_label(n: dict[str, str] | None) -> str:
+    def _display_label(n: dict[str, str] | None, *, vpn_active: bool = False) -> str:
         if not n:
-            return t("net_unknown")
+            return t("net_unknown_vpn") if vpn_active else t("net_unknown")
         if n.get("label"):
             return n["label"]
         if n.get("isp"):
             return f"{n['isp']} · {n['iface_hint']}" if n.get("iface_hint") else n["isp"]
+        if vpn_active:
+            return t("net_unknown_vpn")
         return n.get("iface_hint") or n.get("net_fp", "")
 
     def _on_idx_changed(self, idx: int) -> None:
@@ -102,4 +113,4 @@ class NetworkScopeWidget(QWidget):
     def retranslate(self) -> None:
         self._combo.setToolTip(t("net_scope_tip"))
         self._btn_manage.setToolTip(t("net_manage_title"))
-        self.set_networks(self._networks, self._current_fp, self.current_scope())
+        self.set_networks(self._networks, self._current_fp, self.current_scope(), vpn_active=self._vpn_active)

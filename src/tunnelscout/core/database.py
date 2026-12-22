@@ -56,6 +56,7 @@ NETWORKS_SCHEMA = """
         net_fp TEXT PRIMARY KEY,
         label TEXT NOT NULL DEFAULT '',
         isp TEXT NOT NULL DEFAULT '',
+        asn TEXT NOT NULL DEFAULT '',
         country TEXT NOT NULL DEFAULT '',
         city TEXT NOT NULL DEFAULT '',
         iface_hint TEXT NOT NULL DEFAULT '',
@@ -107,6 +108,7 @@ class DatabaseManager:
             Path(self.db_file).parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(self.db_file, check_same_thread=False)
         self.cursor = self.conn.cursor()
+        self.cursor.execute("PRAGMA busy_timeout=5000")
         self._init_schema()
 
     def close(self) -> None:
@@ -135,6 +137,10 @@ class DatabaseManager:
                 self._rebuild_with_network_key()
 
             self.cursor.execute(NETWORKS_SCHEMA)
+            net_cols = {r[1] for r in self.cursor.execute("PRAGMA table_info(networks)").fetchall()}
+            if "asn" not in net_cols:
+                self.cursor.execute("ALTER TABLE networks ADD COLUMN asn TEXT NOT NULL DEFAULT ''")
+                self.conn.commit()
             self.cursor.execute(ADVISORY_SCHEMA)
             try:
                 self.cursor.execute("PRAGMA journal_mode=WAL")
@@ -168,9 +174,10 @@ class DatabaseManager:
             except OSError:
                 pass
         cols = ", ".join(COLUMNS)
+        select_cols = ", ".join("COALESCE(net_fp, '')" if c == "net_fp" else c for c in COLUMNS)
         self.cursor.execute("ALTER TABLE tests RENAME TO tests_old")
         self.cursor.execute(TESTS_SCHEMA)
-        self.cursor.execute(f"INSERT INTO tests ({cols}) SELECT {cols} FROM tests_old")
+        self.cursor.execute(f"INSERT INTO tests ({cols}) SELECT {select_cols} FROM tests_old")
         self.cursor.execute("DROP TABLE tests_old")
         self.conn.commit()
 
@@ -399,37 +406,43 @@ class DatabaseManager:
         *,
         label: str | None = None,
         isp: str = "",
+        asn: str = "",
         country: str = "",
         city: str = "",
         iface_hint: str = "",
+        replace_isp: bool = False,
     ) -> None:
         if not net_fp:
             return
         now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         with self.lock:
-            self.cursor.execute("SELECT label, isp, country, city, iface_hint FROM networks WHERE net_fp=?", (net_fp,))
+            self.cursor.execute(
+                "SELECT label, isp, asn, country, city, iface_hint FROM networks WHERE net_fp=?",
+                (net_fp,),
+            )
             existing = self.cursor.fetchone()
             if existing is None:
                 self.cursor.execute(
                     """
-                    INSERT INTO networks (net_fp, label, isp, country, city, iface_hint, first_seen, last_seen)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO networks (net_fp, label, isp, asn, country, city, iface_hint, first_seen, last_seen)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (net_fp, label or "", isp, country, city, iface_hint, now, now),
+                    (net_fp, label or "", isp, asn, country, city, iface_hint, now, now),
                 )
             else:
-                cur_label, cur_isp, cur_country, cur_city, cur_iface = existing
+                cur_label, cur_isp, cur_asn, cur_country, cur_city, cur_iface = existing
                 self.cursor.execute(
                     """
                     UPDATE networks
-                    SET label=?, isp=?, country=?, city=?, iface_hint=?, last_seen=?
+                    SET label=?, isp=?, asn=?, country=?, city=?, iface_hint=?, last_seen=?
                     WHERE net_fp=?
                     """,
                     (
                         cur_label if label is None else label,
-                        isp or cur_isp,
-                        country or cur_country,
-                        city or cur_city,
+                        isp if replace_isp else (isp or cur_isp),
+                        asn if replace_isp else (asn or cur_asn),
+                        country if replace_isp else (country or cur_country),
+                        city if replace_isp else (city or cur_city),
                         iface_hint or cur_iface,
                         now,
                         net_fp,
@@ -447,7 +460,7 @@ class DatabaseManager:
             return None
         with self.lock:
             self.cursor.execute(
-                "SELECT net_fp, label, isp, country, city, iface_hint, first_seen, last_seen "
+                "SELECT net_fp, label, isp, asn, country, city, iface_hint, first_seen, last_seen "
                 "FROM networks WHERE net_fp=?",
                 (net_fp,),
             )
@@ -458,17 +471,18 @@ class DatabaseManager:
                 "net_fp": row[0],
                 "label": row[1],
                 "isp": row[2],
-                "country": row[3],
-                "city": row[4],
-                "iface_hint": row[5],
-                "first_seen": row[6],
-                "last_seen": row[7],
+                "asn": row[3],
+                "country": row[4],
+                "city": row[5],
+                "iface_hint": row[6],
+                "first_seen": row[7],
+                "last_seen": row[8],
             }
 
     def list_networks(self) -> list[dict[str, str]]:
         with self.lock:
             self.cursor.execute(
-                "SELECT net_fp, label, isp, country, city, iface_hint, first_seen, last_seen "
+                "SELECT net_fp, label, isp, asn, country, city, iface_hint, first_seen, last_seen "
                 "FROM networks ORDER BY last_seen DESC"
             )
             return [
@@ -476,11 +490,12 @@ class DatabaseManager:
                     "net_fp": r[0],
                     "label": r[1],
                     "isp": r[2],
-                    "country": r[3],
-                    "city": r[4],
-                    "iface_hint": r[5],
-                    "first_seen": r[6],
-                    "last_seen": r[7],
+                    "asn": r[3],
+                    "country": r[4],
+                    "city": r[5],
+                    "iface_hint": r[6],
+                    "first_seen": r[7],
+                    "last_seen": r[8],
                 }
                 for r in self.cursor.fetchall()
             ]

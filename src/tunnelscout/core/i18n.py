@@ -304,6 +304,7 @@ STRINGS: dict[str, dict[str, str]] = {
     "net_all": {"en": "All networks", "fa": "همهٔ شبکه‌ها", "ru": "Все сети"},
     "net_this": {"en": "This network: {name}", "fa": "این شبکه: {name}", "ru": "Эта сеть: {name}"},
     "net_unknown": {"en": "Current network", "fa": "شبکهٔ فعلی", "ru": "Текущая сеть"},
+    "net_unknown_vpn": {"en": "Unknown (VPN active)", "fa": "نامشخص (VPN فعال است)", "ru": "Неизвестно (VPN активен)"},
     "net_manage_title": {"en": "Networks & ISP identity", "fa": "مدیریت شبکه‌ها و اپراتور", "ru": "Сети и провайдеры"},
     "net_manage_hint": {
         "en": "TunnelScout identifies your physical network interface & router without location permissions or console popups. Rename networks below for clarity.",

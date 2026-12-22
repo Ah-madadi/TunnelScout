@@ -9,6 +9,7 @@ import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -268,6 +269,49 @@ def download_asset(
         return False
 
 
+def download_and_verify_release_asset(
+    asset_name: str,
+    asset_url: str,
+    sums_url: str | None,
+    *,
+    on_progress: Callable[[int, int], None] | None = None,
+    on_verifying: Callable[[], None] | None = None,
+    fetcher: Callable[[str, float], bytes] | None = None,
+) -> tuple[bool, Path | None, str]:
+    """Download a release asset into a private temp dir and fail-closed on SHA-256 verification."""
+    safe_name = Path(str(asset_name or "")).name
+    if not safe_name or safe_name in (".", "..") or not asset_url:
+        return False, None, "invalid asset"
+    if not sums_url:
+        return False, None, "missing checksums"
+
+    stage_dir = Path(tempfile.mkdtemp(prefix="tunnelscout_upd_"))
+    dest = stage_dir / safe_name
+    sums_path = stage_dir / "SHA256SUMS.txt"
+    ok = False
+    try:
+        if not download_asset(asset_url, dest, fetcher=fetcher, on_progress=on_progress):
+            return False, None, "download failed"
+        if on_verifying is not None:
+            on_verifying()
+        if not download_asset(sums_url, sums_path, timeout=20.0, fetcher=fetcher):
+            return False, None, "checksums download failed"
+        mapping = parse_sha256sums(sums_path.read_text(encoding="utf-8", errors="replace"))
+        expected = mapping.get(safe_name)
+        if not expected:
+            return False, None, "missing checksum entry"
+        if not verify_sha256(dest, expected):
+            return False, None, "checksum mismatch"
+        ok = True
+        return True, dest, ""
+    except OSError as exc:
+        return False, None, str(exc)
+    finally:
+        sums_path.unlink(missing_ok=True)
+        if not ok:
+            shutil.rmtree(stage_dir, ignore_errors=True)
+
+
 def safe_extract_zip(zip_path: Path | str, dest_dir: Path | str) -> bool:
     """Safely extract a zip archive preventing zip-slip path traversal."""
     dest = Path(dest_dir)
@@ -279,9 +323,10 @@ def safe_extract_zip(zip_path: Path | str, dest_dir: Path | str) -> bool:
             if not names or not all(_is_safe_member(n) for n in names):
                 return False
             dest.mkdir(parents=True, exist_ok=True)
+            dest_root = dest.resolve()
             for info in zf.infolist():
                 out = (dest / info.filename).resolve()
-                if not str(out).startswith(str(dest.resolve())):
+                if not out.is_relative_to(dest_root):
                     return False
                 if info.is_dir():
                     out.mkdir(parents=True, exist_ok=True)
@@ -358,7 +403,7 @@ def apply_downloaded_update(
             return False, "invalid zip"
         # Handle either TunnelScout/... (onedir) or flat TunnelScout.exe
         payload_dir = stage_dir / "TunnelScout" if (stage_dir / "TunnelScout" / "TunnelScout.exe").is_file() else stage_dir
-        script = _write_windows_dir_swap_script(payload_dir, app_dir, relaunch=relaunch)
+        script = _write_windows_dir_swap_script(payload_dir, app_dir, relaunch=relaunch, cleanup_dir=stage_dir)
         if not script:
             return False, "could not write swap script"
         flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -410,7 +455,12 @@ def apply_downloaded_update(
     return False, "unsupported install kind"
 
 
-def _write_windows_dir_swap_script(payload_dir: Path, app_dir: Path, relaunch: bool = True) -> Path | None:
+def _write_windows_dir_swap_script(
+    payload_dir: Path,
+    app_dir: Path,
+    relaunch: bool = True,
+    cleanup_dir: Path | None = None,
+) -> Path | None:
     pid = os.getpid()
     script = Path(tempfile.gettempdir()) / f"tunnelscout_update_{pid}.cmd"
     target_exe = app_dir / "TunnelScout.exe"
@@ -426,6 +476,8 @@ def _write_windows_dir_swap_script(payload_dir: Path, app_dir: Path, relaunch: b
         'robocopy "%SRC%" "%DST%" /E /IS /IT /R:10 /W:1 >nul 2>&1',
         'rmdir /S /Q "%SRC%" >nul 2>&1',
     ]
+    if cleanup_dir is not None and cleanup_dir.resolve() != payload_dir.resolve():
+        lines.append(f'rmdir /S /Q "{cleanup_dir}" >nul 2>&1')
     if relaunch:
         lines.append(f'start "" "{target_exe}"')
     lines.append('(goto) 2>nul & del "%~f0"')
@@ -440,20 +492,25 @@ def _write_macos_dmg_swap_script(dmg_path: Path, target_bundle: Path, relaunch: 
     pid = os.getpid()
     script = Path(tempfile.gettempdir()) / f"tunnelscout_update_{pid}.sh"
     mnt = Path(tempfile.mkdtemp(prefix="ts_dmg_"))
+    q_dmg = shlex.quote(str(dmg_path))
+    q_target = shlex.quote(str(target_bundle))
+    q_old = shlex.quote(f"{target_bundle}.old")
+    q_mnt = shlex.quote(str(mnt))
+    q_script = shlex.quote(str(script))
     lines = [
         "#!/bin/sh",
-        f'while kill -0 {pid} 2>/dev/null; do sleep 0.4; done',
-        f'hdiutil attach "{dmg_path}" -mountpoint "{mnt}" -nobrowse -quiet || exit 1',
-        f'SRC_APP=$(find "{mnt}" -maxdepth 2 -name "*.app" | head -n 1)',
+        f"while kill -0 {pid} 2>/dev/null; do sleep 0.4; done",
+        f"hdiutil attach {q_dmg} -mountpoint {q_mnt} -nobrowse -quiet || exit 1",
+        f'SRC_APP=$(find {q_mnt} -maxdepth 2 -name "*.app" | head -n 1)',
         'if [ -n "$SRC_APP" ]; then',
-        f'  rm -rf "{target_bundle}.old" && mv "{target_bundle}" "{target_bundle}.old" && ditto "$SRC_APP" "{target_bundle}" && rm -rf "{target_bundle}.old"',
+        f'  rm -rf {q_old} && mv {q_target} {q_old} && ditto "$SRC_APP" {q_target} && rm -rf {q_old}',
         "fi",
-        f'hdiutil detach "{mnt}" -quiet || true',
-        f'rmdir "{mnt}" 2>/dev/null || true',
+        f"hdiutil detach {q_mnt} -quiet || true",
+        f"rmdir {q_mnt} 2>/dev/null || true",
     ]
     if relaunch:
-        lines.append(f'open -n "{target_bundle}"')
-    lines.append(f'rm -f "{script}"')
+        lines.append(f"open -n {q_target}")
+    lines.append(f"rm -f {q_script}")
     script.write_text("\n".join(lines) + "\n", encoding="utf-8")
     os.chmod(script, 0o755)
     return script
@@ -518,6 +575,7 @@ __all__ = [
     "check_for_update",
     "close_other_windows_instances",
     "detect_install_kind",
+    "download_and_verify_release_asset",
     "download_asset",
     "fetch_latest",
     "find_checksums_url",

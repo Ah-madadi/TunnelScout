@@ -13,12 +13,12 @@ cleanup() {
 trap cleanup EXIT
 
 if [ -n "${WINDSCRIBE_USERNAME:-}" ] && [ -n "${WINDSCRIBE_PASSWORD:-}" ]; then
-  expect -c "
+  expect -c '
     spawn windscribe-cli login
-    expect \"Username:\" { send \"${WINDSCRIBE_USERNAME}\r\" }
-    expect \"Password:\" { send \"${WINDSCRIBE_PASSWORD}\r\" }
+    expect "Username:" { send -- "$env(WINDSCRIBE_USERNAME)\r" }
+    expect "Password:" { send -- "$env(WINDSCRIBE_PASSWORD)\r" }
     expect eof
-  " >/dev/null 2>&1 || true
+  ' >/dev/null 2>&1 || true
 fi
 
 START_TS=$(date +%s.%N)
@@ -28,7 +28,7 @@ if ! timeout "$((TIMEOUT + 10))" windscribe-cli connect -n "$TARGET" "${PROTO}:$
   exit 0
 fi
 
-if PING_OUT=$(ping -c 4 -W 2 "$PING_HOST" 2>/dev/null); then
+if PING_OUT=$(ping -c 4 -W 2 -- "$PING_HOST" 2>/dev/null); then
   AVG=$(printf "%s\n" "$PING_OUT" | awk -F'/' '/rtt|round-trip/ {print $5}')
   LOSS=$(printf "%s\n" "$PING_OUT" | grep -oE '[0-9]+(\.[0-9]+)?% packet loss' | grep -oE '^[0-9]+(\.[0-9]+)?' || echo "0")
   END_TS=$(date +%s.%N)
