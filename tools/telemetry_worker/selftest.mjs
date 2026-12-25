@@ -582,6 +582,23 @@ assert.equal(singleConnectHits.length, 2);
 assert.equal(singleConnectHits.find((s) => s.server === "Boston")?.country, "US East");
 assert.equal(singleConnectHits.find((s) => s.server === "Istanbul")?.country, "Turkey");
 
+// Em-dash node names emitted by runner.py (_loc_name: "Vienna — Couch of Freud") must be preserved
+const emDashHits = extractServerHitsFromLog(
+  [
+    "2026-12-25 19:00:01 [HEADER] [1/20] Vienna (Austria) via ikev2:500",
+    "2026-12-25 19:00:05 [SUCCESS] Connected to Vienna — Couch of Freud via ikev2:500 in 4.10s",
+    "2026-12-25 19:00:08 [INFO] Ping avg 181 ms (min 150 / max 210), loss 0%",
+    "2026-12-25 19:01:01 [HEADER] Connecting to Vienna — Hofburg (Austria) via ikev2:500",
+    "2026-12-25 19:01:05 [SUCCESS] Connected to Vienna — Hofburg (Austria) via ikev2:500 in 5.02s",
+    "2026-12-25 19:01:08 [INFO] Ping avg 324 ms (min 300 / max 360), loss 0%",
+  ].join("\n"),
+);
+assert.equal(emDashHits.length, 2, "both exact Vienna nodes must be preserved distinctly");
+assert.equal(emDashHits[0].server, "Vienna - Couch of Freud");
+assert.equal(emDashHits[0].country, "Austria");
+assert.equal(emDashHits[1].server, "Vienna - Hofburg");
+assert.equal(emDashHits[1].country, "Austria");
+
 async function signTelegramInitData(pairs, botToken) {
   const sorted = [...pairs].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
   const checkStr = sorted.map(([k, v]) => `${k}=${v}`).join("\n");

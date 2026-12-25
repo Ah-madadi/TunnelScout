@@ -26,7 +26,7 @@ const RETENTION_SECONDS = 90 * 24 * 3600;
 const MAX_READ = 500;
 const EVENTS_MAX_LIST_PAGES = 5;
 const EVENTS_MAX_GETS = 40; // stay under Cloudflare Free-plan 50-subrequest cap (list + get)
-const ADVISORY_CACHE_KEY = "advisory:snapshot:v4";
+const ADVISORY_CACHE_KEY = "advisory:snapshot:v5";
 const ADVISORY_TTL_MS = 15 * 60 * 1000;
 const ADVISORY_MIN_TRIED = 5;
 const ADVISORY_MIN_CLIENTS = 2;
@@ -132,7 +132,7 @@ export function isDatacenterIsp(ispKey) {
 }
 
 export function cleanServerLabel(raw, limit = 56) {
-  const cleaned = asLine(raw, limit);
+  const cleaned = asLine(raw, limit).replace(/\s*[\u2013\u2014]\s*/g, " - ").replace(/\s+/g, " ").trim().slice(0, limit);
   if (!cleaned) return "";
   if (/\b\d{1,3}(?:\.\d{1,3}){3}\b/.test(cleaned) || /<user>|<home>/i.test(cleaned)) return "";
   if (!/^[A-Za-z0-9][A-Za-z0-9 .,'&-]{1,55}$/.test(cleaned)) return "";
@@ -174,16 +174,16 @@ const CITY_COUNTRY = {
 };
 
 export function lookupCityCountry(serverLabel) {
-  const city = String(serverLabel || "").split(" - ")[0].trim().toLowerCase();
+  const city = String(serverLabel || "").split(/\s*[\u2013\u2014-]\s*/)[0].trim().toLowerCase();
   if (!city) return "";
   return CITY_COUNTRY[city] || "";
 }
 
 const LOG_LINE_RE = /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\s+\[(\w+)\]\s+(.*)$/;
-const LOG_HEADER_COUNTRY_RE = /\[(\d+)\/\d+\]\s+([A-Za-z0-9 .,'&-]{2,48})\s+\(([A-Za-z0-9 .,'&-]{2,48})\)\s+via\s+([a-z0-9]+:\d+)/i;
-const LOG_HEADER_SIMPLE_RE = /\[(\d+)\/\d+\]\s+([A-Za-z0-9 .,'&-]{2,56})\s+via\s+([a-z0-9]+:\d+)/i;
-const LOG_CONNECTING_RE = /^Connecting to ([A-Za-z0-9 .,'&-]{2,56})(?:\s+\(([A-Za-z0-9 .,'&-]{2,48})\))? via ([a-z0-9]+:\d+)$/i;
-const LOG_CONNECTED_TO_RE = /^Connected to ([A-Za-z0-9 .,'&-]{2,56})(?:\s+\(([A-Za-z0-9 .,'&-]{2,48})\))? via ([a-z0-9]+:\d+) in [\d.]+s/i;
+const LOG_HEADER_COUNTRY_RE = /\[(\d+)\/\d+\]\s+([A-Za-z0-9 .,'\u2013\u2014&-]{2,56})\s+\(([A-Za-z0-9 .,'&-]{2,48})\)\s+via\s+([a-z0-9]+:\d+)/i;
+const LOG_HEADER_SIMPLE_RE = /\[(\d+)\/\d+\]\s+([A-Za-z0-9 .,'\u2013\u2014&-]{2,56})\s+via\s+([a-z0-9]+:\d+)/i;
+const LOG_CONNECTING_RE = /^Connecting to ([A-Za-z0-9 .,'\u2013\u2014&-]{2,56})(?:\s+\(([A-Za-z0-9 .,'&-]{2,48})\))? via ([a-z0-9]+:\d+)$/i;
+const LOG_CONNECTED_TO_RE = /^Connected to ([A-Za-z0-9 .,'\u2013\u2014&-]{2,56})(?:\s+\(([A-Za-z0-9 .,'&-]{2,48})\))? via ([a-z0-9]+:\d+) in [\d.]+s/i;
 const LOG_CONNECTED_IN_RE = /Connected in [\d.]+s/i;
 const LOG_PING_AVG_RE = /Ping avg (\d+) ms/i;
 const LOG_DROP_RE = /tunnel dropped|carried no traffic|carries no traffic|Stopped while/i;

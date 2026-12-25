@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { buildDist } from "./build_dist.mjs";
 
 import {
+  formatClientsLabel,
   formatShareSummary,
   isDatacenterIsp as appIsDc,
   normalizeIspKey as appNormalize,
@@ -17,6 +18,7 @@ import {
   resolveIspLabel,
   selectWindowRoutes,
   selectWindowServers,
+  serverSearchCopyText,
 } from "./advisory_core.mjs";
 import {
   isDatacenterIsp as workerIsDc,
@@ -183,6 +185,12 @@ assert.equal(mciSrv.fellBack, true);
 assert.equal(mciSrv.servers.length, 1, "raw IP server label rejected");
 assert.equal(mciSrv.servers[0].server, "Boston - Harvard");
 assert.equal(mciSrv.servers[0].avgPing, 112);
+assert.equal(serverSearchCopyText("Vienna - Couch of Freud"), "Couch of Freud");
+assert.equal(serverSearchCopyText("Vienna — Hofburg"), "Hofburg");
+assert.equal(serverSearchCopyText("Vienna"), "Vienna");
+assert.equal(formatClientsLabel("en", 1), "1 user");
+assert.equal(formatClientsLabel("en", 2), "2 users");
+assert.equal(formatClientsLabel("fa", 1), "1 کاربر");
 
 // 6. Static security & mobile-viewport (#344) checks
 const indexHtml = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");

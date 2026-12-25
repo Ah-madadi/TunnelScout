@@ -219,6 +219,7 @@ export const I18N = {
     pingMs: "{n} ms",
     connsLabel: "{ok} ok",
     clientsLabel: "{n} users",
+    clientsLabelOne: "{n} user",
     shareServersHeader: "Top servers:",
     updatedAt: "Updated: {time}",
     updatedUnknown: "Update time unavailable",
@@ -390,12 +391,36 @@ function sanitizeRows(rows) {
   return out.slice(0, 16);
 }
 
+export function serverSearchCopyText(serverLabel) {
+  const clean = String(serverLabel || "").replace(/\s*[\u2013\u2014]\s*/g, " - ").replace(/\s+/g, " ").trim();
+  if (!clean) return "";
+  const idx = clean.indexOf(" - ");
+  if (idx >= 0) {
+    const node = clean.slice(idx + 3).trim();
+    if (node) return node;
+  }
+  return clean;
+}
+
+export function formatClientsLabel(lang, count) {
+  const n = Math.max(1, Math.round(Number(count) || 1));
+  if (n === 1 && I18N[lang]?.clientsLabelOne) {
+    return tr(lang, "clientsLabelOne", { n });
+  }
+  return tr(lang, "clientsLabel", { n });
+}
+
 function sanitizeServerRows(rows) {
   if (!Array.isArray(rows)) return [];
   const out = [];
   for (const row of rows) {
     if (!row || typeof row !== "object") continue;
-    const server = String(row.server || "").replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 56);
+    const server = String(row.server || "")
+      .replace(/[\u0000-\u001f\u007f]+/g, " ")
+      .replace(/\s*[\u2013\u2014]\s*/g, " - ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 56);
     if (!server || /\b\d{1,3}(?:\.\d{1,3}){3}\b/.test(server) || /<user>|<home>/i.test(server)) continue;
     if (!/^[A-Za-z0-9][A-Za-z0-9 .,'&-]{1,55}$/.test(server)) continue;
     const country = String(row.country || "").replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 40);

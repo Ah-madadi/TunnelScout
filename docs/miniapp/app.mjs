@@ -3,6 +3,7 @@ import {
   ADVISORY_LIVE_URL,
   PROTO_LABELS,
   RELEASES_PAGE_URL,
+  formatClientsLabel,
   formatRelativeTime,
   formatShareSummary,
   isDatacenterIsp,
@@ -12,6 +13,7 @@ import {
   resolveIspLabel,
   selectWindowRoutes,
   selectWindowServers,
+  serverSearchCopyText,
   tr,
 } from "./advisory_core.mjs";
 
@@ -563,20 +565,21 @@ function renderServers() {
     meta.appendChild(okSpan);
 
     const cliSpan = document.createElement("span");
-    cliSpan.textContent = tr(state.lang, "clientsLabel", { n: sv.clients });
+    cliSpan.textContent = formatClientsLabel(state.lang, sv.clients);
     meta.appendChild(cliSpan);
 
     info.appendChild(meta);
     main.appendChild(info);
     row.appendChild(main);
 
-    const copyVal = `${sv.server} · ${sv.route}`;
-    const copyKey = `srv:${copyVal}`;
+    const copyVal = serverSearchCopyText(sv.server);
+    const copyKey = `srv:${sv.server}|${sv.route}`;
     const isCopied = state.copiedRoute === copyKey;
     const copyBtn = document.createElement("button");
     copyBtn.type = "button";
     copyBtn.className = isCopied ? "copy-btn copied" : "copy-btn";
     copyBtn.textContent = tr(state.lang, isCopied ? "copiedBtn" : "copyBtn");
+    copyBtn.setAttribute("title", copyVal);
     copyBtn.addEventListener("click", async () => {
       if (await copyText(copyVal)) {
         state.copiedRoute = copyKey;

@@ -256,8 +256,9 @@ class TestRunner:
         try:
             if minimize_client:
                 self.backend.minimize_client_window()
+            loc_label = self._loc_name(r["city"], r.get("node", ""))
             country_suffix = f" ({r['country']})" if r.get("country") else ""
-            self._log(f"Connecting to {r['city']}{country_suffix} via {route_str}", "HEADER")
+            self._log(f"Connecting to {loc_label}{country_suffix} via {route_str}", "HEADER")
             self._phase(self.DISCONNECT, "active")
             t0 = self._clock()
             if not self.backend.ensure_disconnected(self._stop_check):
@@ -292,7 +293,7 @@ class TestRunner:
                 return
 
             self._phase(self.CONNECT, "done", duration)
-            self._log(f"Connected to {r['city']}{country_suffix} via {route_str} in {duration:.2f}s", "SUCCESS")
+            self._log(f"Connected to {loc_label}{country_suffix} via {route_str} in {duration:.2f}s", "SUCCESS")
             carried, ping_res, err = self.settle_and_ping(ping_host, ping_count, settle, expected)
 
             if self.stop_event.is_set():
