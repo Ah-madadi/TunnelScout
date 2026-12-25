@@ -2,7 +2,7 @@
 ; Compiles via: ISCC.exe /DAppVersion=2.0.2 packaging\windows\TunnelScout.iss
 
 #ifndef AppVersion
-  #define AppVersion "2.0.2"
+  #define AppVersion "2.0.3"
 #endif
 
 [Setup]
@@ -67,6 +67,7 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{app}\TunnelScout.exe"; Description: "{cm:LaunchProgram,TunnelScout}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\TunnelScout.exe"; Flags: nowait postinstall; Check: ShouldRelaunchSilentUpdate
 Filename: "https://windscribe.com/yo/dblis5jh"; Description: "Get a Windscribe account (+1 GB/month free referral bonus)"; Flags: shellexec postinstall unchecked skipifsilent; Check: NeedsWindscribeSignup
 
 [Code]
@@ -131,6 +132,27 @@ begin
       Result := (Pos('logged in', LowerText) > 0) and (Pos('not logged in', LowerText) = 0);
     end;
   end;
+end;
+
+function HasCmdSwitch(const Name: String): Boolean;
+var
+  I: Integer;
+  Target, Arg: String;
+begin
+  Result := False;
+  Target := '/' + Uppercase(Name);
+  for I := 1 to ParamCount do begin
+    Arg := Uppercase(ParamStr(I));
+    if (Arg = Target) or (Pos(Target + '=', Arg) = 1) then begin
+      Result := True;
+      Exit;
+    end;
+  end;
+end;
+
+function ShouldRelaunchSilentUpdate(): Boolean;
+begin
+  Result := WizardSilent() and (HasCmdSwitch('LAUNCHAFTERUPDATE') or HasCmdSwitch('RESTARTAPPLICATIONS'));
 end;
 
 function ShouldCreateDesktopIcon(): Boolean;

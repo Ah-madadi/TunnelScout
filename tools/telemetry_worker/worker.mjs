@@ -23,7 +23,7 @@ const RETENTION_SECONDS = 90 * 24 * 3600;
 const MAX_READ = 500;
 const EVENTS_MAX_LIST_PAGES = 5;
 const EVENTS_MAX_GETS = 40; // stay under Cloudflare Free-plan 50-subrequest cap (list + get)
-const ADVISORY_CACHE_KEY = "advisory:snapshot:v1";
+const ADVISORY_CACHE_KEY = "advisory:snapshot:v2";
 const ADVISORY_TTL_MS = 15 * 60 * 1000;
 const ADVISORY_MIN_TRIED = 5;
 const ADVISORY_MIN_CLIENTS = 2;
@@ -96,6 +96,36 @@ export function wilsonScore(ok, tried, z = 1.645) {
   return Math.max(0, Math.round(((center - margin) / denom) * 1000) / 1000);
 }
 
+const VPN_DATACENTER_PATTERNS = [
+  "datacamp",
+  "tzulo",
+  "m247",
+  "packethub",
+  "choopa",
+  "vultr",
+  "hetzner",
+  "digitalocean",
+  "ovh",
+  "leaseweb",
+  "performive",
+  "zenlayer",
+  "quadranet",
+  "tefincom",
+  "clouvider",
+  "worldstream",
+  "contabo",
+  "amanah",
+  "hostroyale",
+  "linode",
+  "scaleway",
+];
+
+export function isDatacenterIsp(ispKey) {
+  const key = String(ispKey || "").trim().toLowerCase();
+  if (!key || ISP_ALIASES.has(key)) return false;
+  return VPN_DATACENTER_PATTERNS.some((pat) => key.includes(pat));
+}
+
 export function buildAdvisorySnapshot(events, nowMs = Date.now(), minTried = ADVISORY_MIN_TRIED, minClients = ADVISORY_MIN_CLIENTS) {
   const cutoff48h = nowMs - 48 * 3600 * 1000;
   const cutoff7d = nowMs - 7 * 24 * 3600 * 1000;
@@ -121,7 +151,7 @@ export function buildAdvisorySnapshot(events, nowMs = Date.now(), minTried = ADV
     if (!client || client.startsWith("ts-livetest")) continue;
     const ispDisplay = asLine(ev.isp, 80);
     const ispKey = normalizeIspKey(ispDisplay);
-    if (!ispKey) continue;
+    if (!ispKey || isDatacenterIsp(ispKey)) continue;
     const tsMs = Date.parse(ev.ts || "");
     if (!Number.isFinite(tsMs) || tsMs < cutoff7d) continue;
 
@@ -314,6 +344,7 @@ export function buildAdvisoryMetadata(rec) {
     const d = { v: asLine(rec.version, 24), os: asLine(rec.os, 40), full: true };
     if (rec.country && !meta.adv?.c) d.c = asLine(rec.country, 24);
     if (rec.isp && !meta.adv?.isp) d.isp = asLine(rec.isp, 60);
+    if (rec.asn) d.asn = asLine(rec.asn, 24);
     const withDigest = { ...meta, d };
     return byteLen(withDigest) <= ADVISORY_META_MAX_BYTES ? withDigest : meta;
   };
@@ -447,6 +478,7 @@ export async function readEvents(env, { days = 7, event = "", limit = MAX_READ, 
           os: meta.d.os || "",
           country: meta.adv?.c || meta.d.c || "",
           isp: meta.adv?.isp || meta.d.isp || "",
+          asn: meta.d.asn || "",
           client: meta.client || "",
           routes: Array.isArray(meta.adv?.r)
             ? meta.adv.r

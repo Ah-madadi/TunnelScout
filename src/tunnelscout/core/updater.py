@@ -202,11 +202,43 @@ def check_for_update(
     return None, "same" if remote == current else "older"
 
 
-def release_notes(data: dict[str, Any] | None, limit: int = 1200) -> str:
+_URL_TOKEN_RE = re.compile(
+    r"(\[[^\]]*\]\([^)\s]+\)|<https?://[^>]+>|(?P<bare>https?://[^\s<>)\]]+))"
+)
+_GH_COMPARE_RE = re.compile(r"^https://github\.com/[^/\s]+/[^/\s]+/compare/(.+)$")
+
+
+def format_release_markdown(text: str) -> str:
+    """Wrap bare URLs so Qt6's MD4C parser never truncates GitHub compare links on `...`."""
+
+    def _replace(match: re.Match[str]) -> str:
+        bare = match.group("bare")
+        if not bare:
+            return match.group(0)
+        url = bare.rstrip(".,;:")
+        suffix = bare[len(url):]
+        cmp_match = _GH_COMPARE_RE.match(url)
+        if cmp_match:
+            return f"[{cmp_match.group(1)}]({url}){suffix}"
+        return f"<{url}>{suffix}"
+
+    return _URL_TOKEN_RE.sub(_replace, text or "")
+
+
+def release_notes(data: dict[str, Any] | None, limit: int = 2400) -> str:
     body = ((data or {}).get("body") or "").strip()
     if len(body) > limit:
-        body = body[:limit].rstrip() + "..."
-    return body
+        trailing_compare = ""
+        lines = body.splitlines()
+        if lines and "/compare/" in lines[-1]:
+            trailing_compare = lines[-1].strip()
+        budget = max(0, limit - (len(trailing_compare) + 5 if trailing_compare else 3))
+        cut = body[:budget].rstrip()
+        ws = cut.rfind(" ")
+        if ws > budget // 2:
+            cut = cut[:ws].rstrip()
+        body = f"{cut}...\n\n{trailing_compare}" if trailing_compare else f"{cut}..."
+    return format_release_markdown(body)
 
 
 def _is_safe_member(name: str) -> bool:
@@ -388,8 +420,11 @@ def apply_downloaded_update(
 
     if k == InstallKind.WINDOWS_INNO:
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        args = [str(path), "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]
+        if relaunch:
+            args.append("/LAUNCHAFTERUPDATE")
         subprocess.Popen(
-            [str(path), "/SILENT", "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS"],
+            args,
             creationflags=flags,
             env=_clean_relaunch_env(),
             close_fds=True,
@@ -579,6 +614,7 @@ __all__ = [
     "download_asset",
     "fetch_latest",
     "find_checksums_url",
+    "format_release_markdown",
     "is_newer",
     "parse_sha256sums",
     "parse_version",

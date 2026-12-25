@@ -59,6 +59,7 @@ def main(argv: list[str] | None = None) -> int:
         _redirect_frozen_streams(str(paths.log_file))
 
     qt_app = QApplication([sys.argv[0], *qt_args])
+    qt_app.setQuitOnLastWindowClosed(False)
     qt_app.setApplicationName(APP_NAME)
     qt_app.setApplicationVersion(APP_VERSION)
     qt_app.setDesktopFileName("TunnelScout")

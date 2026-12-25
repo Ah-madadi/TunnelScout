@@ -5,7 +5,7 @@ from __future__ import annotations
 from PySide6.QtCore import QSize, Signal
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QPushButton, QSizePolicy, QWidget
 
-from tunnelscout.core.i18n import t
+from tunnelscout.core.i18n import ltr, t
 from tunnelscout.ui.icons import vector_icon
 from tunnelscout.ui.theme import THEMES, ThemePalette
 from tunnelscout.ui.widgets.controls import VelvetComboBox
@@ -32,10 +32,9 @@ class NetworkScopeWidget(QWidget):
         self._combo = VelvetComboBox(self._palette.MUTED, self._palette.DIM, self)
         self._combo.setToolTip(t("net_scope_tip"))
         self._combo.setAccessibleName(t("net_manage_title"))
-        self._combo.setMinimumWidth(122)
-        self._combo.setMaximumWidth(230)
-        self._combo.setMinimumContentsLength(9)
-        self._combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self._combo.setMinimumWidth(136)
+        self._combo.setMaximumWidth(250)
+        self._combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self._combo.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
         self._combo.setMinimumHeight(32)
         self._combo.currentIndexChanged.connect(self._on_idx_changed)
@@ -77,7 +76,7 @@ class NetworkScopeWidget(QWidget):
             if self._current_fp:
                 cur_row = next((n for n in self._networks if n["net_fp"] == self._current_fp), None)
                 name = self._display_label(cur_row, vpn_active=self._vpn_active)
-                self._combo.addItem(t("net_this", name=name), self._current_fp)
+                self._combo.addItem(t("net_this", name=ltr(name)), self._current_fp)
                 seen.add(self._current_fp)
             for n in self._networks:
                 fp = n["net_fp"]
@@ -89,6 +88,12 @@ class NetworkScopeWidget(QWidget):
             self._combo.setCurrentIndex(idx if idx >= 0 else 0)
         finally:
             self._updating = False
+        self._sync_tooltip()
+
+    def _sync_tooltip(self) -> None:
+        cur = self._combo.currentText().strip()
+        tip = t("net_scope_tip")
+        self._combo.setToolTip(f"{cur}\n{tip}" if cur else tip)
 
     def current_scope(self) -> str:
         return str(self._combo.currentData() or "all")
@@ -108,9 +113,10 @@ class NetworkScopeWidget(QWidget):
     def _on_idx_changed(self, idx: int) -> None:
         if self._updating or idx < 0:
             return
+        self._sync_tooltip()
         self.scopeChanged.emit(str(self._combo.itemData(idx) or "all"))
 
     def retranslate(self) -> None:
-        self._combo.setToolTip(t("net_scope_tip"))
         self._btn_manage.setToolTip(t("net_manage_title"))
         self.set_networks(self._networks, self._current_fp, self.current_scope(), vpn_active=self._vpn_active)
+        self._sync_tooltip()

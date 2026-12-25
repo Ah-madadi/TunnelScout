@@ -7,6 +7,7 @@ import {
   buildAdvisoryMetadata,
   buildAdvisorySnapshot,
   cleanPayload,
+  isDatacenterIsp,
   normalizeIspKey,
   parseProtoPort,
   readAdvisoryEvents,
@@ -237,6 +238,10 @@ assert.equal(normalizeIspKey("Aria Shatel"), "shatel");
 assert.equal(normalizeIspKey("Zitel"), "ziatel");
 assert.equal(normalizeIspKey("Pishgaman"), "pishgaman");
 assert.equal(normalizeIspKey("Datacamp Limited"), "datacamp limited");
+assert.equal(isDatacenterIsp("datacamp limited"), true);
+assert.equal(isDatacenterIsp("tzulo inc"), true);
+assert.equal(isDatacenterIsp("mci"), false);
+assert.equal(isDatacenterIsp("irancell"), false);
 assert.equal(parseProtoPort("stealth:443")?.proto, "stealth");
 assert.equal(parseProtoPort("Berlin:443"), null, "non-protocol route names are rejected");
 
@@ -288,11 +293,41 @@ const advisoryEvents = [
     isp: "Rightel",
     routes: [{ route: "udp:53", tried: 20, connected: 20, ok: 20 }], // single client < minClients(2)
   },
+  {
+    ts: "2026-12-18T11:00:00Z",
+    client: "ts-dc-1",
+    country: "Germany",
+    isp: "Datacamp Limited",
+    routes: [{ route: "wireguard:443", tried: 10, connected: 10, ok: 10 }],
+  },
+  {
+    ts: "2026-12-18T11:10:00Z",
+    client: "ts-dc-2",
+    country: "Germany",
+    isp: "Datacamp Limited",
+    routes: [{ route: "wireguard:443", tried: 10, connected: 10, ok: 10 }],
+  },
+  {
+    ts: "2026-12-18T11:00:00Z",
+    client: "ts-tz-1",
+    country: "United States",
+    isp: "Tzulo, Inc.",
+    routes: [{ route: "stealth:443", tried: 10, connected: 10, ok: 10 }],
+  },
+  {
+    ts: "2026-12-18T11:10:00Z",
+    client: "ts-tz-2",
+    country: "United States",
+    isp: "Tzulo, Inc.",
+    routes: [{ route: "stealth:443", tried: 10, connected: 10, ok: 10 }],
+  },
 ];
 
 const snap = buildAdvisorySnapshot(advisoryEvents, nowMs);
 assert.ok(snap.isps.irancell, "alias-merged Irancell bucket exists");
 assert.equal(snap.isps.rightel, undefined, "single-client noise is withheld by k-anonymity");
+assert.equal(snap.isps["datacamp limited"], undefined, "VPN datacenter exits are excluded from /advisory");
+assert.equal(snap.isps["tzulo inc"], undefined, "Tzulo datacenter exits are excluded from /advisory");
 assert.equal(snap.isps.irancell.w48h.length, 1);
 assert.equal(snap.isps.irancell.w48h[0].proto, "stealth");
 assert.equal(snap.isps.irancell.w48h[0].port, 443);
@@ -420,6 +455,7 @@ for (let i = 0; i < 60; i++) {
     os: "Windows-11",
     country: "Iran",
     isp: "Irancell",
+    asn: "AS44244",
     client: `ts-ev-${i}`,
     routes: i < 2 ? [{ route: "stealth:443", tried: 5, connected: 4, ok: 3 }] : [],
     extra: {},
@@ -449,6 +485,8 @@ assert.equal(eventsGetCalls, 10, "only the 10 legacy records without digest meta
 assert.ok(eventsListCalls + eventsGetCalls < 50, "total subrequests stay under Free-plan limit");
 const stealthRow = fastEventsOut.find((e) => e.event === "run_finished")?.routes?.[0];
 assert.deepEqual(stealthRow, { route: "stealth:443", tried: 5, connected: 4, ok: 3 });
+assert.equal(fastEventsOut.find((e) => e.event === "run_finished")?.asn, "AS44244", "fast-path preserves asn");
+assert.equal(buildAdvisoryMetadata({ event: "session", client: "ts-asn", ts: new Date().toISOString(), version: "2.0.3", os: "Win", isp: "MCI", country: "IR", asn: "AS197207", routes: [] }).d?.asn, "AS197207");
 
 // Even with 100 legacy-only records, readEvents caps total subrequests under 50
 eventsListCalls = 0;

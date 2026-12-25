@@ -9,15 +9,22 @@ import threading
 import time
 from types import SimpleNamespace
 
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QIcon
+from PySide6.QtWidgets import QApplication, QStyle, QStyleOptionComboBox, QWidget
 
 from tunnelscout.core.database import DatabaseManager
 from tunnelscout.core.diagnostics import build_telemetry_payload
-from tunnelscout.core.i18n import t
+from tunnelscout.core.i18n import set_language, t
 from tunnelscout.core.models import NetworkInfo
+from tunnelscout.core.updater import release_notes
 from tunnelscout.ui.dialogs.feedback_dialog import FeedbackDialog
 from tunnelscout.ui.dialogs.location_picker import LocationPickerDialog
+from tunnelscout.ui.dialogs.update_dialog import UpdateDialog
+from tunnelscout.ui.theme import THEMES, build_qss
+from tunnelscout.ui.tray import TrayManager
 from tunnelscout.ui.views import main_window as mw_mod
+from tunnelscout.ui.widgets.controls import VelvetComboBox
 from tunnelscout.ui.widgets.network_pill import NetworkScopeWidget
 
 
@@ -200,3 +207,100 @@ def test_networks_asn_migration_and_detect_store_network_fallback(tmp_path, monk
         assert info3.isp == "MCI"
     finally:
         db.close()
+
+
+def test_update_dialog_renders_full_github_compare_link():
+    _get_qapp()
+    parent = QWidget()
+    body = "**Full Changelog**: https://github.com/Ah-madadi/TunnelScout/compare/v2.0.1...v2.0.2"
+    dlg = UpdateDialog(
+        parent,
+        "v2.0.2",
+        release_notes({"body": body}),
+        True,
+        releases_url="https://github.com/Ah-madadi/TunnelScout/releases/tag/v2.0.2",
+    )
+    html = dlg._notes.toHtml()
+    assert 'href="https://github.com/Ah-madadi/TunnelScout/compare/v2.0.1...v2.0.2"' in html
+    assert dlg._releases_url.endswith("/releases/tag/v2.0.2")
+    dlg.close()
+    parent.close()
+
+
+def test_rtl_velvet_combobox_symmetric_edit_field_and_network_pill():
+    app = _get_qapp()
+    prev_dir = app.layoutDirection()
+    prev_qss = app.styleSheet()
+    set_language("fa")
+    try:
+        app.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        app.setStyleSheet(build_qss(THEMES["velvet"], "fa"))
+
+        cb = VelvetComboBox()
+        cb.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        cb.apply_palette(THEMES["velvet"])
+        cb.addItem("این شبکه: TP-Link")
+        cb.resize(200, 32)
+        opt = QStyleOptionComboBox()
+        cb.initStyleOption(opt)
+        edit_rect = cb.style().subControlRect(
+            QStyle.ComplexControl.CC_ComboBox,
+            opt,
+            QStyle.SubControl.SC_ComboBoxEditField,
+            cb,
+        )
+        right_margin = cb.width() - (edit_rect.x() + edit_rect.width())
+        assert right_margin <= 16, f"unexpected RTL dead space on right: {right_margin}px"
+        assert edit_rect.width() >= 140
+
+        pill = NetworkScopeWidget(palette=THEMES["velvet"])
+        pill.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        pill.set_networks(
+            [{"net_fp": "v2:tp", "label": "TP-Link", "isp": "", "iface_hint": "wlan0"}],
+            "v2:tp",
+            "v2:tp",
+        )
+        assert "TP-Link" in pill._combo.currentText()
+        assert "TP-Link" in pill._combo.toolTip()
+        assert pill._combo.minimumWidth() >= 136
+        assert pill._combo.maximumWidth() >= 250
+        # Smoke paint in RTL offscreen
+        pill.resize(260, 32)
+        pill.grab()
+    finally:
+        set_language("en")
+        app.setLayoutDirection(prev_dir)
+        app.setStyleSheet(prev_qss)
+
+
+def test_tray_manager_update_action_and_retranslate():
+    _get_qapp()
+    parent = QWidget()
+    clicked: list[str] = []
+    tray = TrayManager(
+        parent,
+        QIcon(),
+        on_show=lambda: clicked.append("show"),
+        on_quick_find=lambda: clicked.append("quick"),
+        on_disconnect=lambda: clicked.append("disc"),
+        on_exit=lambda: clicked.append("exit"),
+        on_update=lambda: clicked.append("update"),
+    )
+    assert tray._act_update.isVisible() is False
+    tray.set_update_state("v2.0.3", ready=False)
+    assert tray._act_update.isVisible() is True
+    assert "v2.0.3" in tray._act_update.text()
+
+    set_language("fa")
+    try:
+        tray.set_update_state("v2.0.3", ready=True)
+        tray.retranslate()
+        assert "v2.0.3" in tray._act_update.text()
+        tray._on_message_clicked()
+        assert clicked == ["update"]
+        tray.set_update_state(None)
+        assert tray._act_update.isVisible() is False
+    finally:
+        set_language("en")
+        tray.stop()
+        parent.close()

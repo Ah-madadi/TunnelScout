@@ -5,6 +5,36 @@ All notable changes to TunnelScout, newest first. Versions follow
 app is used, a minor release adds features, a major release changes or removes something existing
 setups rely on.
 
+## 2.0.3
+
+### Fixed
+
+- **System tray auto-update & silent Windows relaunch.** Added `setQuitOnLastWindowClosed(False)`
+  so hiding to tray never exits early, periodic background update checks (every 4 hours, retrying
+  in 15 minutes when unreachable), a tray menu update action with clickable native tray
+  notifications when hidden, and silent Inno Setup relaunch via `/LAUNCHAFTERUPDATE` (also
+  supporting `/RESTARTAPPLICATIONS` from `v2.0.2` installers without affecting quiet `winget`
+  installs).
+- **Full GitHub compare links in update release notes.** Added `format_release_markdown()` to
+  `core/updater.py` so bare `.../compare/vX...vY` URLs are wrapped as explicit Markdown links
+  instead of being truncated on `...` by Qt6's MD4C parser, and pointed the update dialog's
+  release-page button at the release's `html_url`.
+- **Persian RTL network selector layout & combo-box elision.** Removed double-mirrored QSS combo
+  padding/drop-down overrides in `theme.py`, upgraded `VelvetComboBox.paintEvent()` to draw
+  elided text strictly within `SC_ComboBoxEditField`, isolated network names with `ltr()`, widened
+  `NetworkScopeWidget` to `AdjustToContents` (136–250 px) with full-label tooltips, and widened
+  action/status columns in `ResultsView` and `StarredView`.
+- **Cloudflare Worker fast-path `asn` & VPN datacenter filtering.** Stored `asn` inside compact
+  `d` KV metadata so `GET /events` returns it without extra `KV.get()` calls, filtered known VPN
+  datacenter ASNs (such as `datacamp limited` and `tzulo`) out of `buildAdvisorySnapshot()`, and
+  bumped the advisory cache key to `advisory:snapshot:v2`.
+
+### Changed
+
+- **Opt-in SignPath signing step in CI.** Added a conditional `SignPath` submission step to
+  `.github/workflows/build.yml` gated on `vars.ENABLE_SIGNPATH == 'true'` and documented current
+  SignPath Foundation re-application status in `docs/DISTRIBUTION_AND_SIGNING.md`.
+
 ## 2.0.2
 
 ### Security

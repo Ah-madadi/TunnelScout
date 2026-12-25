@@ -11,37 +11,23 @@
 - Public Code Signing Policy page: [docs/CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) (linked from `README.md`).
 - Public GitHub repository built exclusively via GitHub Actions: `.github/workflows/build.yml`.
 
-### Step-by-step Application
-1. Push the current changes (`LICENSE`, `TRADEMARK.md`, `docs/CODE_SIGNING_POLICY.md`, updated `README.md`) to `main`.
-2. Apply at **https://signpath.org/apply** (select Open Source project, enter `https://github.com/Ah-madadi/TunnelScout` and link `https://github.com/Ah-madadi/TunnelScout/blob/main/docs/CODE_SIGNING_POLICY.md`).
-3. Once approved, inside SignPath Dashboard:
+### Current Status (SignPath Foundation)
+- All technical, license, and policy prerequisites are satisfied (`AGPL-3.0-or-later`, public `CODE_SIGNING_POLICY.md`, MFA/2FA enabled on `Ah-madadi`, GitHub Actions-only builds).
+- The initial SignPath Foundation application was reviewed and not yet approved purely due to early-stage public visibility signals (stars, forks, contributors, external references).
+- Re-apply at **https://signpath.org/apply** after establishing broader distribution and community adoption (Winget, Homebrew Tap, AUR, external discussions/articles).
+- The opt-in signing workflow step is already wired into `.github/workflows/build.yml` behind `vars.ENABLE_SIGNPATH == 'true'` so normal releases remain green until approved.
+
+### Step-by-step Activation (Once Approved)
+1. Inside SignPath Dashboard:
    - Connect the GitHub App to `Ah-madadi/TunnelScout`.
    - Create a project (e.g. slug: `tunnelscout`) and a release signing policy (`release-signing`).
-   - Add two artifact configurations:
-     - `windows-exe` (signs `TunnelScout.exe` inside the ZIP/bundle)
-     - `windows-installer` (signs `TunnelScout-Setup-windows-x64.exe`)
-4. Add these **GitHub Repository Secrets**:
+   - Add artifact configuration(s) (default slug expected by workflow: `windows-installer`, overridable via `SIGNPATH_ARTIFACT_CONFIG_SLUG`).
+2. Add these **GitHub Repository Secrets**:
    - `SIGNPATH_API_TOKEN`
    - `SIGNPATH_ORGANIZATION_ID`
    - `SIGNPATH_PROJECT_SLUG`
    - `SIGNPATH_SIGNING_POLICY_SLUG`
-5. After approval, add this step to the `build` job of `.github/workflows/build.yml` right after generating the Windows installer (only runs on release tags):
-
-```yaml
-      - name: Sign Windows installer via SignPath Foundation
-        if: runner.os == 'Windows' && startsWith(github.ref, 'refs/tags/v2.')
-        uses: SignPath/github-action-submit-signing-request@v2
-        with:
-          api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
-          organization-id: '${{ secrets.SIGNPATH_ORGANIZATION_ID }}'
-          project-slug: '${{ secrets.SIGNPATH_PROJECT_SLUG }}'
-          signing-policy-slug: '${{ secrets.SIGNPATH_SIGNING_POLICY_SLUG }}'
-          github-artifact-id: '${{ steps.upload_unsigned.outputs.artifact-id }}'
-          wait-for-completion: true
-          output-artifact-directory: 'signed-artifacts'
-```
-
-*(Note: verify `artifact-configuration-slug` and `upload-artifact` step IDs against the latest `SignPath/github-action-submit-signing-request@v2` README when enabling.)*
+3. Set the **GitHub Repository Variable** `ENABLE_SIGNPATH` = `true` to enable signing on future `v2.*` release tags (no workflow edits needed).
 
 ---
 

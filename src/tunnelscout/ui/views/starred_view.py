@@ -162,9 +162,9 @@ class StarredView(QWidget):
         tested_idx = STARRED_COL_KEYS.index("tested")
         self.table.setColumnHidden(tested_idx, compact)
         if compact:
-            col_widths = {1: 102, 2: 120, 3: 88, 4: 66, 5: 52, 6: 78}
+            col_widths = {1: 102, 2: 120, 3: 88, 4: 66, 5: 52, 6: 98}
         else:
-            col_widths = {1: 126, 2: 138, 3: 108, 4: 76, 5: 64, 6: 92, 7: 98}
+            col_widths = {1: 126, 2: 138, 3: 108, 4: 76, 5: 64, 6: 112, 7: 98}
         for c, w in col_widths.items():
             self.table.setColumnWidth(c, w)
 

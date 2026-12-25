@@ -92,6 +92,10 @@ from tunnelscout.ui.widgets.toast import ToastOverlay
 from tunnelscout.ui.widgets.tour_overlay import SpotlightTourOverlay, TourStep
 
 
+UPDATE_CHECK_INTERVAL_S = 4 * 3600.0
+UPDATE_RETRY_UNREACHABLE_S = 15 * 60.0
+
+
 class _AsyncSignalHelper(QObject):
     invoke = Signal(object)
 
@@ -186,6 +190,11 @@ class MainWindow(QMainWindow):
         self._pending_update: dict[str, Any] | None = None
         self._staged_update_path: Path | None = None
         self._update_downloading = False
+        self._update_check_lock = threading.Lock()
+        self._update_check_in_flight = False
+        self._last_update_check_ts = 0.0
+        self._last_update_unreachable = False
+        self._notified_tray_update_key = ""
         self._is_simulated_update = False
         self._sim_timer: QTimer | None = None
         self._coarse_isp: dict[str, str] = {"country": "", "city": "", "isp": "", "asn": ""}
@@ -231,6 +240,7 @@ class MainWindow(QMainWindow):
             on_quick_find=self.start_quick_find,
             on_disconnect=self.disconnect_vpn,
             on_exit=self._force_quit,
+            on_update=self._on_tray_update_triggered,
         )
         self.tray.set_visible(bool(last.get("minimize_to_tray")))
 
@@ -688,6 +698,7 @@ class MainWindow(QMainWindow):
                 return
         self._shutdown()
         event.accept()
+        QApplication.quit()
 
     def _force_quit(self) -> None:
         self._shutdown()
@@ -1524,6 +1535,7 @@ class MainWindow(QMainWindow):
     def _on_poll_tick(self) -> None:
         if self._disable_bg_io or self.runner.running:
             return
+        self._maybe_periodic_update_check()
         with self._poll_lock:
             if self._poll_in_flight:
                 return
@@ -2243,9 +2255,11 @@ class MainWindow(QMainWindow):
 
                 self._async.post(_apply_adv)
 
-            rel, reason = check_for_update(APP_VERSION)
-            if reason == "newer" and rel:
-                self._async.post(lambda r=rel: self._handle_discovered_update(r))
+            rel_res = self._run_guarded_update_check()
+            if rel_res is not None:
+                rel, reason = rel_res
+                if reason == "newer" and rel:
+                    self._async.post(lambda r=rel: self._handle_discovered_update(r))
 
             self.telemetry.send_async(
                 event="session",
@@ -2299,11 +2313,58 @@ class MainWindow(QMainWindow):
 
                     self._async.post(_apply_adv)
             if check_update:
-                rel, reason = check_for_update(APP_VERSION)
+                rel_res = self._run_guarded_update_check()
+                if rel_res is not None:
+                    rel, reason = rel_res
+                    if reason == "newer" and rel:
+                        self._async.post(lambda r=rel: self._handle_discovered_update(r))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _run_guarded_update_check(self) -> tuple[dict[str, Any] | None, str] | None:
+        with self._update_check_lock:
+            if self._update_check_in_flight:
+                return None
+            self._update_check_in_flight = True
+            self._last_update_check_ts = time.monotonic()
+        try:
+            rel, reason = check_for_update(APP_VERSION)
+            with self._update_check_lock:
+                self._last_update_unreachable = reason == "unreachable"
+            return rel, reason
+        finally:
+            with self._update_check_lock:
+                self._update_check_in_flight = False
+
+    def _maybe_periodic_update_check(self) -> None:
+        if (
+            self._disable_bg_io
+            or self.runner.running
+            or self._pending_update is not None
+            or self._staged_update_path is not None
+            or self._update_downloading
+            or self._last_update_check_ts <= 0
+        ):
+            return
+        interval = UPDATE_RETRY_UNREACHABLE_S if self._last_update_unreachable else UPDATE_CHECK_INTERVAL_S
+        if (time.monotonic() - self._last_update_check_ts) < interval:
+            return
+
+        def work() -> None:
+            rel_res = self._run_guarded_update_check()
+            if rel_res is not None:
+                rel, reason = rel_res
                 if reason == "newer" and rel:
                     self._async.post(lambda r=rel: self._handle_discovered_update(r))
 
-        threading.Thread(target=work, daemon=True).start()
+        threading.Thread(target=work, daemon=True, name="UpdateCheckBg").start()
+
+    def _on_tray_update_triggered(self) -> None:
+        if self._staged_update_path is not None and not self.runner.running:
+            self._apply_staged_update()
+            return
+        self.present_window()
+        self.handle_update_pill_click()
 
     def _handle_discovered_update(self, rel: dict[str, Any], *, manual: bool = False) -> None:
         self._is_simulated_update = False
@@ -2322,6 +2383,11 @@ class MainWindow(QMainWindow):
                 state="available",
                 tooltip=t("update_available", v=tag),
             )
+            self.tray.set_update_state(tag, ready=False)
+            nkey = f"avail:{tag}"
+            if not self.isVisible() and self._notified_tray_update_key != nkey:
+                self._notified_tray_update_key = nkey
+                self.tray.notify(t("update_available", v=tag), t("open_release_page"))
             if manual and self._active_update_dlg is None:
                 self._prompt_and_download_update(rel)
 
@@ -2411,9 +2477,15 @@ class MainWindow(QMainWindow):
                     state="ready",
                     tooltip=t("update_capsule_ready_tip", v=tag),
                 )
+                self.tray.set_update_state(tag, ready=True)
                 if self._active_update_dlg is not None:
                     self._active_update_dlg.set_ready()
                 else:
+                    if not self.isVisible():
+                        nkey = f"ready:{tag}"
+                        if self._notified_tray_update_key != nkey:
+                            self._notified_tray_update_key = nkey
+                            self.tray.notify(t("update_ready", v=tag), t("update_capsule_ready_tip", v=tag))
                     self.show_toast(
                         t("update_ready", v=tag),
                         "success",
@@ -2452,7 +2524,9 @@ class MainWindow(QMainWindow):
             self._update_downloading = False
             self._pending_update = None
             self._staged_update_path = None
+            self._notified_tray_update_key = ""
             self.nav.clear_update_pill()
+            self.tray.set_update_state(None)
             self.show_toast(t("update_sim_done"), "success", 5500)
             return
         if self._staged_update_path is None:
@@ -2474,6 +2548,7 @@ class MainWindow(QMainWindow):
         else:
             if self._pending_update is None and self._staged_update_path is None:
                 self.nav.clear_update_pill()
+                self.tray.set_update_state(None)
             if reason in ("same", "older"):
                 self.show_toast(t("update_uptodate", v=APP_VERSION), "info")
             else:
@@ -2497,6 +2572,7 @@ class MainWindow(QMainWindow):
             palette=self.theme_mgr.palette,
             current_version=APP_VERSION,
             staged=staged,
+            releases_url=str(rel.get("html_url") or RELEASES_PAGE_URL),
         )
         if already_downloading:
             dlg.set_downloading()
@@ -2595,9 +2671,15 @@ class MainWindow(QMainWindow):
             state="ready",
             tooltip=t("update_capsule_ready_tip", v=tag),
         )
+        self.tray.set_update_state(tag, ready=True)
         if self._active_update_dlg is not None:
             self._active_update_dlg.set_ready()
         else:
+            if not self.isVisible():
+                nkey = f"ready:{tag}"
+                if self._notified_tray_update_key != nkey:
+                    self._notified_tray_update_key = nkey
+                    self.tray.notify(t("update_ready", v=tag), t("update_capsule_ready_tip", v=tag))
             self.show_toast(
                 t("update_ready", v=tag),
                 "success",

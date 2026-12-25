@@ -234,8 +234,8 @@ def build_qss(p: ThemePalette, lang: str = "") -> str:
     ui_fam = resolve_ui_font_family(active_lang)
     mono_fam = resolve_mono_font_family()
     sidebar_border = f"border-left: 1px solid {p.BORDER};" if is_rtl else f"border-right: 1px solid {p.BORDER};"
-    combo_pad = "6px 12px 6px 28px" if is_rtl else "6px 28px 6px 12px"
-    combo_dd_pos = "top left" if is_rtl else "top right"
+    combo_pad = "6px 11px"
+    combo_dd_pos = "top right"
     return f"""
     QMainWindow, QDialog {{
         background-color: {p.BG};
@@ -342,7 +342,7 @@ def build_qss(p: ThemePalette, lang: str = "") -> str:
         subcontrol-origin: border;
         subcontrol-position: {combo_dd_pos};
         border: none;
-        width: 26px;
+        width: 24px;
     }}
     QComboBox QAbstractItemView {{
         background-color: {p.CARD};

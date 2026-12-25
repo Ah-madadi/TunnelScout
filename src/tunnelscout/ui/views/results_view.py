@@ -159,9 +159,9 @@ class ResultsView(QWidget):
         tested_idx = COL_KEYS.index("tested")
         self.table.setColumnHidden(tested_idx, compact)
         if compact:
-            col_widths = {1: 102, 2: 120, 3: 88, 4: 74, 5: 66, 6: 52, 7: 78}
+            col_widths = {1: 102, 2: 120, 3: 88, 4: 74, 5: 66, 6: 52, 7: 98}
         else:
-            col_widths = {1: 126, 2: 138, 3: 108, 4: 86, 5: 76, 6: 64, 7: 92, 8: 98}
+            col_widths = {1: 126, 2: 138, 3: 108, 4: 86, 5: 76, 6: 64, 7: 112, 8: 98}
         for c, w in col_widths.items():
             self.table.setColumnWidth(c, w)
 

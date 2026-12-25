@@ -507,3 +507,38 @@ def test_single_instance_ipc_explicit_resume_and_instant_ping_stop(tmp_path):
     assert res is None
     assert err == "stopped"
     assert (time.monotonic() - t0) < 0.5
+
+
+def test_release_notes_preserves_github_compare_url_and_inno_relaunch_flag(tmp_path, monkeypatch):
+    import subprocess
+
+    from tunnelscout.core.updater import apply_downloaded_update, format_release_markdown, release_notes
+
+    body = "**Full Changelog**: https://github.com/Ah-madadi/TunnelScout/compare/v2.0.1...v2.0.2"
+    rendered = release_notes({"body": body})
+    assert "[v2.0.1...v2.0.2](https://github.com/Ah-madadi/TunnelScout/compare/v2.0.1...v2.0.2)" in rendered
+
+    # Existing explicit Markdown links and angle-bracketed URLs are not double-wrapped
+    already = "See [docs](https://example.com/a...b) and <https://example.com/c...d> plus https://example.com/e...f."
+    fmt = format_release_markdown(already)
+    assert "[docs](https://example.com/a...b)" in fmt
+    assert "<https://example.com/c...d>" in fmt
+    assert "<https://example.com/e...f>." in fmt
+
+    # Long release notes preserve trailing compare link instead of slicing it
+    long_body = ("Release item details. " * 200) + "\n\n" + body
+    truncated = release_notes({"body": long_body}, limit=400)
+    assert "https://github.com/Ah-madadi/TunnelScout/compare/v2.0.1...v2.0.2" in truncated
+
+    # Inno silent self-update passes /LAUNCHAFTERUPDATE only when relaunch=True
+    installer = tmp_path / "TunnelScout-Setup.exe"
+    installer.write_bytes(b"mz")
+    calls: list[list[str]] = []
+    monkeypatch.setattr(subprocess, "Popen", lambda args, **_kw: calls.append(list(args)))
+    ok1, mode1 = apply_downloaded_update(installer, kind=InstallKind.WINDOWS_INNO, relaunch=True)
+    ok2, mode2 = apply_downloaded_update(installer, kind=InstallKind.WINDOWS_INNO, relaunch=False)
+    assert (ok1, mode1) == (True, "inno_launched")
+    assert (ok2, mode2) == (True, "inno_launched")
+    assert "/LAUNCHAFTERUPDATE" in calls[0]
+    assert "/SUPPRESSMSGBOXES" in calls[0]
+    assert "/LAUNCHAFTERUPDATE" not in calls[1]

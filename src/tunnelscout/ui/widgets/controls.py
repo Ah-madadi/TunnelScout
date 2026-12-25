@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QStyle,
     QStyleOptionButton,
+    QStyleOptionComboBox,
     QStylePainter,
     QVBoxLayout,
     QWidget,
@@ -815,12 +816,14 @@ class ActionButton(QPushButton):
 
 
 class VelvetComboBox(QComboBox):
-    """QComboBox with a crisp vector chevron aligned for both LTR and RTL and dimmed when disabled."""
+    """QComboBox with symmetric LTR/RTL elided text and a crisp vector chevron."""
 
     def __init__(self, chevron_hex: str = "#A39C92", disabled_hex: str = "#6B6763", parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._chevron_hex = chevron_hex
         self._disabled_hex = disabled_hex
+        self._text_hex: str | None = None
+        self._disabled_text_hex: str | None = None
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
     def set_chevron_color(self, color_hex: str, disabled_hex: str | None = None) -> None:
@@ -830,17 +833,63 @@ class VelvetComboBox(QComboBox):
         self.update()
 
     def apply_palette(self, pal: ThemePalette) -> None:
+        self._text_hex = pal.TEXT
+        self._disabled_text_hex = pal.DIM
         self.set_chevron_color(pal.MUTED, pal.DIM)
 
-    def paintEvent(self, event) -> None:
-        super().paintEvent(event)
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-        col = self._chevron_hex if self.isEnabled() else self._disabled_hex
-        pm = vector_pixmap("chevron_down", col, size=12, dpr=2.0)
+    def paintEvent(self, _event) -> None:
+        sp = QStylePainter(self)
+        sp.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        sp.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+
+        opt = QStyleOptionComboBox()
+        self.initStyleOption(opt)
+        raw_text = opt.currentText
+        raw_icon = opt.currentIcon
+        opt.currentText = ""
+        opt.currentIcon = QIcon()
+        sp.drawComplexControl(QStyle.ComplexControl.CC_ComboBox, opt)
+
+        edit_rect = self.style().subControlRect(
+            QStyle.ComplexControl.CC_ComboBox,
+            opt,
+            QStyle.SubControl.SC_ComboBoxEditField,
+            self,
+        )
         is_rtl = self.layoutDirection() == Qt.LayoutDirection.RightToLeft
-        x = 9.0 if is_rtl else float(self.width()) - 21.0
+        enabled = self.isEnabled()
+
+        if not raw_icon.isNull() and edit_rect.isValid():
+            icon_sz = min(16, max(12, edit_rect.height()))
+            mode = QIcon.Mode.Normal if enabled else QIcon.Mode.Disabled
+            pm_icon = raw_icon.pixmap(icon_sz, icon_sz, mode)
+            iy = edit_rect.top() + (edit_rect.height() - icon_sz) // 2
+            if is_rtl:
+                ix = edit_rect.right() - icon_sz + 1
+                edit_rect = edit_rect.adjusted(0, 0, -(icon_sz + 6), 0)
+            else:
+                ix = edit_rect.left()
+                edit_rect = edit_rect.adjusted(icon_sz + 6, 0, 0, 0)
+            sp.drawPixmap(ix, iy, pm_icon)
+
+        if raw_text and edit_rect.width() > 0:
+            fg_hex = self._text_hex if enabled else self._disabled_text_hex
+            if fg_hex:
+                fg = QColor(fg_hex)
+            else:
+                group = opt.palette.ColorGroup.Normal if enabled else opt.palette.ColorGroup.Disabled
+                fg = opt.palette.color(group, opt.palette.ColorRole.ButtonText)
+            sp.setFont(self.font())
+            sp.setPen(fg)
+            elided = sp.fontMetrics().elidedText(raw_text, Qt.TextElideMode.ElideRight, max(0, edit_rect.width()))
+            align = Qt.AlignmentFlag.AlignVCenter | (
+                Qt.AlignmentFlag.AlignRight if is_rtl else Qt.AlignmentFlag.AlignLeft
+            )
+            sp.drawText(edit_rect, align, elided)
+
+        col = self._chevron_hex if enabled else self._disabled_hex
+        pm = vector_pixmap("chevron_down", col, size=12, dpr=2.0)
+        x = 8.0 if is_rtl else float(self.width()) - 20.0
         y = (float(self.height()) - 12.0) / 2.0
-        painter.drawPixmap(QPointF(x, y), pm)
-        painter.end()
+        sp.drawPixmap(QPointF(x, y), pm)
+        sp.end()
