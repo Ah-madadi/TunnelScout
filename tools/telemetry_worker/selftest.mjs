@@ -7,13 +7,17 @@ import {
   buildAdvisoryMetadata,
   buildAdvisorySnapshot,
   cleanPayload,
+  cleanServerLabel,
+  extractServerHitsFromLog,
   isDatacenterIsp,
   normalizeIspKey,
   parseProtoPort,
   readAdvisoryEvents,
   readEvents,
   routeRows,
+  stripAdvisoryServers,
   summarise,
+  verifyTelegramInitData,
 } from "./worker.mjs";
 
 const sample = {
@@ -531,6 +535,109 @@ const cappedOut = await readEvents(
 );
 assert.equal(cappedOut.length, 39, "legacy gets are capped to maxGets - listCalls (40 - 1)");
 assert.ok(eventsListCalls + eventsGetCalls <= 40, "stays well below 50 subrequest limit");
+
+// ---------------------------------------------------------------------------
+// Top Connected Servers extraction + Telegram WebApp initData HMAC gate
+// ---------------------------------------------------------------------------
+const serverLogSample = [
+  "2026-12-25 10:00:01 [HEADER] [1/10] Boston - Harvard (United States) via ikev2:500",
+  "2026-12-25 10:00:04 [SUCCESS] Connected to Boston - Harvard via ikev2:500 in 3.20s",
+  "2026-12-25 10:00:06 [INFO] Ping avg 112 ms (min 108 / max 118), loss 0%",
+  "2026-12-25 10:00:10 [HEADER] [2/10] Frankfurt - Castle (Germany) via stealth:443",
+  "2026-12-25 10:00:14 [SUCCESS] Connected to Frankfurt - Castle via stealth:443 in 4.10s",
+  "2026-12-25 10:00:16 [INFO] Ping avg 95 ms (min 90 / max 101), loss 0%",
+  "2026-12-25 10:00:17 [FAILURE] Connected but the tunnel dropped: timeout",
+  "2026-12-25 10:00:20 [HEADER] [3/10] 1.2.3.4 via tcp:443",
+  "2026-12-25 10:00:22 [SUCCESS] Connected to 1.2.3.4 via tcp:443 in 1.20s",
+  "2026-12-25 10:00:24 [INFO] Ping avg 40 ms (min 38 / max 42), loss 0%",
+].join("\n");
+
+const parsedHits = extractServerHitsFromLog(serverLogSample);
+assert.equal(parsedHits.length, 1, "dropped tunnel and raw IP are excluded");
+assert.deepEqual(parsedHits[0], {
+  server: "Boston - Harvard",
+  country: "United States",
+  route: "ikev2:500",
+  ok: 1,
+  ping: 112,
+});
+assert.equal(cleanServerLabel("192.168.1.1"), "");
+assert.equal(cleanServerLabel("bad<script>"), "");
+
+async function signTelegramInitData(pairs, botToken) {
+  const sorted = [...pairs].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  const checkStr = sorted.map(([k, v]) => `${k}=${v}`).join("\n");
+  const enc = new TextEncoder();
+  const wk = await crypto.subtle.importKey("raw", enc.encode("WebAppData"), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const secret = await crypto.subtle.sign("HMAC", wk, enc.encode(botToken));
+  const hk = await crypto.subtle.importKey("raw", secret, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = await crypto.subtle.sign("HMAC", hk, enc.encode(checkStr));
+  const hash = [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  const params = new URLSearchParams([...pairs, ["hash", hash]]);
+  return params.toString();
+}
+
+const nowSec = Math.floor(Date.now() / 1000);
+const validInitData = await signTelegramInitData(
+  [
+    ["auth_date", String(nowSec - 60)],
+    ["query_id", "AAHdF6IQAAAAAN0XohDhrOrc"],
+    ["user", JSON.stringify({ id: 12345, first_name: "Test" })],
+  ],
+  "T0KEN",
+);
+const expiredInitData = await signTelegramInitData([["auth_date", String(nowSec - 90000)]], "T0KEN");
+assert.equal(await verifyTelegramInitData(validInitData, "T0KEN"), true);
+assert.equal(await verifyTelegramInitData(validInitData, "WRONG_TOKEN"), false);
+assert.equal(await verifyTelegramInitData(validInitData.replace("12345", "99999"), "T0KEN"), false);
+assert.equal(await verifyTelegramInitData(expiredInitData, "T0KEN"), false);
+
+const srvStore = new Map();
+const srvKv = {
+  async put(name, value, opts = {}) {
+    srvStore.set(name, { value, ...opts });
+  },
+  async get(name) {
+    return srvStore.get(name)?.value ?? null;
+  },
+  async list({ prefix = "", limit = 1000 } = {}) {
+    return {
+      keys: [...srvStore.entries()].filter(([n]) => n.startsWith(prefix)).slice(0, limit).map(([n, o]) => ({ name: n, metadata: o.metadata })),
+      list_complete: true,
+    };
+  },
+};
+const srvEnv = { ...readEnv, TELEMETRY_KV: srvKv };
+await call(
+  post(JSON.stringify({ ...sample, client_id: "ts-srv-1", isp: "MCI", route_yields: { "ikev2:500": { tried: 4, connected: 4, ok: 3 } }, log_excerpt: serverLogSample })),
+  srvEnv,
+);
+await call(
+  post(JSON.stringify({ ...sample, client_id: "ts-srv-2", isp: "MCI", route_yields: { "ikev2:500": { tried: 4, connected: 4, ok: 3 } }, log_excerpt: serverLogSample })),
+  srvEnv,
+);
+await Promise.all(pending.splice(0));
+
+const pubAdvResp = await call(new Request("https://x.workers.dev/advisory"), srvEnv);
+await Promise.all(pending.splice(0));
+const pubAdvText = await pubAdvResp.text();
+const pubAdvJson = JSON.parse(pubAdvText);
+assert.equal(pubAdvResp.headers.get("cache-control"), "public, max-age=900");
+assert.equal(pubAdvJson.telegram_verified, undefined);
+assert.equal(pubAdvJson.isps.mci.s48h, undefined);
+assert.ok(!pubAdvText.includes("Boston - Harvard"), "public /advisory never leaks server names");
+assert.equal(stripAdvisoryServers({ ok: true, generated_at: "t", isps: { mci: { display_name: "MCI", country: "IR", w48h: [], w7d: [], s48h: [{ server: "Boston - Harvard" }] } } }).isps.mci.s48h, undefined);
+
+const tgAdvResp = await call(
+  new Request("https://x.workers.dev/advisory", { headers: { "X-Telegram-Init-Data": validInitData } }),
+  srvEnv,
+);
+const tgAdvJson = await tgAdvResp.json();
+assert.equal(tgAdvResp.headers.get("cache-control"), "private, no-store");
+assert.equal(tgAdvJson.telegram_verified, true);
+assert.equal(tgAdvJson.isps.mci.s48h[0].server, "Boston - Harvard");
+assert.equal(tgAdvJson.isps.mci.s48h[0].clients, 2);
+assert.equal(tgAdvJson.isps.mci.s48h[0].avg_ping, 112);
 
 console.log("selftest ok");
 console.log(summary);

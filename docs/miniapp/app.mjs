@@ -11,6 +11,7 @@ import {
   parseLaunchParams,
   resolveIspLabel,
   selectWindowRoutes,
+  selectWindowServers,
   tr,
 } from "./advisory_core.mjs";
 
@@ -39,6 +40,7 @@ const el = {
   routeCount: document.getElementById("route-count"),
   updatedAt: document.getElementById("updated-at"),
   windowNotice: document.getElementById("window-notice"),
+  serversSection: document.getElementById("servers-section"),
   routesSection: document.getElementById("routes-section"),
   copySummaryBtn: document.getElementById("copy-summary-btn"),
   privacyNote: document.getElementById("privacy-note"),
@@ -131,14 +133,14 @@ async function copyText(text) {
   }
 }
 
-async function fetchJsonWithTimeout(url, timeoutMs) {
+async function fetchJsonWithTimeout(url, timeoutMs, extraHeaders = {}) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     const resp = await fetch(url, {
       method: "GET",
       signal: ctrl.signal,
-      headers: { Accept: "application/json" },
+      headers: { Accept: "application/json", ...extraHeaders },
       cache: "no-store",
     });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
@@ -476,10 +478,130 @@ function buildStateCard(title, body, showRetry) {
   return card;
 }
 
+function renderServers() {
+  clearNode(el.serversSection);
+  const ispEntry = state.snapshot.isps.get(state.selectedIsp);
+  const hasAnyServerRows = Boolean(ispEntry && (ispEntry.s48h.length || ispEntry.s7d.length));
+  if (!ispEntry || (!state.snapshot.telegramVerified && !hasAnyServerRows)) {
+    el.serversSection.hidden = true;
+    return;
+  }
+
+  const sel = selectWindowServers(ispEntry, state.preferredWindow);
+  el.serversSection.hidden = false;
+
+  const header = document.createElement("div");
+  header.className = "servers-header";
+  const title = document.createElement("h2");
+  title.className = "servers-title";
+  title.textContent = tr(state.lang, "serversTitle");
+  header.appendChild(title);
+
+  if (sel.servers.length) {
+    const badge = document.createElement("span");
+    badge.className = "servers-count";
+    badge.textContent = tr(state.lang, "serversBadge", { n: sel.servers.length });
+    header.appendChild(badge);
+  }
+  el.serversSection.appendChild(header);
+
+  if (!sel.servers.length) {
+    const empty = document.createElement("p");
+    empty.className = "servers-empty";
+    empty.textContent = tr(state.lang, "serversPending");
+    el.serversSection.appendChild(empty);
+    return;
+  }
+
+  const list = document.createElement("div");
+  list.className = "servers-list";
+  sel.servers.forEach((sv, idx) => {
+    const row = document.createElement("div");
+    row.className = idx === 0 ? "server-row top-server" : "server-row";
+
+    const main = document.createElement("div");
+    main.className = "server-main";
+
+    const rank = document.createElement("span");
+    rank.className = "rank-badge ltr-mono";
+    rank.textContent = `#${idx + 1}`;
+    main.appendChild(rank);
+
+    const info = document.createElement("div");
+    info.className = "server-info";
+
+    const nameRow = document.createElement("div");
+    nameRow.className = "server-name-row";
+    const sName = document.createElement("span");
+    sName.className = "server-name";
+    sName.textContent = sv.server.replace(" - ", " — ");
+    nameRow.appendChild(sName);
+    if (sv.country) {
+      const cSpan = document.createElement("span");
+      cSpan.className = "server-country";
+      cSpan.textContent = sv.country;
+      nameRow.appendChild(cSpan);
+    }
+    info.appendChild(nameRow);
+
+    const meta = document.createElement("div");
+    meta.className = "server-meta";
+    const routePill = document.createElement("span");
+    routePill.className = "route-pill ltr-mono";
+    routePill.textContent = sv.route;
+    meta.appendChild(routePill);
+
+    if (sv.avgPing > 0) {
+      const ping = document.createElement("span");
+      ping.className = "ping-pill ltr-mono";
+      ping.textContent = tr(state.lang, "pingMs", { n: sv.avgPing });
+      meta.appendChild(ping);
+    }
+
+    const okSpan = document.createElement("span");
+    okSpan.textContent = tr(state.lang, "connsLabel", { ok: sv.ok });
+    meta.appendChild(okSpan);
+
+    const cliSpan = document.createElement("span");
+    cliSpan.textContent = tr(state.lang, "clientsLabel", { n: sv.clients });
+    meta.appendChild(cliSpan);
+
+    info.appendChild(meta);
+    main.appendChild(info);
+    row.appendChild(main);
+
+    const copyVal = `${sv.server} · ${sv.route}`;
+    const copyKey = `srv:${copyVal}`;
+    const isCopied = state.copiedRoute === copyKey;
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = isCopied ? "copy-btn copied" : "copy-btn";
+    copyBtn.textContent = tr(state.lang, isCopied ? "copiedBtn" : "copyBtn");
+    copyBtn.addEventListener("click", async () => {
+      if (await copyText(copyVal)) {
+        state.copiedRoute = copyKey;
+        hapticSuccess();
+        showToast(tr(state.lang, "copyRouteToast", { route: copyVal }));
+        renderServers();
+        setTimeout(() => {
+          if (state.copiedRoute === copyKey) {
+            state.copiedRoute = "";
+            renderServers();
+          }
+        }, 1600);
+      }
+    });
+    row.appendChild(copyBtn);
+    list.appendChild(row);
+  });
+  el.serversSection.appendChild(list);
+}
+
 function renderAll() {
   renderStatus();
   renderDetectBanner();
   renderChips();
+  renderServers();
   renderRoutes();
 }
 
@@ -488,8 +610,11 @@ async function loadAdvisory() {
   el.refreshBtn.classList.add("spinning");
   renderAll();
 
+  const initData = String(tg?.initData || "").trim();
+  const authHeaders = initData ? { "X-Telegram-Init-Data": initData } : {};
+
   try {
-    const live = await fetchJsonWithTimeout(ADVISORY_LIVE_URL, 5500);
+    const live = await fetchJsonWithTimeout(ADVISORY_LIVE_URL, 5500, authHeaders);
     const parsed = parseAdvisorySnapshot(live);
     if (!parsed.orderedKeys.length && !live?.ok) throw new Error("invalid live snapshot");
     state.snapshot = parsed;
@@ -600,6 +725,7 @@ function wireEvents() {
       state.preferredWindow = btn.dataset.window === "7d" ? "7d" : "48h";
       writeStorage(PREF_WIN_KEY, state.preferredWindow);
       hapticSelect();
+      renderServers();
       renderRoutes();
     });
   }
@@ -608,6 +734,7 @@ function wireEvents() {
     const entry = state.snapshot.isps.get(state.selectedIsp);
     if (!entry) return;
     const sel = selectWindowRoutes(entry, state.preferredWindow);
+    const srvSel = selectWindowServers(entry, state.preferredWindow);
     const text = formatShareSummary(
       entry,
       state.selectedIsp,
@@ -615,6 +742,8 @@ function wireEvents() {
       sel.routes,
       state.lang,
       state.snapshot.generatedAt,
+      Date.now(),
+      srvSel.servers,
     );
     if (await copyText(text)) {
       hapticSuccess();

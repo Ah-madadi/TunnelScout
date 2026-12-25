@@ -16,6 +16,7 @@ import {
   parseLaunchParams,
   resolveIspLabel,
   selectWindowRoutes,
+  selectWindowServers,
 } from "./advisory_core.mjs";
 import {
   isDatacenterIsp as workerIsDc,
@@ -139,7 +140,7 @@ assert.deepEqual(parseLaunchParams({ search: "?isp=mokhaberat&window=7d&lang=ru&
 });
 assert.equal(resolveIspLabel("mci", "MCI", "fa"), "همراه اول (MCI)");
 
-// 5. Share summary formatting in all 3 languages
+// 5. Share summary formatting in all 3 languages (including optional top servers)
 for (const lang of ["fa", "en", "ru"]) {
   const txt = formatShareSummary(
     parsed.isps.get("mci"),
@@ -149,10 +150,39 @@ for (const lang of ["fa", "en", "ru"]) {
     lang,
     rawSnapshot.generated_at,
     Date.parse("2026-12-25T02:29:51.337Z"),
+    [{ server: "Boston - Harvard", route: "ikev2:500", avgPing: 112 }],
   );
   assert.ok(txt.includes("stealth:443"), `${lang} summary includes top route`);
+  assert.ok(txt.includes("Boston - Harvard"), `${lang} summary includes top server`);
   assert.ok(txt.includes("https://github.com/Ah-madadi/TunnelScout"), `${lang} summary includes repo URL`);
 }
+
+// 5b. Telegram-verified top servers parsing & window fallback
+const tgSnap = parseAdvisorySnapshot({
+  ok: true,
+  telegram_verified: true,
+  generated_at: "2026-12-25T02:09:51.337Z",
+  isps: {
+    mci: {
+      display_name: "MCI",
+      country: "Iran",
+      w48h: [],
+      w7d: [{ proto: "ikev2", port: 500, tried: 10, ok: 8, rate: 0.8, score: 0.5 }],
+      s48h: [],
+      s7d: [
+        { server: "Boston - Harvard", country: "United States", proto: "ikev2", port: 500, ok: 5, clients: 2, avg_ping: 112 },
+        { server: "1.2.3.4", country: "Germany", proto: "tcp", port: 443, ok: 99, clients: 9, avg_ping: 50 },
+      ],
+    },
+  },
+});
+assert.equal(tgSnap.telegramVerified, true);
+const mciSrv = selectWindowServers(tgSnap.isps.get("mci"), "48h");
+assert.equal(mciSrv.activeWindow, "7d");
+assert.equal(mciSrv.fellBack, true);
+assert.equal(mciSrv.servers.length, 1, "raw IP server label rejected");
+assert.equal(mciSrv.servers[0].server, "Boston - Harvard");
+assert.equal(mciSrv.servers[0].avgPing, 112);
 
 // 6. Static security & mobile-viewport (#344) checks
 const indexHtml = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");

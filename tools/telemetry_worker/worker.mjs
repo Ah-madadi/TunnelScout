@@ -16,6 +16,9 @@
 const MAX_BODY = 32 * 1024;
 const MAX_LOG = 8000;
 const MAX_ROUTES = 12;
+const MAX_SERVERS = 8;
+const MAX_META_SERVERS = 6;
+const TELEGRAM_INITDATA_MAX_AGE_SEC = 86400;
 const MAX_SUMMARY = 3900; // Telegram's cap is 4096; leave room for the header
 const EVENTS = new Set(["run_finished", "quick_find", "tk_error", "session", "feedback"]);
 const ALLOWED_PROTOS = new Set(["wireguard", "ikev2", "udp", "tcp", "stealth", "wstunnel"]);
@@ -23,7 +26,7 @@ const RETENTION_SECONDS = 90 * 24 * 3600;
 const MAX_READ = 500;
 const EVENTS_MAX_LIST_PAGES = 5;
 const EVENTS_MAX_GETS = 40; // stay under Cloudflare Free-plan 50-subrequest cap (list + get)
-const ADVISORY_CACHE_KEY = "advisory:snapshot:v2";
+const ADVISORY_CACHE_KEY = "advisory:snapshot:v3";
 const ADVISORY_TTL_MS = 15 * 60 * 1000;
 const ADVISORY_MIN_TRIED = 5;
 const ADVISORY_MIN_CLIENTS = 2;
@@ -33,11 +36,13 @@ const ADVISORY_HEADERS = {
   "content-type": "application/json",
   "cache-control": "public, max-age=900",
   "access-control-allow-origin": "*",
+  "vary": "X-Telegram-Init-Data",
   "x-content-type-options": "nosniff",
 };
 const ADVISORY_CORS_HEADERS = {
   "access-control-allow-origin": "*",
   "access-control-allow-methods": "GET, OPTIONS",
+  "access-control-allow-headers": "X-Telegram-Init-Data",
   "access-control-max-age": "86400",
 };
 
@@ -126,6 +131,176 @@ export function isDatacenterIsp(ispKey) {
   return VPN_DATACENTER_PATTERNS.some((pat) => key.includes(pat));
 }
 
+export function cleanServerLabel(raw, limit = 56) {
+  const cleaned = asLine(raw, limit);
+  if (!cleaned) return "";
+  if (/\b\d{1,3}(?:\.\d{1,3}){3}\b/.test(cleaned) || /<user>|<home>/i.test(cleaned)) return "";
+  if (!/^[A-Za-z0-9][A-Za-z0-9 .,'&-]{1,55}$/.test(cleaned)) return "";
+  return cleaned;
+}
+
+const LOG_LINE_RE = /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\s+\[(\w+)\]\s+(.*)$/;
+const LOG_HEADER_COUNTRY_RE = /\[(\d+)\/\d+\]\s+([A-Za-z0-9 .,'&-]{2,48})\s+\(([A-Za-z0-9 .,'&-]{2,48})\)\s+via\s+([a-z0-9]+:\d+)/i;
+const LOG_HEADER_SIMPLE_RE = /\[(\d+)\/\d+\]\s+([A-Za-z0-9 .,'&-]{2,56})\s+via\s+([a-z0-9]+:\d+)/i;
+const LOG_CONNECTING_RE = /^Connecting to ([A-Za-z0-9 .,'&-]{2,56}) via ([a-z0-9]+:\d+)$/i;
+const LOG_CONNECTED_TO_RE = /^Connected to ([A-Za-z0-9 .,'&-]{2,56}) via ([a-z0-9]+:\d+) in [\d.]+s/i;
+const LOG_CONNECTED_IN_RE = /Connected in [\d.]+s/i;
+const LOG_PING_AVG_RE = /Ping avg (\d+) ms/i;
+const LOG_DROP_RE = /tunnel dropped|carried no traffic|carries no traffic|Stopped while/i;
+
+export function extractServerHitsFromLog(logText) {
+  if (!logText || typeof logText !== "string") return [];
+  const blocks = [];
+  let cur = null;
+  for (const rawLine of logText.split(/\r?\n/)) {
+    const m = rawLine.match(LOG_LINE_RE);
+    if (!m) continue;
+    const msg = m[2].trim();
+    const hc = msg.match(LOG_HEADER_COUNTRY_RE);
+    if (hc) {
+      if (cur) blocks.push(cur);
+      cur = { server: hc[2].trim(), country: hc[3].trim(), route: hc[4].toLowerCase(), connected: false, ping: null, dropped: false };
+      continue;
+    }
+    const hs = msg.match(LOG_HEADER_SIMPLE_RE);
+    if (hs) {
+      if (cur) blocks.push(cur);
+      cur = { server: hs[2].trim(), country: "", route: hs[3].toLowerCase(), connected: false, ping: null, dropped: false };
+      continue;
+    }
+    const cg = msg.match(LOG_CONNECTING_RE);
+    if (cg) {
+      if (cur) blocks.push(cur);
+      cur = { server: cg[1].trim(), country: "", route: cg[2].toLowerCase(), connected: false, ping: null, dropped: false };
+      continue;
+    }
+    if (!cur) continue;
+    const ct = msg.match(LOG_CONNECTED_TO_RE);
+    if (ct) {
+      cur.connected = true;
+      cur.server = ct[1].trim();
+      cur.route = ct[2].toLowerCase();
+      continue;
+    }
+    if (LOG_CONNECTED_IN_RE.test(msg)) {
+      cur.connected = true;
+    }
+    const pm = msg.match(LOG_PING_AVG_RE);
+    if (pm) {
+      cur.ping = asCount(pm[1]);
+    }
+    if (LOG_DROP_RE.test(msg)) {
+      cur.dropped = true;
+    }
+  }
+  if (cur) blocks.push(cur);
+
+  const agg = new Map();
+  for (const b of blocks) {
+    if (!b.connected || b.ping === null || b.dropped) continue;
+    const pp = parseProtoPort(b.route);
+    const server = cleanServerLabel(b.server);
+    if (!pp || !server) continue;
+    const country = cleanServerLabel(b.country, 40);
+    const route = `${pp.proto}:${pp.port}`;
+    const key = `${server.toLowerCase()}|${route}`;
+    if (!agg.has(key)) {
+      agg.set(key, { server, country, route, ok: 0, pingSum: 0, pingCount: 0 });
+    }
+    const slot = agg.get(key);
+    if (!slot.country && country) slot.country = country;
+    slot.ok += 1;
+    if (b.ping > 0) {
+      slot.pingSum += b.ping;
+      slot.pingCount += 1;
+    }
+  }
+
+  const out = [...agg.values()].map((s) => ({
+    server: s.server,
+    country: s.country,
+    route: s.route,
+    ok: s.ok,
+    ping: s.pingCount > 0 ? Math.round(s.pingSum / s.pingCount) : 0,
+  }));
+  out.sort((a, b) => b.ok - a.ok || (a.ping || 9999) - (b.ping || 9999) || a.server.localeCompare(b.server));
+  return out.slice(0, MAX_SERVERS);
+}
+
+export function stripAdvisoryServers(snapshot) {
+  if (!snapshot || typeof snapshot !== "object") {
+    return { ok: true, generated_at: "", isps: {} };
+  }
+  const isps = {};
+  for (const [key, entry] of Object.entries(snapshot.isps || {})) {
+    if (!entry || typeof entry !== "object") continue;
+    isps[key] = {
+      display_name: entry.display_name,
+      country: entry.country,
+      w48h: Array.isArray(entry.w48h) ? entry.w48h : [],
+      w7d: Array.isArray(entry.w7d) ? entry.w7d : [],
+    };
+  }
+  return {
+    ok: Boolean(snapshot.ok),
+    generated_at: snapshot.generated_at || "",
+    isps,
+  };
+}
+
+export async function verifyTelegramInitData(initData, botToken, nowMs = Date.now(), maxAgeSec = TELEGRAM_INITDATA_MAX_AGE_SEC) {
+  if (!initData || typeof initData !== "string" || initData.length > 4096 || !botToken) return false;
+  let params;
+  try {
+    params = new URLSearchParams(initData);
+  } catch {
+    return false;
+  }
+  const hashHex = String(params.get("hash") || "").trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(hashHex)) return false;
+
+  const authDate = Number(params.get("auth_date"));
+  const nowSec = Math.floor(nowMs / 1000);
+  if (!Number.isFinite(authDate) || authDate <= 0 || authDate > nowSec + 300 || nowSec - authDate > maxAgeSec) {
+    return false;
+  }
+
+  const pairs = [];
+  for (const [key, value] of params.entries()) {
+    if (key === "hash") continue;
+    pairs.push([key, value]);
+  }
+  if (!pairs.length) return false;
+  pairs.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  const dataCheckString = pairs.map(([k, v]) => `${k}=${v}`).join("\n");
+
+  try {
+    const enc = new TextEncoder();
+    const webAppKey = await crypto.subtle.importKey(
+      "raw",
+      enc.encode("WebAppData"),
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["sign"],
+    );
+    const secretBytes = await crypto.subtle.sign("HMAC", webAppKey, enc.encode(botToken));
+    const hmacKey = await crypto.subtle.importKey(
+      "raw",
+      secretBytes,
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["sign"],
+    );
+    const sigBuf = await crypto.subtle.sign("HMAC", hmacKey, enc.encode(dataCheckString));
+    const expectedHex = [...new Uint8Array(sigBuf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+    let diff = 0;
+    for (let i = 0; i < 64; i++) diff |= expectedHex.charCodeAt(i) ^ hashHex.charCodeAt(i);
+    return diff === 0;
+  } catch {
+    return false;
+  }
+}
+
 export function buildAdvisorySnapshot(events, nowMs = Date.now(), minTried = ADVISORY_MIN_TRIED, minClients = ADVISORY_MIN_CLIENTS) {
   const cutoff48h = nowMs - 48 * 3600 * 1000;
   const cutoff7d = nowMs - 7 * 24 * 3600 * 1000;
@@ -138,10 +313,26 @@ export function buildAdvisorySnapshot(events, nowMs = Date.now(), minTried = ADV
     return winMap.get(ppKey);
   };
 
+  const ensureServerSlot = (srvMap, key, server, country, proto, port) => {
+    if (!srvMap.has(key)) {
+      srvMap.set(key, { server, country, proto, port, byClient: new Map() });
+    }
+    const slot = srvMap.get(key);
+    if (!slot.country && country) slot.country = country;
+    return slot;
+  };
+
   const recordClient = (slot, client, tsMs, tried, ok) => {
     const prev = slot.byClient.get(client);
     if (!prev || tsMs > prev.tsMs || (tsMs === prev.tsMs && tried > prev.tried)) {
       slot.byClient.set(client, { tsMs, tried, ok });
+    }
+  };
+
+  const recordServerClient = (slot, client, tsMs, ok, ping) => {
+    const prev = slot.byClient.get(client);
+    if (!prev || tsMs > prev.tsMs || (tsMs === prev.tsMs && ok > prev.ok)) {
+      slot.byClient.set(client, { tsMs, ok, ping });
     }
   };
 
@@ -161,6 +352,8 @@ export function buildAdvisorySnapshot(events, nowMs = Date.now(), minTried = ADV
         country: asLine(ev.country, 60),
         w48h: new Map(),
         w7d: new Map(),
+        s48h: new Map(),
+        s7d: new Map(),
       });
     }
     const ispEntry = byIsp.get(ispKey);
@@ -180,6 +373,24 @@ export function buildAdvisorySnapshot(events, nowMs = Date.now(), minTried = ADV
       if (tsMs >= cutoff48h) {
         const s48 = ensureSlot(ispEntry.w48h, ppKey, pp.proto, pp.port);
         recordClient(s48, client, tsMs, tried, ok);
+      }
+    }
+
+    for (const sv of ev.servers || []) {
+      const pp = parseProtoPort(sv?.route);
+      const server = cleanServerLabel(sv?.server);
+      const ok = asCount(sv?.ok);
+      if (!pp || !server || ok <= 0) continue;
+      const ping = asCount(sv?.ping);
+      const country = cleanServerLabel(sv?.country, 40);
+      const sKey = `${server.toLowerCase()}|${pp.proto}:${pp.port}`;
+
+      const srv7 = ensureServerSlot(ispEntry.s7d, sKey, server, country, pp.proto, pp.port);
+      recordServerClient(srv7, client, tsMs, ok, ping);
+
+      if (tsMs >= cutoff48h) {
+        const srv48 = ensureServerSlot(ispEntry.s48h, sKey, server, country, pp.proto, pp.port);
+        recordServerClient(srv48, client, tsMs, ok, ping);
       }
     }
   }
@@ -203,6 +414,51 @@ export function buildAdvisorySnapshot(events, nowMs = Date.now(), minTried = ADV
     return out.slice(0, 16);
   };
 
+  const finalizeServers = (srvMap) => {
+    const all = [];
+    for (const item of srvMap.values()) {
+      const clients = item.byClient.size;
+      let ok = 0;
+      let pingSum = 0;
+      let pingCount = 0;
+      for (const sample of item.byClient.values()) {
+        ok += sample.ok;
+        if (sample.ping > 0) {
+          pingSum += sample.ping;
+          pingCount += 1;
+        }
+      }
+      if (ok <= 0) continue;
+      all.push({
+        server: item.server,
+        country: item.country,
+        proto: item.proto,
+        port: item.port,
+        ok,
+        clients,
+        avg_ping: pingCount > 0 ? Math.round(pingSum / pingCount) : 0,
+      });
+    }
+    all.sort(
+      (a, b) =>
+        b.clients - a.clients ||
+        b.ok - a.ok ||
+        (a.avg_ping || 9999) - (b.avg_ping || 9999) ||
+        a.server.localeCompare(b.server),
+    );
+    const out = [];
+    const seenPerServer = new Map();
+    for (const item of all) {
+      const sk = item.server.toLowerCase();
+      const cnt = seenPerServer.get(sk) || 0;
+      if (cnt >= 2) continue;
+      seenPerServer.set(sk, cnt + 1);
+      out.push(item);
+      if (out.length >= MAX_SERVERS) break;
+    }
+    return out;
+  };
+
   const isps = {};
   for (const [ispKey, entry] of byIsp.entries()) {
     const w48h = finalize(entry.w48h);
@@ -213,6 +469,8 @@ export function buildAdvisorySnapshot(events, nowMs = Date.now(), minTried = ADV
       country: entry.country,
       w48h,
       w7d,
+      s48h: finalizeServers(entry.s48h),
+      s7d: finalizeServers(entry.s7d),
     };
   }
 
@@ -275,6 +533,7 @@ export function cleanPayload(raw) {
     }
   }
   const event = asLine(raw?.event, 40).toLowerCase();
+  const log = asText(raw?.log_excerpt, MAX_LOG);
   return {
     app: asLine(raw?.app, 60) || "unknown",
     version: asLine(raw?.version, 40) || "?",
@@ -287,7 +546,8 @@ export function cleanPayload(raw) {
     isp: asLine(raw?.isp, 80),
     asn: asLine(raw?.asn, 32),
     routes: routeRows(raw?.route_yields),
-    log: asText(raw?.log_excerpt, MAX_LOG),
+    servers: extractServerHitsFromLog(log),
+    log,
     extra: cleanedExtra,
   };
 }
@@ -332,6 +592,7 @@ export function kvRecord(payload, now = new Date()) {
     asn: payload.asn,
     client: payload.clientId,
     routes: payload.routes,
+    servers: Array.isArray(payload.servers) ? payload.servers : [],
     extra: payload.extra,
   };
 }
@@ -370,10 +631,28 @@ export function buildAdvisoryMetadata(rec) {
   if (!routes.length) return attachDigest(base, recRoutes.length === 0);
   const country = asLine(rec.country, 24);
   const origRouteCount = recRoutes.length;
+  const srvTuples = [];
+  for (const sv of (Array.isArray(rec.servers) ? rec.servers : []).slice(0, MAX_META_SERVERS)) {
+    const pp = parseProtoPort(sv?.route);
+    const server = cleanServerLabel(sv?.server);
+    if (!pp || !server) continue;
+    const country = cleanServerLabel(sv?.country, 40);
+    srvTuples.push([server, country, `${pp.proto}:${pp.port}`, Math.max(1, asCount(sv?.ok)), asCount(sv?.ping)]);
+  }
   while (routes.length) {
     const candidate = { ...base, adv: { isp, c: country, r: routes } };
     if (byteLen(candidate) <= ADVISORY_META_MAX_BYTES) {
-      return attachDigest(candidate, routes.length === origRouteCount);
+      const allRoutes = routes.length === origRouteCount;
+      const withDigest = attachDigest(candidate, allRoutes);
+      const shrinkable = srvTuples.slice();
+      while (shrinkable.length) {
+        const withServers = { ...withDigest, adv: { ...withDigest.adv, s: shrinkable } };
+        if (byteLen(withServers) <= ADVISORY_META_MAX_BYTES) {
+          return withServers;
+        }
+        shrinkable.pop();
+      }
+      return withDigest;
     }
     routes.pop();
   }
@@ -440,6 +719,11 @@ export async function readAdvisoryEvents(env, { days = 7, maxLegacyGets = ADVISO
           routes: meta.adv.r
             .filter((row) => Array.isArray(row) && row.length >= 3)
             .map(([route, tried, ok]) => ({ route, tried, ok })),
+          servers: Array.isArray(meta.adv.s)
+            ? meta.adv.s
+                .filter((row) => Array.isArray(row) && row.length >= 4)
+                .map(([server, country, route, ok, ping = 0]) => ({ server, country, route, ok, ping }))
+            : [],
         });
       } else {
         legacyKeys.push({ name: key.name, ts });
@@ -577,11 +861,18 @@ export default {
           ),
         );
       }
+      const rawInitData = (request.headers.get("x-telegram-init-data") || "").trim();
+      const tgVerified = rawInitData ? await verifyTelegramInitData(rawInitData, env.TELEGRAM_BOT_TOKEN, nowMs) : false;
+      const viewSnapshot = tgVerified ? { ...snapshot, telegram_verified: true } : stripAdvisoryServers(snapshot);
+      const respHeaders = rawInitData
+        ? { ...ADVISORY_HEADERS, "cache-control": "private, no-store" }
+        : ADVISORY_HEADERS;
+
       const rawIsp = url.searchParams.get("isp");
       if (rawIsp !== null && rawIsp.trim() !== "") {
         const ispKey = normalizeIspKey(rawIsp);
         const winParam = (url.searchParams.get("window") || "").trim().toLowerCase();
-        const rawEntry = ispKey && snapshot?.isps ? snapshot.isps[ispKey] || null : null;
+        const rawEntry = ispKey && viewSnapshot?.isps ? viewSnapshot.isps[ispKey] || null : null;
         let filteredEntry = rawEntry;
         if (rawEntry && (winParam === "48h" || winParam === "7d")) {
           filteredEntry = {
@@ -589,20 +880,27 @@ export default {
             country: rawEntry.country,
             w48h: winParam === "48h" ? rawEntry.w48h || [] : [],
             w7d: winParam === "7d" ? rawEntry.w7d || [] : [],
+            ...(tgVerified
+              ? {
+                  s48h: winParam === "48h" ? rawEntry.s48h || [] : [],
+                  s7d: winParam === "7d" ? rawEntry.s7d || [] : [],
+                }
+              : {}),
           };
         }
         return new Response(
           JSON.stringify({
             ok: true,
-            generated_at: snapshot.generated_at,
+            generated_at: viewSnapshot.generated_at,
+            ...(tgVerified ? { telegram_verified: true } : {}),
             isp_key: ispKey,
             advisory: filteredEntry,
             isps: filteredEntry && ispKey ? { [ispKey]: filteredEntry } : {},
           }),
-          { status: 200, headers: ADVISORY_HEADERS },
+          { status: 200, headers: respHeaders },
         );
       }
-      return new Response(bodyStr, { status: 200, headers: ADVISORY_HEADERS });
+      return new Response(JSON.stringify(viewSnapshot), { status: 200, headers: respHeaders });
     }
     if (url.pathname === "/events") {
       if (request.method !== "GET") return json({ ok: false, error: "GET only" }, 405);

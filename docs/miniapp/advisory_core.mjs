@@ -158,6 +158,13 @@ export const I18N = {
     detectFailed: "تشخیص خودکار اپراتور ممکن نشد.",
     win48h: "۴۸ ساعت",
     win7d: "۷ روز",
+    serversTitle: "سرورهای برتر متصل‌شده",
+    serversBadge: "{n} سرور",
+    serversPending: "به‌محض ثبت تست‌های جدید روی این اپراتور، سرورهای برتر اینجا نمایش داده می‌شوند.",
+    pingMs: "{n} ms",
+    connsLabel: "{ok} اتصال",
+    clientsLabel: "{n} کاربر",
+    shareServersHeader: "سرورهای برتر:",
     updatedAt: "به‌روزرسانی: {time}",
     updatedUnknown: "زمان به‌روزرسانی نامشخص",
     fallbackWin48To7: "دادهٔ کافی در ۴۸ ساعت اخیر نبود؛ نتایج ۷ روز اخیر نمایش داده شده است.",
@@ -206,6 +213,13 @@ export const I18N = {
     detectFailed: "Could not detect your ISP automatically.",
     win48h: "48h",
     win7d: "7d",
+    serversTitle: "Top Connected Servers",
+    serversBadge: "{n} servers",
+    serversPending: "Top servers will appear here as new runs are recorded on this carrier.",
+    pingMs: "{n} ms",
+    connsLabel: "{ok} ok",
+    clientsLabel: "{n} users",
+    shareServersHeader: "Top servers:",
     updatedAt: "Updated: {time}",
     updatedUnknown: "Update time unavailable",
     fallbackWin48To7: "No quorum in the last 48 hours; showing 7-day rankings instead.",
@@ -254,6 +268,13 @@ export const I18N = {
     detectFailed: "Не удалось определить оператора автоматически.",
     win48h: "48 ч",
     win7d: "7 дн",
+    serversTitle: "Лучшие подключённые серверы",
+    serversBadge: "{n} серверов",
+    serversPending: "Лучшие серверы появятся по мере новых тестов на этом операторе.",
+    pingMs: "{n} ms",
+    connsLabel: "{ok} усп.",
+    clientsLabel: "{n} польз.",
+    shareServersHeader: "Лучшие серверы:",
     updatedAt: "Обновлено: {time}",
     updatedUnknown: "Время обновления неизвестно",
     fallbackWin48To7: "За последние 48 ч недостаточно данных; показаны результаты за 7 дней.",
@@ -369,10 +390,47 @@ function sanitizeRows(rows) {
   return out.slice(0, 16);
 }
 
+function sanitizeServerRows(rows) {
+  if (!Array.isArray(rows)) return [];
+  const out = [];
+  for (const row of rows) {
+    if (!row || typeof row !== "object") continue;
+    const server = String(row.server || "").replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 56);
+    if (!server || /\b\d{1,3}(?:\.\d{1,3}){3}\b/.test(server) || /<user>|<home>/i.test(server)) continue;
+    if (!/^[A-Za-z0-9][A-Za-z0-9 .,'&-]{1,55}$/.test(server)) continue;
+    const country = String(row.country || "").replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 40);
+    const proto = String(row.proto || "").trim().toLowerCase();
+    const port = Number(row.port);
+    if (!ALLOWED_PROTOS.has(proto) || !Number.isInteger(port) || port < 1 || port > 65535) continue;
+    const ok = nonNegInt(row.ok);
+    if (ok <= 0) continue;
+    const clients = Math.max(1, nonNegInt(row.clients));
+    const avgPing = nonNegInt(row.avg_ping);
+    out.push({
+      server,
+      country,
+      proto,
+      port,
+      route: `${proto}:${port}`,
+      ok,
+      clients,
+      avgPing,
+    });
+  }
+  out.sort(
+    (a, b) =>
+      b.clients - a.clients ||
+      b.ok - a.ok ||
+      (a.avgPing || 9999) - (b.avgPing || 9999) ||
+      a.server.localeCompare(b.server),
+  );
+  return out.slice(0, 8);
+}
+
 export function parseAdvisorySnapshot(payload) {
   const isps = new Map();
   if (!payload || typeof payload !== "object" || payload.ok !== true || !payload.isps || typeof payload.isps !== "object") {
-    return { generatedAt: "", isps, orderedKeys: [] };
+    return { generatedAt: "", telegramVerified: false, isps, orderedKeys: [] };
   }
 
   for (const [rawKey, entry] of Object.entries(payload.isps)) {
@@ -381,11 +439,13 @@ export function parseAdvisorySnapshot(payload) {
     if (!key || isDatacenterIsp(key)) continue;
     const w48h = sanitizeRows(entry.w48h);
     const w7d = sanitizeRows(entry.w7d);
+    const s48h = sanitizeServerRows(entry.s48h);
+    const s7d = sanitizeServerRows(entry.s7d);
     if (!w48h.length && !w7d.length) continue;
     const displayName = String(entry.display_name || key).replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 80);
     const country = String(entry.country || "").replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 60);
     const totalTried = w48h.reduce((s, r) => s + r.tried, 0) + w7d.reduce((s, r) => s + r.tried, 0);
-    isps.set(key, { key, displayName, country, w48h, w7d, totalTried });
+    isps.set(key, { key, displayName, country, w48h, w7d, s48h, s7d, totalTried });
   }
 
   const orderedKeys = [...isps.keys()].sort((a, b) => {
@@ -398,7 +458,7 @@ export function parseAdvisorySnapshot(payload) {
   });
 
   const generatedAt = typeof payload.generated_at === "string" ? payload.generated_at.trim() : "";
-  return { generatedAt, isps, orderedKeys };
+  return { generatedAt, telegramVerified: payload.telegram_verified === true, isps, orderedKeys };
 }
 
 export function selectWindowRoutes(ispEntry, preferredWindow = "48h") {
@@ -422,6 +482,29 @@ export function selectWindowRoutes(ispEntry, preferredWindow = "48h") {
     };
   }
   return { requestedWindow, activeWindow: requestedWindow, fellBack: false, routes: [] };
+}
+
+export function selectWindowServers(ispEntry, preferredWindow = "48h") {
+  const requestedWindow = preferredWindow === "7d" ? "7d" : "48h";
+  if (!ispEntry || typeof ispEntry !== "object") {
+    return { requestedWindow, activeWindow: requestedWindow, fellBack: false, servers: [] };
+  }
+  const s48h = Array.isArray(ispEntry.s48h) ? ispEntry.s48h : [];
+  const s7d = Array.isArray(ispEntry.s7d) ? ispEntry.s7d : [];
+  const primary = requestedWindow === "48h" ? s48h : s7d;
+  const fallback = requestedWindow === "48h" ? s7d : s48h;
+  if (primary.length > 0) {
+    return { requestedWindow, activeWindow: requestedWindow, fellBack: false, servers: primary };
+  }
+  if (fallback.length > 0) {
+    return {
+      requestedWindow,
+      activeWindow: requestedWindow === "48h" ? "7d" : "48h",
+      fellBack: true,
+      servers: fallback,
+    };
+  }
+  return { requestedWindow, activeWindow: requestedWindow, fellBack: false, servers: [] };
 }
 
 function parseStartToken(rawToken) {
@@ -481,7 +564,16 @@ export function formatRelativeTime(isoString, lang = "fa", nowMs = Date.now()) {
   return tr(lang, "daysAgo", { n: Math.floor(diffHours / 24) });
 }
 
-export function formatShareSummary(ispEntry, ispKey, activeWindow, routes, lang = "fa", generatedAt = "", nowMs = Date.now()) {
+export function formatShareSummary(
+  ispEntry,
+  ispKey,
+  activeWindow,
+  routes,
+  lang = "fa",
+  generatedAt = "",
+  nowMs = Date.now(),
+  servers = [],
+) {
   const ispLabel = resolveIspLabel(ispKey, ispEntry?.displayName, lang);
   const winLabel = tr(lang, activeWindow === "7d" ? "win7d" : "win48h");
   const lines = [tr(lang, "shareHeader", { isp: ispLabel, win: winLabel })];
@@ -493,6 +585,14 @@ export function formatShareSummary(ispEntry, ispKey, activeWindow, routes, lang 
       const pct = Math.round(r.rate * 100);
       lines.push(`${idx + 1}. ${r.route} — ${pct}% (${r.ok}/${r.tried})`);
     });
+  }
+  const topServers = Array.isArray(servers) ? servers.slice(0, 3) : [];
+  if (topServers.length) {
+    lines.push("", tr(lang, "shareServersHeader"));
+    for (const sv of topServers) {
+      const pingPart = sv.avgPing ? ` (${sv.avgPing} ms)` : "";
+      lines.push(`• ${sv.server} · ${sv.route}${pingPart}`);
+    }
   }
   if (generatedAt) {
     lines.push(tr(lang, "shareUpdated", { time: formatRelativeTime(generatedAt, lang, nowMs) }));
