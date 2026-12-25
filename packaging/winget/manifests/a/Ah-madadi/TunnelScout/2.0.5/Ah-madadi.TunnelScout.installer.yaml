@@ -1,0 +1,18 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json
+
+PackageIdentifier: Ah-madadi.TunnelScout
+PackageVersion: 2.0.5
+InstallerType: inno
+Scope: user
+InstallModes:
+  - interactive
+  - silent
+  - silentWithProgress
+UpgradeBehavior: install
+ProductCode: '{8F64D9C2-3F1B-4A6A-9D7A-9B0D3F7E1801}_is1'
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/Ah-madadi/TunnelScout/releases/download/v2.0.5/TunnelScout-Setup-windows-x64.exe
+    InstallerSha256: 528C0E55A3D8A7942F2351C0E94058E2D173AE32761F7759F7D8C9447B4AFF7D
+ManifestType: installer
+ManifestVersion: 1.10.0
