@@ -215,6 +215,18 @@ kvStore.set(`e:${old}:old`, { value: JSON.stringify({ ts: old, event: "session" 
 assert.equal((await (await getEvents("?days=7")).json()).count, 2, "a 30-day-old event is outside days=7");
 assert.equal((await (await getEvents("?days=60")).json()).count, 3);
 
+// A known client gets a display name from the KV "aliases" map, shown right under Client.
+kvStore.set("aliases", { value: JSON.stringify({ [sample.client_id]: "Tester One" }) });
+calls.length = 0;
+await call(post(JSON.stringify({ ...sample, event: "session", log_excerpt: "" })), readEnv);
+await Promise.all(pending.splice(0));
+assert.match(calls[0].init.body.get("text"), /Client: 6f3a91c2\nName: Tester One/);
+kvStore.delete("aliases");
+calls.length = 0;
+await call(post(JSON.stringify({ ...sample, event: "session", log_excerpt: "" })), readEnv);
+await Promise.all(pending.splice(0));
+assert.doesNotMatch(calls[0].init.body.get("text"), /Name: /, "an unknown client has no Name line");
+
 // A failing KV never breaks the app's POST — Telegram still gets its message.
 const badKv = { async put() { throw new Error("kv quota"); } };
 const failures = [];

@@ -1,0 +1,162 @@
+// Node.js selftest for TunnelScout Telegram Mini-App (no browser or network required).
+//   node docs/miniapp/selftest.mjs
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import {
+  formatShareSummary,
+  isDatacenterIsp as appIsDc,
+  normalizeIspKey as appNormalize,
+  parseAdvisorySnapshot,
+  parseLaunchParams,
+  resolveIspLabel,
+  selectWindowRoutes,
+} from "./advisory_core.mjs";
+import {
+  isDatacenterIsp as workerIsDc,
+  normalizeIspKey as workerNormalize,
+} from "../../tools/telemetry_worker/worker.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+// 1. 100% parity with Cloudflare Worker ISP normalization & VPN datacenter filtering
+const ispSamples = [
+  "AS197207 Mobile Communication Company of Iran",
+  "Hamrah Aval",
+  "AS44244 MTN Irancell",
+  "Iran Telecommunication Company PJS",
+  "Shatel Mobile",
+  "Aria Shatel",
+  "Rightel",
+  "Asiatech",
+  "Pars Online",
+  "HiWeb",
+  "MobinNet",
+  "Zitel",
+  "Pishgaman",
+  "Respina",
+  "Fanava",
+  "Afranet",
+  "Datacamp Limited",
+  "Tzulo, Inc.",
+  "M247 Europe SRL",
+  "Vultr Holdings",
+  "Hetzner Online GmbH",
+];
+
+for (const sample of ispSamples) {
+  const wk = workerNormalize(sample);
+  const ak = appNormalize(sample);
+  assert.equal(ak, wk, `normalizeIspKey parity mismatch for "${sample}"`);
+  assert.equal(appIsDc(ak), workerIsDc(wk), `isDatacenterIsp parity mismatch for "${sample}"`);
+}
+assert.equal(appIsDc("datacamp limited"), true);
+assert.equal(appIsDc("tzulo inc"), true);
+assert.equal(appIsDc("mci"), false);
+
+// 2. Snapshot parsing, sanitization & datacenter exclusion
+const rawSnapshot = {
+  ok: true,
+  generated_at: "2026-12-25T02:09:51.337Z",
+  isps: {
+    mci: {
+      display_name: "MCI",
+      country: "Iran",
+      w48h: [],
+      w7d: [
+        { proto: "stealth", port: 443, tried: 12, ok: 10, rate: 0.833, score: 0.61 },
+        { proto: "Berlin", port: 443, tried: 99, ok: 99, rate: 1, score: 1 },
+        { proto: "tcp", port: 99999, tried: 10, ok: 10, rate: 1, score: 1 },
+        { proto: "udp", port: 53, tried: 6, ok: 9, rate: 1.5, score: 2.0 },
+      ],
+    },
+    mokhaberat: {
+      display_name: "Iran Telecommunication Company",
+      country: "Iran",
+      w48h: [{ proto: "wireguard", port: 443, tried: 8, ok: 7, rate: 0.875, score: 0.58 }],
+      w7d: [{ proto: "wstunnel", port: 443, tried: 10, ok: 8, rate: 0.8, score: 0.55 }],
+    },
+    "datacamp limited": {
+      display_name: "Datacamp Limited",
+      country: "Germany",
+      w48h: [{ proto: "wireguard", port: 443, tried: 20, ok: 20, rate: 1, score: 0.9 }],
+      w7d: [],
+    },
+    empty_isp: {
+      display_name: "Empty",
+      country: "Iran",
+      w48h: [],
+      w7d: [],
+    },
+  },
+};
+
+const parsed = parseAdvisorySnapshot(rawSnapshot);
+assert.deepEqual(parsed.orderedKeys, ["mci", "mokhaberat"]);
+assert.equal(parsed.isps.has("datacamp limited"), false, "datacenter ISP excluded");
+assert.equal(parsed.isps.has("empty_isp"), false, "empty ISP excluded");
+assert.equal(parsed.isps.get("mci").w7d.length, 2, "only valid proto:port rows survive");
+const udpRow = parsed.isps.get("mci").w7d.find((r) => r.route === "udp:53");
+assert.equal(udpRow.ok, 6, "ok clamped to tried");
+assert.equal(udpRow.rate, 1, "rate clamped to <= 1");
+assert.equal(udpRow.score, 1, "score clamped to <= 1");
+
+// 3. Smart window fallback (48h empty -> 7d)
+const mciWin = selectWindowRoutes(parsed.isps.get("mci"), "48h");
+assert.equal(mciWin.requestedWindow, "48h");
+assert.equal(mciWin.activeWindow, "7d");
+assert.equal(mciWin.fellBack, true);
+assert.equal(mciWin.routes.length, 2);
+
+const mokhWin = selectWindowRoutes(parsed.isps.get("mokhaberat"), "48h");
+assert.equal(mokhWin.activeWindow, "48h");
+assert.equal(mokhWin.fellBack, false);
+assert.equal(mokhWin.routes[0].route, "wireguard:443");
+
+// 4. Deep-link / launch parameter parsing
+assert.deepEqual(parseLaunchParams({ startParam: "mci_7d", navLang: "fa-IR" }), {
+  ispKey: "mci",
+  window: "7d",
+  lang: "fa",
+  theme: "",
+});
+assert.deepEqual(parseLaunchParams({ startParam: "shatel_mobile_48h", navLang: "en-US" }), {
+  ispKey: "shatel_mobile",
+  window: "48h",
+  lang: "en",
+  theme: "",
+});
+assert.deepEqual(parseLaunchParams({ search: "?isp=mokhaberat&window=7d&lang=ru&theme=light" }), {
+  ispKey: "mokhaberat",
+  window: "7d",
+  lang: "ru",
+  theme: "light",
+});
+assert.equal(resolveIspLabel("mci", "MCI", "fa"), "همراه اول (MCI)");
+
+// 5. Share summary formatting in all 3 languages
+for (const lang of ["fa", "en", "ru"]) {
+  const txt = formatShareSummary(
+    parsed.isps.get("mci"),
+    "mci",
+    "7d",
+    mciWin.routes,
+    lang,
+    rawSnapshot.generated_at,
+    Date.parse("2026-12-25T02:29:51.337Z"),
+  );
+  assert.ok(txt.includes("stealth:443"), `${lang} summary includes top route`);
+  assert.ok(txt.includes("https://github.com/Ah-madadi/TunnelScout"), `${lang} summary includes repo URL`);
+}
+
+// 6. Static security & mobile-viewport (#344) checks
+const indexHtml = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
+const appMjs = fs.readFileSync(path.join(__dirname, "app.mjs"), "utf8");
+assert.ok(indexHtml.includes("interactive-widget=resizes-content"), "viewport must include #344 keyboard fix");
+assert.ok(indexHtml.includes("Content-Security-Policy"), "CSP meta tag must be present");
+assert.ok(indexHtml.includes("https://telegram.org/js/telegram-web-app.js"), "Telegram WebApp SDK included");
+assert.equal(appMjs.includes(".innerHTML"), false, "app.mjs must never assign innerHTML");
+
+console.log("miniapp selftest ok");

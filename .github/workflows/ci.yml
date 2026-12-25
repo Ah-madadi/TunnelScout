@@ -39,6 +39,9 @@ jobs:
       - name: Telemetry worker selftest
         run: node tools/telemetry_worker/selftest.mjs
 
+      - name: Telegram Mini-App selftest
+        run: node docs/miniapp/selftest.mjs
+
   ui-tests:
     strategy:
       fail-fast: false

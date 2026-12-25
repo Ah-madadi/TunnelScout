@@ -31,7 +31,7 @@ Responses: `200 {ok, message_id, document_id}`, `400` bad JSON, `403` unknown ap
 - Without query parameters (default used by desktop v2.0+): returns the full cached snapshot `{ok, generated_at, isps}` containing ranked `protocol:port` yields (`w48h` and `w7d`) per canonical ISP key — never server names, IPs, or client identifiers.
 - With optional `?isp=<isp>[&window=48h|7d]`: returns the normalized ISP slice `{ok, generated_at, isp_key, advisory, isps}` (keeping `isps` compatible with the full snapshot format).
 - **k-anonymity & dedup:** requires at least `2` unique real clients and `5` attempts per `proto:port` bucket, excludes `ts-livetest*` rows and empty client IDs, and deduplicates cumulative per-client log uploads inside each window (keeping only the latest/largest snapshot per client).
-- **Cloudflare Free-plan safety:** cached in KV (`advisory:snapshot:v1`) for 15 minutes (`Cache-Control: public, max-age=900`). New events store a compact `metadata.adv` summary (capped under 950 bytes) so rebuilds read directly from `KV.list()` with zero per-event `KV.get()` calls; older legacy keys without `metadata.adv` fall back to `KV.get()` capped at the 35 newest entries.
+- **Cloudflare Free-plan safety:** cached in KV (`advisory:snapshot:v2`) for 15 minutes (`Cache-Control: public, max-age=900`). Known VPN datacenter exits (`datacamp`, `tzulo`, etc.) are filtered out via `isDatacenterIsp()`. New events store a compact `metadata.adv` summary (capped under 950 bytes) so rebuilds read directly from `KV.list()` with zero per-event `KV.get()` calls; older legacy keys without `metadata.adv` fall back to `KV.get()` capped at the 35 newest entries.
 
 ## Reading events back
 
@@ -52,6 +52,17 @@ The token is read from `%LOCALAPPDATA%\hermes\secrets\tunnelscout-digest.env`
 (`DIGEST_TOKEN=...`, `TELEMETRY_BASE=...`) — outside the repository, never committed.
 
 The app never sends paths, usernames or IP addresses; the worker does not add any.
+
+### Client names
+
+A known install id can carry a display name. Keep a JSON map in KV under the key `aliases`
+(`{"ts-xxxxxxxx": "Name"}`) — it lives in Cloudflare, not in git. `POST /telemetry` reads it and
+adds a `Name: ...` line right below `Client: ...`; unknown ids are unchanged, and a missing or
+broken map is ignored.
+
+```bash
+npx wrangler kv key put aliases --binding TELEMETRY_KV --remote '{"ts-xxxxxxxx":"Name"}'
+```
 
 ## Deploy
 

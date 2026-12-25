@@ -292,7 +292,7 @@ export function cleanPayload(raw) {
   };
 }
 
-export function summarise(payload) {
+export function summarise(payload, alias = "") {
   const lines = [`${payload.app} ${payload.version} · ${payload.event}`];
   if (payload.os) lines.push(`OS: ${payload.os}`);
   const place = [payload.country, payload.city].filter(Boolean).join(" · ");
@@ -300,6 +300,7 @@ export function summarise(payload) {
   const where = [place, ispPart].filter(Boolean).join(" / ");
   if (where) lines.push(`Location / ISP: ${where}`);
   if (payload.clientId) lines.push(`Client: ${payload.clientId}`);
+  if (alias) lines.push(`Name: ${alias}`);
   if (payload.routes.length) {
     lines.push("", "route_yields  tried/connected/ok");
     for (const row of payload.routes) {
@@ -387,6 +388,18 @@ async function store(env, payload) {
     metadata: buildAdvisoryMetadata(rec),
   });
   return true;
+}
+
+// Optional display names for known clients: KV key "aliases" holds {"ts-xxxxxxxx": "name"}.
+async function lookupAlias(env, clientId) {
+  if (!clientId || !env.TELEMETRY_KV) return "";
+  try {
+    const raw = await env.TELEMETRY_KV.get("aliases");
+    const map = raw ? JSON.parse(raw) : null;
+    return map && typeof map === "object" ? asLine(map[clientId], 40) : "";
+  } catch {
+    return "";
+  }
 }
 
 async function authorised(request, env) {
@@ -640,9 +653,10 @@ export default {
     const payload = cleanPayload(raw);
     // Storage never blocks or fails the response: the Telegram copy is the primary record.
     ctx.waitUntil(store(env, payload).catch((error) => console.error("kv store:", error)));
+    const alias = await lookupAlias(env, payload.clientId);
     const messageForm = new FormData();
     messageForm.set("chat_id", env.TELEGRAM_CHAT_ID);
-    messageForm.set("text", summarise(payload));
+    messageForm.set("text", summarise(payload, alias));
     messageForm.set("disable_web_page_preview", "true");
 
     try {
