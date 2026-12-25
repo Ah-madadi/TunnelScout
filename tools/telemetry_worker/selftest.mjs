@@ -45,6 +45,9 @@ assert.equal(payload.event, "run_finished");
 assert.equal(payload.routes.length, 3, "every route row survives");
 assert.deepEqual(payload.extra, { ok: 9, fail: 1, kept: true });
 
+const modePayload = cleanPayload({ ...sample, extra: { ok: 2, fail: 1, kept: true, mode: "smart_probe", free: true } });
+assert.deepEqual(modePayload.extra, { ok: 2, fail: 1, kept: true, mode: "smart_probe", free: true });
+
 const summary = summarise(payload);
 assert.match(summary, /TunnelScout 1\.8\.0 · run_finished/);
 assert.match(summary, /Location \/ ISP: IR · Tehran \/ Irancell AS44244/);
@@ -504,6 +507,42 @@ const stealthRow = fastEventsOut.find((e) => e.event === "run_finished")?.routes
 assert.deepEqual(stealthRow, { route: "stealth:443", tried: 5, connected: 4, ok: 3 });
 assert.equal(fastEventsOut.find((e) => e.event === "run_finished")?.asn, "AS44244", "fast-path preserves asn");
 assert.equal(buildAdvisoryMetadata({ event: "session", client: "ts-asn", ts: new Date().toISOString(), version: "2.0.3", os: "Win", isp: "MCI", country: "IR", asn: "AS197207", routes: [] }).d?.asn, "AS197207");
+
+// Fast-path preserves extra (ok/fail/kept/mode/free) and servers with 0 KV.get() calls
+const richRec = {
+  ts: new Date().toISOString(),
+  event: "quick_find",
+  version: "2.0.5",
+  os: "Windows-11",
+  country: "Iran",
+  isp: "TCI",
+  asn: "AS58224",
+  client: "ts-rich-1",
+  routes: [{ route: "wireguard:80", tried: 5, connected: 4, ok: 3 }],
+  servers: [{ server: "Frankfurt - Castle", country: "Germany", route: "wireguard:80", ok: 3, ping: 142 }],
+  extra: { ok: 3, fail: 2, kept: true, mode: "quick_find", free: true },
+};
+let richGetCalls = 0;
+const richEventsOut = await readEvents(
+  {
+    TELEMETRY_KV: {
+      async get() {
+        richGetCalls += 1;
+        return null;
+      },
+      async list() {
+        return { keys: [{ name: `e:${richRec.ts}:r1`, metadata: buildAdvisoryMetadata(richRec) }], list_complete: true };
+      },
+    },
+  },
+  { days: 7 },
+);
+assert.equal(richGetCalls, 0, "rich fast-path event requires zero KV.get() calls");
+assert.equal(richEventsOut.length, 1);
+assert.deepEqual(richEventsOut[0].extra, { ok: 3, fail: 2, kept: true, mode: "quick_find", free: true });
+assert.deepEqual(richEventsOut[0].servers, [
+  { server: "Frankfurt - Castle", country: "Germany", route: "wireguard:80", ok: 3, ping: 142 },
+]);
 
 // Even with 100 legacy-only records, readEvents caps total subrequests under 50
 eventsListCalls = 0;

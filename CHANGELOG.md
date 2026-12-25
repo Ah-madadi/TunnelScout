@@ -5,6 +5,37 @@ All notable changes to TunnelScout, newest first. Versions follow
 app is used, a minor release adds features, a major release changes or removes something existing
 setups rely on.
 
+## 2.0.5
+
+### Changed
+
+- **Field-calibrated `QUICK_PROBE_COMBOS` & `PROBE_ORDER`.** Updated the default 16-combo quick probe
+  order using real-user Iranian network telemetry (`wireguard:80`, `tcp:123`, `wireguard:123`,
+  `stealth:123`, `stealth:8080`, `stealth:80`, `udp:80`), moving 0%-yield `1194` ports out of Quick
+  Find and to the end of `PROBE_ORDER`.
+- **Europe-first Smart Probe server selection.** `pick_probe_locations()` now prioritizes lower-latency
+  European hubs (`Germany`, `United Kingdom`, `Switzerland`, `Netherlands`, `Austria`, `Turkey`,
+  `France`, etc.) over alphabetical North American entries when selecting candidate probe servers.
+- **Free-account Smart Probe cap & zero-hit guidance.** Smart Probe now runs `detect_free_account()`,
+  filters candidates to free servers, prioritizes live ISP advisory combos, and caps Free-account
+  probes to `quick_probe_combos()` (16 routes per server instead of 36). Zero-hit runs and empty
+  Smart Probes now suggest Quick Find in their toast notifications (`finished_zero_try_qf` /
+  updated `probe_none`).
+
+### Fixed
+
+- **Scoped telemetry logs & clean `session` events.** `build_telemetry_payload()` no longer re-uploads
+  historical `tunnelscout.log` runs on `event="session"` pings (preventing stale/cross-ISP pollution),
+  and accepts `log_start_offset` so `run_finished`, `quick_find`, and single `Connect` events only
+  report lines appended during that run (falling back safely on log rotation).
+- **Accurate `quick_find`, `mode`, `free`, and single-`Connect` telemetry.** Restored
+  `event="quick_find"` reporting in v2, added `extra.mode` (`quick_find`, `smart_probe`, `manual`,
+  `connect`) and `extra.free`, and parsed single-connect `Connecting to ... via ...` headers in
+  `summarise_log_text()`.
+- **Cloudflare Worker `GET /events` fast-path completeness.** Stored compact `d.x` (`ok`, `fail`,
+  `kept`, `mode`, `free`) in KV metadata and returned `servers` from `meta.adv.s` in `readEvents()`
+  with zero extra `KV.get()` subrequests.
+
 ## 2.0.4
 
 ### Added

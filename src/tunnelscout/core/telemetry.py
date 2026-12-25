@@ -158,12 +158,13 @@ class TelemetryClient:
         force: bool = False,
         on_done: Callable[[bool, str], None] | None = None,
         on_warn: Callable[[str], None] | None = None,
+        log_start_offset: int | None = None,
     ) -> bool:
         url = (self.telemetry_url or "").strip()
         if not url or (not force and not opted_in) or os.environ.get("PYTEST_CURRENT_TEST"):
             return False
         if (
-            event == "run_finished"
+            event in ("run_finished", "quick_find")
             and isinstance(extra, dict)
             and extra.get("ok", 0) == 0
             and extra.get("fail", 0) == 0
@@ -178,6 +179,7 @@ class TelemetryClient:
             isp_info=isp_info,
             extra=extra,
             client_id=client_id,
+            log_start_offset=log_start_offset,
         )
 
         def work() -> None:

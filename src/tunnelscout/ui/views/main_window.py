@@ -215,6 +215,10 @@ class MainWindow(QMainWindow):
         self._active_update_dlg: UpdateDialog | None = None
         self._scope_summary_line = ""
         self._remaining_tests = 0
+        self._active_job_event = "run_finished"
+        self._active_job_mode = "manual"
+        self._active_log_offset = 0
+        self._active_connect_log_offset = 0
 
         self.watchdog = TunnelWatchdog(
             check_fn=lambda: bool(probe_https(timeout=3.0).get("ok")),
@@ -1123,9 +1127,21 @@ class MainWindow(QMainWindow):
             "profile_name": self.current_profile_name,
             "net_fp": self._current_net.net_fp,
             "quick_find": bool(ov.get("quick_find")),
+            "advisory_combos": ov.get("advisory_combos") or [],
         }
 
+        log_off = self._snapshot_log_offset()
         if self.runner.start(plan, opts):
+            self._active_log_offset = log_off
+            if opts["quick_find"]:
+                self._active_job_event = "quick_find"
+                self._active_job_mode = "quick_find"
+            elif probe_candidates:
+                self._active_job_event = "run_finished"
+                self._active_job_mode = "smart_probe"
+            else:
+                self._active_job_event = "run_finished"
+                self._active_job_mode = "manual"
             self.switch_page(0)
             self._set_running_ui(True)
             self.hero.set_speed_visible(bool(opts["quality_check"]))
@@ -1180,17 +1196,47 @@ class MainWindow(QMainWindow):
             },
         )
 
+    def _snapshot_log_offset(self) -> int:
+        try:
+            return self.paths.log_file.stat().st_size if self.paths.log_file.is_file() else 0
+        except OSError:
+            return 0
+
     def start_smart_probe(self) -> None:
         if self.runner.running:
             return
         if not self._refresh_cli_status():
             self.show_toast(t("set_cli_path"), "warn")
             return
-        candidates = diag.pick_probe_locations(self.scope_locations(), self.locations, max_candidates=3)
+        scope_pool = self.scope_locations()
+        if self.runner.last_detected_free is True:
+            free_scope = [loc for loc in scope_pool if loc.get("is_free")]
+            if free_scope:
+                scope_pool = free_scope
+        candidates = diag.pick_probe_locations(scope_pool, self.locations, max_candidates=3)
         if not candidates:
             self.show_toast(t("nothing_to_test"), "warn")
             return
-        combos = self.backend.discover_combos(DEFAULT_PROTOCOLS)
+        advisory_pairs: list[tuple[str, int]] = []
+        if self.settings_view.chk_advisory.isChecked() and self._current_advisory:
+            recs = self._current_advisory.w48h or self._current_advisory.w7d
+            advisory_pairs = [(r.proto, r.port) for r in recs]
+        raw_combos = self.backend.discover_combos(DEFAULT_PROTOCOLS)
+        ordered_raw = diag.order_protocol_combos(raw_combos)
+        offered_set = {(str(p), int(port)) for p, port in ordered_raw}
+        seen_p: set[tuple[str, int]] = set()
+        combos: list[tuple[str, int]] = []
+        for proto, port in advisory_pairs:
+            pair = (str(proto).lower(), int(port))
+            if pair in offered_set and pair not in seen_p:
+                seen_p.add(pair)
+                combos.append(pair)
+        for pair in ordered_raw:
+            if pair not in seen_p:
+                seen_p.add(pair)
+                combos.append(pair)
+        if self.runner.last_detected_free is True:
+            combos = diag.quick_probe_combos(combos, advisory_combos=advisory_pairs) or combos
         all_routes = [
             {
                 "city": loc["city"],
@@ -1208,7 +1254,7 @@ class MainWindow(QMainWindow):
         self._start_job(
             routes=initial,
             force_stop_on_success=False,
-            overrides={"timeout": 12, "ping_count": 4},
+            overrides={"timeout": 12, "ping_count": 4, "advisory_combos": advisory_pairs},
             probe_candidates=candidates,
         )
 
@@ -1294,6 +1340,7 @@ class MainWindow(QMainWindow):
         validated = self._validate_timing()
         timeout, settle, ping_host, ping_count = validated or (25, 1, "1.1.1.1", 5)
         self.watchdog.stop()
+        self._active_connect_log_offset = self._snapshot_log_offset()
         if self.runner.connect_to(
             route,
             timeout=timeout,
@@ -1366,27 +1413,40 @@ class MainWindow(QMainWindow):
         self._set_running_ui(False)
         self._reset_stop_buttons()
 
-        if self._probing_routes is not None:
+        was_probes = self._probing_routes is not None
+        was_stopped = self.runner.stop_event.is_set()
+        job_event = self._active_job_event
+        job_mode = self._active_job_mode
+        log_off = self._active_log_offset
+
+        if was_probes:
             probed = self._probing_routes
             self._probing_routes = None
-            self._apply_probe_results(probed, stopped=self.runner.stop_event.is_set())
+            self._apply_probe_results(probed, stopped=was_stopped)
 
         if kept_connection and kept_route:
             self._set_connected(kept_connection, kept_route)
             self._arm_watchdog_if_enabled(kept_route)
             self._retry_pending_network_ops()
             self.show_toast(t("connected_to", x=kept_connection), "success")
-        else:
-            self.show_toast(t("finished_toast", ok=num(ok), fail=num(fail)), "info")
+        elif not was_probes:
+            if ok == 0 and fail >= 3 and not was_stopped and job_mode != "quick_find":
+                self.show_toast(t("finished_zero_try_qf", fail=num(fail)), "warn", 5500)
+            else:
+                self.show_toast(t("finished_toast", ok=num(ok), fail=num(fail)), "info")
 
         self._update_scope_preview()
         self._refresh_hero_and_insights()
+        extra_data: dict[str, Any] = {"ok": ok, "fail": fail, "kept": bool(kept_connection), "mode": job_mode}
+        if self.runner.last_detected_free is not None:
+            extra_data["free"] = bool(self.runner.last_detected_free)
         self.telemetry.send_async(
-            event="run_finished",
+            event=job_event,
             client_id=self.config_data.get("install_id", ""),
             isp_info=self._coarse_isp,
-            extra={"ok": ok, "fail": fail, "kept": bool(kept_connection)},
+            extra=extra_data,
             opted_in=bool(self.config_data.get("diagnostics_opt_in")),
+            log_start_offset=log_off,
         )
 
     def _on_connect_finished(self, route: dict[str, Any], connected: bool, kw: dict[str, Any]) -> None:
@@ -1418,6 +1478,19 @@ class MainWindow(QMainWindow):
                 self.current_profile_name, reason=live_row["reason"], net_fp=live_row["net_fp"], speed_mbps=live_row["speed_mbps"],
             )
             self._on_result_added(live_row)
+            self.telemetry.send_async(
+                event="run_finished",
+                client_id=self.config_data.get("install_id", ""),
+                isp_info=self._coarse_isp,
+                extra={
+                    "ok": 1 if connected else 0,
+                    "fail": 0 if connected else 1,
+                    "kept": bool(connected),
+                    "mode": "connect",
+                },
+                opted_in=bool(self.config_data.get("diagnostics_opt_in")),
+                log_start_offset=self._active_connect_log_offset,
+            )
         if connected:
             self._set_connected(f"{place} · {r_str}", live_row)
             self._arm_watchdog_if_enabled(live_row)

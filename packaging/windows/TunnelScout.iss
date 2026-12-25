@@ -2,7 +2,7 @@
 ; Compiles via: ISCC.exe /DAppVersion=2.0.2 packaging\windows\TunnelScout.iss
 
 #ifndef AppVersion
-  #define AppVersion "2.0.4"
+  #define AppVersion "2.0.5"
 #endif
 
 [Setup]

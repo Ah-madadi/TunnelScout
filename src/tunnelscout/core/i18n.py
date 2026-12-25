@@ -806,7 +806,11 @@ STRINGS: dict[str, dict[str, str]] = {
     },
     "probe_done": {"en": "Smart Probe found {n} working route(s) and updated Protocols.", "fa": "اسکن هوشمند {n} مسیر سالم پیدا کرد و پروتکل‌ها را به‌روز کرد.", "ru": "Найдено рабочих маршрутов: {n}; список протоколов обновлён."},
     "probe_stopped": {"en": "Smart Probe stopped; protocol settings left unchanged.", "fa": "اسکن هوشمند متوقف شد؛ تنظیمات پروتکل بدون تغییر ماند.", "ru": "Подбор остановлен; настройки протоколов не изменены."},
-    "probe_none": {"en": "Smart Probe found no working routes; protocol settings left unchanged.", "fa": "اسکن هوشمند مسیر سالمی پیدا نکرد؛ تنظیمات پروتکل بدون تغییر ماند.", "ru": "Рабочих маршрутов не найдено; настройки протоколов не изменены."},
+    "probe_none": {
+        "en": "Smart Probe found no working routes — try Quick Find to rotate across more servers.",
+        "fa": "اسکن هوشمند مسیر سالمی پیدا نکرد — «جست‌وجوی سریع» را امتحان کنید تا سرورهای بیشتری تست شوند.",
+        "ru": "Рабочих маршрутов не найдено — попробуйте «Быстрый поиск» для проверки других серверов.",
+    },
     "quick_find": {"en": "Quick Find", "fa": "جست‌وجوی سریع", "ru": "Быстрый поиск"},
     "quick_find_tip": {
         "en": "Find a server that works on this network and stay connected, in one step. Searches every server, ignoring your location selection and filters.",
@@ -932,6 +936,11 @@ STRINGS: dict[str, dict[str, str]] = {
     },
     "connected_to": {"en": "Connected to {x}.", "fa": "به {x} متصل شد.", "ru": "Подключено: {x}."},
     "finished_toast": {"en": "Finished: {ok} connected, {fail} failed.", "fa": "پایان: {ok} متصل، {fail} ناموفق.", "ru": "Готово: успешно — {ok}, неудачно — {fail}."},
+    "finished_zero_try_qf": {
+        "en": "0 working routes ({fail} failed) — try Quick Find to rotate servers and protocols.",
+        "fa": "مسیر سالمی پیدا نشد ({fail} ناموفق) — «جست‌وجوی سریع» را امتحان کنید.",
+        "ru": "Рабочих маршрутов: 0 (ошибок: {fail}) — попробуйте «Быстрый поиск».",
+    },
     "wait_run": {"en": "Wait for the current run to finish first.", "fa": "ابتدا صبر کنید تست فعلی تمام شود.", "ru": "Сначала дождитесь окончания текущего теста."},
     "connected_via": {"en": "Connected to {w} via {r}.", "fa": "از طریق {r} به {w} متصل شد.", "ru": "Подключено к {w} через {r}."},
     "could_not_connect": {"en": "Could not connect to {w} via {r}.", "fa": "اتصال به {w} از طریق {r} ممکن نشد.", "ru": "Не удалось подключиться к {w} через {r}."},

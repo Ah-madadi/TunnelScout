@@ -542,3 +542,66 @@ def test_release_notes_preserves_github_compare_url_and_inno_relaunch_flag(tmp_p
     assert "/LAUNCHAFTERUPDATE" in calls[0]
     assert "/SUPPRESSMSGBOXES" in calls[0]
     assert "/LAUNCHAFTERUPDATE" not in calls[1]
+
+
+def test_runner_smart_probe_caps_free_account_to_quick_probe_combos(tmp_path):
+    class _FreeProbeBackend(_StubBackend):
+        def __init__(self) -> None:
+            super().__init__()
+            self.attempts: list[tuple[str, str, int]] = []
+
+        def detect_free_account(self):
+            return True
+
+        def connect_and_wait(self, target, proto, port, timeout, stop_check):
+            self.attempts.append((target, proto, int(port)))
+            return ConnectResult(connected=False, duration=0.1)
+
+    db = DatabaseManager(tmp_path / "fp.db", tmp_path / "rep")
+    loc_mgr = LocationManager(tmp_path / "loc.json")
+    events = _CaptureEvents()
+    backend = _FreeProbeBackend()
+    runner = TestRunner(backend, db, loc_mgr, events, pinger=_StubPinger())
+    runner.stop_event.wait = lambda *_a, **_kw: False  # avoid real 2s inter-test delay
+
+    all_combos = list(diag.PROBE_ORDER)
+    free_cand = {"city": "Frankfurt", "location": "Castle", "country": "Germany", "is_free": True}
+    paid_cand = {"city": "Athens", "location": "Odeon", "country": "Greece", "is_free": False}
+    opts = {
+        "routes": [
+            {
+                "city": free_cand["city"],
+                "node": free_cand["location"],
+                "country": free_cand["country"],
+                "proto": proto,
+                "port": port,
+                "is_free": True,
+            }
+            for proto, port in all_combos
+        ],
+        "probe_candidates": [paid_cand, free_cand],
+        "keys": set(),
+        "scoped": False,
+        "resume": False,
+        "timeout": 1,
+        "settle": 0,
+        "ping_host": "1.1.1.1",
+        "ping_count": 1,
+        "random_cities": False,
+        "chaos_mode": False,
+        "stop_on_success": False,
+        "quality_check": False,
+        "min_speed_mbps": 0.5,
+        "minimize_windscribe": False,
+        "parallel_workers": 1,
+        "profile_name": "Manual",
+        "net_fp": "v2:free",
+        "advisory_combos": [],
+    }
+    runner._run({}, opts)
+    db.close()
+
+    assert runner.last_detected_free is True
+    assert len(backend.attempts) == len(diag.QUICK_PROBE_COMBOS)
+    assert all(target == "Castle" for target, _p, _port in backend.attempts)
+    assert [(p, port) for _t, p, port in backend.attempts] == list(diag.QUICK_PROBE_COMBOS)

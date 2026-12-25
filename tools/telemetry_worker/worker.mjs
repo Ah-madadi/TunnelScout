@@ -570,6 +570,8 @@ export function cleanPayload(raw) {
   if (extra.ok !== undefined) cleanedExtra.ok = asCount(extra.ok);
   if (extra.fail !== undefined) cleanedExtra.fail = asCount(extra.fail);
   if (extra.kept !== undefined) cleanedExtra.kept = Boolean(extra.kept);
+  if (extra.mode !== undefined) cleanedExtra.mode = asLine(extra.mode, 24);
+  if (extra.free !== undefined) cleanedExtra.free = Boolean(extra.free);
   if (!Object.keys(cleanedExtra).length) {
     for (const [key, value] of Object.entries(extra).slice(0, 8)) {
       cleanedExtra[asLine(key, 40)] = asLine(value, 200);
@@ -650,6 +652,16 @@ export function buildAdvisoryMetadata(rec) {
     if (rec.country && !meta.adv?.c) d.c = asLine(rec.country, 24);
     if (rec.isp && !meta.adv?.isp) d.isp = asLine(rec.isp, 60);
     if (rec.asn) d.asn = asLine(rec.asn, 24);
+    const ex = rec.extra && typeof rec.extra === "object" && !Array.isArray(rec.extra) ? rec.extra : null;
+    if (ex) {
+      const dx = {};
+      if (ex.ok !== undefined) dx.ok = asCount(ex.ok);
+      if (ex.fail !== undefined) dx.fail = asCount(ex.fail);
+      if (ex.kept !== undefined) dx.kept = Boolean(ex.kept);
+      if (ex.mode) dx.mode = asLine(ex.mode, 24);
+      if (ex.free !== undefined) dx.free = Boolean(ex.free);
+      if (Object.keys(dx).length) d.x = dx;
+    }
     const withDigest = { ...meta, d };
     return byteLen(withDigest) <= ADVISORY_META_MAX_BYTES ? withDigest : meta;
   };
@@ -825,7 +837,12 @@ export async function readEvents(env, { days = 7, event = "", limit = MAX_READ, 
                 .filter((row) => Array.isArray(row) && row.length >= 3)
                 .map(([route, tried, ok, connected = 0]) => ({ route, tried, connected, ok }))
             : [],
-          extra: {},
+          servers: Array.isArray(meta.adv?.s)
+            ? meta.adv.s
+                .filter((row) => Array.isArray(row) && row.length >= 4)
+                .map(([server, country, route, ok, ping = 0]) => ({ server, country, route, ok, ping }))
+            : [],
+          extra: meta.d.x && typeof meta.d.x === "object" ? { ...meta.d.x } : {},
         });
       } else {
         needGet.push({ name: key.name, ts });

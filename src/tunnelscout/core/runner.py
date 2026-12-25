@@ -58,6 +58,7 @@ class TestRunner:
         self.stop_event = threading.Event()
         self._state_lock = threading.Lock()
         self.running = False
+        self.last_detected_free: bool | None = None
         self._docker_pool: ParallelDockerPool | None = None
 
     def _log(self, msg: str, tag: str = "INFO") -> None:
@@ -435,8 +436,10 @@ class TestRunner:
 
             skip_paid = False
             free_acc: bool | None = None
-            if opts.get("quick_find") or opts.get("routes") is None:
+            if opts.get("quick_find") or opts.get("routes") is None or opts.get("probe_candidates"):
                 free_acc = self.backend.detect_free_account()
+                if free_acc is not None:
+                    self.last_detected_free = free_acc
                 if free_acc is True:
                     skip_paid = True
                     self._log("Free Windscribe account detected; testing free servers only.", "WARN")
@@ -445,7 +448,26 @@ class TestRunner:
 
             probe_candidates = opts.get("probe_candidates") or []
             if probe_candidates:
-                combos = [(p, int(port)) for _l, p, port in tasks]
+                seen_c: set[tuple[str, int]] = set()
+                combos: list[tuple[str, int]] = []
+                for _l, p, port in tasks:
+                    pair = (p, int(port))
+                    if pair not in seen_c:
+                        seen_c.add(pair)
+                        combos.append(pair)
+                adv_combos = list(opts.get("advisory_combos") or [])
+                if free_acc is True:
+                    free_cands = [c for c in probe_candidates if c.get("is_free")]
+                    if free_cands:
+                        probe_candidates = free_cands
+                    capped = diag.quick_probe_combos(combos, advisory_combos=adv_combos)
+                    if capped:
+                        combos = capped
+                    total = len(combos)
+                    self._log(
+                        f"Smart Probe (Free account): testing {len(combos)} high-yield routes per server.",
+                        "INFO",
+                    )
                 batches = [[(cand, proto, port) for proto, port in combos] for cand in probe_candidates]
             else:
                 batches = [tasks]

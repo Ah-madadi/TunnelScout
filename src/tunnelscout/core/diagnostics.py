@@ -15,57 +15,61 @@ from tunnelscout.constants import DEFAULT_CLIENT_LOG
 
 PROBE_ORDER: list[tuple[str, int]] = [
     ("wstunnel", 443),
+    ("wireguard", 80),
+    ("ikev2", 500),
     ("stealth", 443),
     ("stealth", 8443),
-    ("tcp", 443),
-    ("tcp", 8080),
-    ("tcp", 587),
-    ("ikev2", 500),
-    ("wireguard", 443),
-    ("wireguard", 80),
-    ("wireguard", 53),
-    ("wireguard", 1194),
+    ("tcp", 123),
     ("wireguard", 123),
-    ("wireguard", 65142),
-    ("udp", 443),
-    ("udp", 80),
-    ("udp", 53),
-    ("udp", 1194),
-    ("udp", 54783),
-    ("udp", 123),
-    ("stealth", 80),
-    ("stealth", 587),
-    ("stealth", 8080),
-    ("stealth", 22),
-    ("tcp", 80),
-    ("tcp", 1194),
-    ("tcp", 54783),
-    ("stealth", 21),
     ("stealth", 123),
-    ("stealth", 143),
+    ("stealth", 8080),
+    ("stealth", 80),
+    ("udp", 53),
+    ("tcp", 443),
+    ("wireguard", 443),
+    ("udp", 80),
+    ("udp", 123),
+    ("udp", 443),
+    ("stealth", 587),
     ("stealth", 3306),
+    ("stealth", 22),
+    ("stealth", 143),
+    ("stealth", 21),
     ("stealth", 54783),
+    ("wireguard", 53),
+    ("wireguard", 65142),
+    ("tcp", 587),
+    ("tcp", 8080),
+    ("tcp", 80),
+    ("udp", 54783),
+    ("tcp", 54783),
     ("tcp", 21),
     ("tcp", 22),
-    ("tcp", 123),
     ("tcp", 143),
     ("tcp", 3306),
+    ("wireguard", 1194),
+    ("udp", 1194),
+    ("tcp", 1194),
 ]
 
 _PROBE_RANK = {combo: i for i, combo in enumerate(PROBE_ORDER)}
 
 QUICK_PROBE_COMBOS: tuple[tuple[str, int], ...] = (
     ("wstunnel", 443),
-    ("udp", 53),
-    ("wireguard", 1194),
-    ("stealth", 443),
+    ("wireguard", 80),
     ("ikev2", 500),
-    ("tcp", 443),
-    ("udp", 1194),
-    ("wireguard", 443),
+    ("stealth", 443),
+    ("tcp", 123),
     ("stealth", 8443),
+    ("udp", 53),
+    ("wireguard", 123),
+    ("stealth", 123),
+    ("tcp", 443),
+    ("stealth", 8080),
+    ("udp", 80),
+    ("wireguard", 443),
+    ("stealth", 80),
     ("udp", 443),
-    ("wireguard", 53),
     ("stealth", 587),
 )
 
@@ -286,6 +290,7 @@ def _client_log_message(line: str) -> str | None:
 
 _LOG_LINE = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\s+\[(\w+)\]\s+(.*)")
 _LOG_HEADER = re.compile(r"\[(\d+)/\d+\]\s+(.*?)\s+via\s+(\S+)")
+_LOG_CONNECT_HEADER = re.compile(r"^Connecting to\s+(.+?)\s+via\s+(\S+)\s*$")
 _LOG_PING = re.compile(r"Ping avg (\d+) ms")
 
 
@@ -322,6 +327,43 @@ def narrow_plan_from_probe(
     return new_order, enabled_protos, enabled_ports
 
 
+_PREFERRED_PROBE_COUNTRIES: tuple[str, ...] = (
+    "Germany",
+    "United Kingdom",
+    "Switzerland",
+    "Netherlands",
+    "Austria",
+    "Turkey",
+    "France",
+    "Romania",
+    "Norway",
+    "Sweden",
+    "Poland",
+    "Italy",
+    "Spain",
+    "US East",
+    "Canada East",
+    "US Central",
+)
+_PREFERRED_PROBE_RANK = {name: i for i, name in enumerate(_PREFERRED_PROBE_COUNTRIES)}
+
+
+def _probe_loc_sort_key(loc: dict[str, Any]) -> tuple[int, int]:
+    country = str(loc.get("country", ""))
+    if country in _PREFERRED_PROBE_RANK:
+        return (0, _PREFERRED_PROBE_RANK[country])
+    cont = str(loc.get("continent", ""))
+    if cont == "Europe":
+        cont_rank = 0
+    elif cont in ("Asia", "Middle East"):
+        cont_rank = 1
+    elif cont == "North America" and "West" not in country:
+        cont_rank = 2
+    else:
+        cont_rank = 3
+    return (1, cont_rank)
+
+
 def pick_probe_locations(
     scope_locs: list[dict[str, Any]],
     all_locs: list[dict[str, Any]],
@@ -330,8 +372,8 @@ def pick_probe_locations(
     pool = list(scope_locs or all_locs or [])
     if not pool:
         return []
-    free_pool = [loc for loc in pool if loc.get("is_free")]
-    paid_pool = [loc for loc in pool if not loc.get("is_free")]
+    free_pool = sorted((loc for loc in pool if loc.get("is_free")), key=_probe_loc_sort_key)
+    paid_pool = sorted((loc for loc in pool if not loc.get("is_free")), key=_probe_loc_sort_key)
 
     picked: list[dict[str, Any]] = []
     seen_countries: set[str] = set()
@@ -586,10 +628,12 @@ def summarise_log_text(log_text: str) -> dict[str, dict[str, int]]:
             continue
         kind, msg = m.group(1), m.group(2)
         h = _LOG_HEADER.search(msg)
-        if h:
+        hc = _LOG_CONNECT_HEADER.search(msg) if (not h and kind == "HEADER") else None
+        if h or hc:
             if cur:
                 blocks.append(cur)
-            cur = {"route": h.group(3), "connected": False, "ping": None, "dropped": False}
+            route = h.group(3) if h else hc.group(2)
+            cur = {"route": route, "connected": False, "ping": None, "dropped": False}
             continue
         if not cur:
             continue
@@ -683,13 +727,22 @@ def build_telemetry_payload(
     tail_lines: int = 80,
     max_log_chars: int = 8000,
     client_id: str = "",
+    log_start_offset: int | None = None,
 ) -> dict[str, Any]:
     """Build a stripped JSON payload (no local paths, usernames, server names, or raw IP) for telemetry."""
+    ev_name = str(event or "session")
     log_text = ""
-    if log_path and os.path.exists(log_path):
+    if ev_name != "session" and log_path and os.path.exists(log_path):
         try:
-            with open(log_path, encoding="utf-8", errors="replace") as f:
-                log_text = f.read()
+            if log_start_offset is not None and log_start_offset > 0:
+                size = os.path.getsize(log_path)
+                start = log_start_offset if 0 < log_start_offset <= size else 0
+                with open(log_path, "rb") as f:
+                    f.seek(start)
+                    log_text = f.read().decode("utf-8", errors="replace")
+            else:
+                with open(log_path, encoding="utf-8", errors="replace") as f:
+                    log_text = f.read()
         except OSError:
             log_text = ""
     agg = summarise_log_text(log_text)
@@ -702,7 +755,7 @@ def build_telemetry_payload(
         "app": str(app_name),
         "version": str(app_version),
         "client_id": str(client_id or "").strip(),
-        "event": str(event or "session"),
+        "event": ev_name,
         "os": platform.platform(),
         "country": sanitize_report_text(isp.get("country", "")),
         "city": sanitize_report_text(isp.get("city", "")),
