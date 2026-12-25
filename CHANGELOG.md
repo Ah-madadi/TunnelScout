@@ -5,6 +5,35 @@ All notable changes to TunnelScout, newest first. Versions follow
 app is used, a minor release adds features, a major release changes or removes something existing
 setups rely on.
 
+## 2.0.4
+
+### Added
+
+- **Telegram Mini-App for live ISP advisories & Telegram-gated Top Connected Servers.** Added a
+  zero-dependency Velvet/Light Mini-App (`docs/miniapp/`) packaged for Cloudflare Pages (via
+  `docs/miniapp/build_dist.mjs`, completely separate from personal domains), complete with
+  15-carrier normalization, `48h / 7d` smart fallback, keyboard-safe mobile viewport
+  (`interactive-widget=resizes-content`), 1-tap Windscribe-searchable node copy, color-coded ping
+  pills, and HMAC-SHA256 `X-Telegram-Init-Data` verification in `worker.mjs`.
+- **Unified per-user `install_id`.** Added `shared_install_id_path()` and
+  `get_or_create_install_id()` to `core/config.py` (stdlib-only, `0o600` on POSIX) so installed,
+  portable, source, and reinstalled copies on the same OS user share one random anonymous ID
+  instead of counting one person multiple times.
+- **Worker client aliases support & city-to-country enrichment.** Committed KV-backed `aliases`
+  display-name lookup for `POST /telemetry` Telegram notifications and added an offline
+  124-city `CITY_COUNTRY` lookup map in `worker.mjs` so existing desktop clients automatically show
+  country/region badges alongside server names.
+
+### Fixed
+
+- **Exact server node names in single-connect logs & Worker log parsing.** Updated
+  `runner.py` single-connect logs to include `City — Node (Country)` and updated `worker.mjs`
+  regexes + `cleanServerLabel()` to normalize em-dashes (`—`) so distinct nodes (e.g.
+  `Vienna — Couch of Freud` vs `Vienna — Hofburg`) are preserved separately.
+- **Balanced server ranking & refresh feedback.** Ranked `Top Connected Servers` by distinct users
+  first, then a ping/repeat-success balance (`ping - (min(ok, 5) - 1) * 25`) with speed-colored
+  ping pills, singular `1 user` phrasing, and synchronized loading skeletons on refresh.
+
 ## 2.0.3
 
 ### Fixed
