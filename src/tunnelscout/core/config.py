@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import uuid
 from pathlib import Path
 from typing import Any
@@ -13,9 +14,76 @@ from tunnelscout.constants import (
     DEFAULT_PROTOCOLS,
     DOCKER_MAX_WORKERS,
     DOCKER_MIN_WORKERS,
+    IS_MACOS,
+    IS_WINDOWS,
 )
 
 DEFAULTS_VERSION = 3
+
+_INSTALL_ID_RE = re.compile(r"^ts-[A-Za-z0-9_-]{4,32}$")
+
+
+def shared_install_id_path() -> Path | None:
+    """Return the per-user OS-level file storing a unified random install_id across installs/runs."""
+    override = os.environ.get("TUNNELSCOUT_INSTALL_ID_FILE", "").strip()
+    if override:
+        return Path(override).expanduser()
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return None
+    if IS_WINDOWS:
+        base = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
+        return base / "TunnelScout" / ".install_id"
+    if IS_MACOS:
+        return Path.home() / "Library" / "Application Support" / "TunnelScout" / ".install_id"
+    xdg_state = os.environ.get("XDG_STATE_HOME", "").strip()
+    base = Path(xdg_state).expanduser() if xdg_state else (Path.home() / ".local" / "state")
+    return base / "tunnelscout" / ".install_id"
+
+
+def _read_install_id_file(path: Path) -> str:
+    try:
+        candidate = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+    return candidate if _INSTALL_ID_RE.match(candidate) else ""
+
+
+def _write_install_id_file(path: Path, install_id: str) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        if os.name == "posix":
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(install_id)
+            os.chmod(tmp, 0o600)
+        else:
+            tmp.write_text(install_id, encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def get_or_create_install_id(preferred_id: str = "", *, id_file: Path | None = None) -> str:
+    """Keep one random install_id per OS user so portable/source/reinstall runs share one identity."""
+    clean_pref = str(preferred_id or "").strip()
+    valid_pref = clean_pref if _INSTALL_ID_RE.match(clean_pref) else ""
+    target = id_file if id_file is not None else shared_install_id_path()
+
+    if target is None:
+        return valid_pref or ("ts-" + uuid.uuid4().hex[:8])
+
+    stored = _read_install_id_file(target)
+    if valid_pref:
+        if not stored:
+            _write_install_id_file(target, valid_pref)
+        return valid_pref
+    if stored:
+        return stored
+
+    fresh = "ts-" + uuid.uuid4().hex[:8]
+    _write_install_id_file(target, fresh)
+    return fresh
 
 VALID_THEMES = ("velvet", "dark", "light", "ocean", "emerald", "rose", "high_contrast")
 
@@ -191,13 +259,14 @@ class ConfigManager:
             "welcome_seen": False,
             "diagnostics_opt_in": True,
             "diagnostics_prompted": False,
-            "install_id": "ts-" + uuid.uuid4().hex[:8],
+            "install_id": "",
             "defaults_version": DEFAULTS_VERSION,
         }
 
     def load(self) -> dict[str, Any]:
         defaults = self.default_config()
         if not self.config_file.is_file():
+            defaults["install_id"] = get_or_create_install_id()
             return defaults
         try:
             loaded = json.loads(self.config_file.read_text(encoding="utf-8"))
@@ -209,6 +278,7 @@ class ConfigManager:
                 os.replace(self.config_file, str(self.config_file) + ".bak")
             except OSError:
                 pass
+            defaults["install_id"] = get_or_create_install_id()
             return defaults
 
         if "diagnostics_prompted" not in loaded:
@@ -236,8 +306,7 @@ class ConfigManager:
         for key, val in defaults.items():
             loaded.setdefault(key, val)
 
-        if not str(loaded.get("install_id") or "").strip():
-            loaded["install_id"] = "ts-" + uuid.uuid4().hex[:8]
+        loaded["install_id"] = get_or_create_install_id(str(loaded.get("install_id") or ""))
 
         last = loaded.get("last_settings")
         if not isinstance(last, dict):

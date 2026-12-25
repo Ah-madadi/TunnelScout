@@ -85,3 +85,38 @@ def test_shared_preset_strips_personal_data_and_imports_cross_format():
         existing,
     )
     assert name2 is None and clean2 is None and len(stars2) == 1
+
+
+def test_unified_install_id_persists_across_data_dirs_and_reinstalls(tmp_path, monkeypatch):
+    id_file = tmp_path / "shared" / ".install_id"
+    monkeypatch.setenv("TUNNELSCOUT_INSTALL_ID_FILE", str(id_file))
+
+    # 1. Installed config with existing install_id seeds the shared file
+    installed_cfg = tmp_path / "installed" / "config.json"
+    installed_cfg.parent.mkdir(parents=True)
+    installed_cfg.write_text(json.dumps({"install_id": "ts-09f54590"}), encoding="utf-8")
+    loaded_installed = config.ConfigManager(installed_cfg).load()
+    assert loaded_installed["install_id"] == "ts-09f54590"
+    assert id_file.read_text(encoding="utf-8").strip() == "ts-09f54590"
+
+    # 2. Fresh portable / source config inherits the exact same install_id
+    portable_cfg = tmp_path / "portable" / "config.json"
+    loaded_portable = config.ConfigManager(portable_cfg).load()
+    assert loaded_portable["install_id"] == "ts-09f54590"
+
+    # 3. Corrupted or blank-id config also recovers the shared install_id
+    corrupt_cfg = tmp_path / "corrupt" / "config.json"
+    corrupt_cfg.parent.mkdir(parents=True)
+    corrupt_cfg.write_text("{broken json", encoding="utf-8")
+    assert config.ConfigManager(corrupt_cfg).load()["install_id"] == "ts-09f54590"
+
+    blank_cfg = tmp_path / "blank" / "config.json"
+    blank_cfg.parent.mkdir(parents=True)
+    blank_cfg.write_text(json.dumps({"install_id": ""}), encoding="utf-8")
+    assert config.ConfigManager(blank_cfg).load()["install_id"] == "ts-09f54590"
+
+    # 4. Brand-new machine (no shared file, no config) generates one ID and shares it
+    id_file.unlink()
+    first = config.ConfigManager(tmp_path / "new1" / "config.json").load()["install_id"]
+    second = config.ConfigManager(tmp_path / "new2" / "config.json").load()["install_id"]
+    assert first.startswith("ts-") and first == second
