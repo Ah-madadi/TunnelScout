@@ -2,8 +2,11 @@
 //   node docs/miniapp/selftest.mjs
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { buildDist } from "./build_dist.mjs";
 
 import {
   formatShareSummary,
@@ -158,5 +161,27 @@ assert.ok(indexHtml.includes("interactive-widget=resizes-content"), "viewport mu
 assert.ok(indexHtml.includes("Content-Security-Policy"), "CSP meta tag must be present");
 assert.ok(indexHtml.includes("https://telegram.org/js/telegram-web-app.js"), "Telegram WebApp SDK included");
 assert.equal(appMjs.includes(".innerHTML"), false, "app.mjs must never assign innerHTML");
+
+// 7. Cloudflare Pages bundle builder smoke test
+const tmpDist = fs.mkdtempSync(path.join(os.tmpdir(), "ts-miniapp-dist-"));
+try {
+  await buildDist(tmpDist, { offline: true });
+  for (const rel of [
+    "index.html",
+    "styles.css",
+    "app.mjs",
+    "advisory_core.mjs",
+    "advisory-fallback.json",
+    "_headers",
+    "assets/logo_68.png",
+    "assets/Vazirmatn-Regular.ttf",
+    "assets/Vazirmatn-Medium.ttf",
+    "assets/Vazirmatn-Bold.ttf",
+  ]) {
+    assert.ok(fs.existsSync(path.join(tmpDist, rel)), `missing built asset: ${rel}`);
+  }
+} finally {
+  fs.rmSync(tmpDist, { recursive: true, force: true });
+}
 
 console.log("miniapp selftest ok");
