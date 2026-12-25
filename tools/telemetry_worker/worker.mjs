@@ -26,7 +26,7 @@ const RETENTION_SECONDS = 90 * 24 * 3600;
 const MAX_READ = 500;
 const EVENTS_MAX_LIST_PAGES = 5;
 const EVENTS_MAX_GETS = 40; // stay under Cloudflare Free-plan 50-subrequest cap (list + get)
-const ADVISORY_CACHE_KEY = "advisory:snapshot:v3";
+const ADVISORY_CACHE_KEY = "advisory:snapshot:v4";
 const ADVISORY_TTL_MS = 15 * 60 * 1000;
 const ADVISORY_MIN_TRIED = 5;
 const ADVISORY_MIN_CLIENTS = 2;
@@ -139,11 +139,51 @@ export function cleanServerLabel(raw, limit = 56) {
   return cleaned;
 }
 
+const CITY_COUNTRY = {
+  "adelaide": "Australia", "amsterdam": "Netherlands", "ashburn": "US East", "ashdod": "Israel",
+  "asuncion": "Paraguay", "athens": "Greece", "atlanta": "US Central", "auckland": "New Zealand",
+  "bali": "Indonesia", "bangkok": "Thailand", "barcelona": "Spain", "belgrade": "Serbia",
+  "bend": "US West", "berlin": "Germany", "bogota": "Colombia", "bordeaux": "France",
+  "boston": "US East", "bratislava": "Slovakia", "brisbane": "Australia", "brussels": "Belgium",
+  "bucharest": "Romania", "budapest": "Hungary", "buenos aires": "Argentina", "buffalo": "US East",
+  "calgary": "Canada West", "charlotte": "US East", "chicago": "US East", "chisinau": "Moldova",
+  "cleveland": "US East", "copenhagen": "Denmark", "dallas": "US Central", "denver": "US Central",
+  "detroit": "US East", "dubai": "United Arab Emirates", "dublin": "Ireland", "edinburgh": "United Kingdom",
+  "fake mumbai": "India", "fake st petersburg": "Russia", "frankfurt": "Germany", "gdansk": "Poland",
+  "guatemala city": "Guatemala", "halifax": "Canada East", "hanoi": "Vietnam", "helsinki": "Finland",
+  "hong kong": "Hong Kong", "houston": "US Central", "istanbul": "Turkey", "jakarta": "Indonesia",
+  "johannesburg": "South Africa", "kansas city": "US Central", "kuala lumpur": "Malaysia", "kyiv": "Ukraine",
+  "lagos": "Nigeria", "las vegas": "US West", "lima": "Peru", "limassol": "Cyprus",
+  "lisbon": "Portugal", "ljubljana": "Slovenia", "london": "United Kingdom", "los angeles": "US West",
+  "luxembourg": "Luxembourg", "madrid": "Spain", "manchester": "United Kingdom", "manila": "Philippines",
+  "marseille": "France", "melbourne": "Australia", "miami": "US East", "milan": "Italy",
+  "montevideo": "Uruguay", "monticello": "US Central", "montreal": "Canada East", "mumbai": "India",
+  "nairobi": "Kenya", "new jersey": "US East", "new york": "US East", "nicosia": "Cyprus",
+  "novi travnik": "Bosnia", "oslo": "Norway", "palermo": "Italy", "panama city": "Panama",
+  "paris": "France", "perth": "Australia", "philadelphia": "US East", "phoenix": "US West",
+  "prague": "Czech Republic", "queretaro": "Mexico", "quito": "Ecuador", "raleigh": "US East",
+  "reykjavik": "Iceland", "riga": "Latvia", "salt lake city": "US West", "san francisco": "US West",
+  "san jose": "US West", "san salvador": "El Salvador", "santa clara": "US West", "santiago": "Chile",
+  "sao paulo": "Brazil", "sarajevo": "Bosnia", "seattle": "US West", "seoul": "South Korea",
+  "singapore": "Singapore", "skopje": "North Macedonia", "sofia": "Bulgaria", "south bend": "US East",
+  "stockholm": "Sweden", "surabaya": "Indonesia", "sydney": "Australia", "taipei": "Taiwan",
+  "tallinn": "Estonia", "tampa": "US East", "tbilisi": "Georgia", "tel aviv": "Israel",
+  "tirana": "Albania", "tokyo": "Japan", "toronto": "Canada East", "troll": "Fake Antarctica",
+  "vancouver": "Canada West", "vienna": "Austria", "vilnius": "Lithuania", "warsaw": "Poland",
+  "washington dc": "US East", "winnipeg": "Canada West", "zagreb": "Croatia", "zurich": "Switzerland",
+};
+
+export function lookupCityCountry(serverLabel) {
+  const city = String(serverLabel || "").split(" - ")[0].trim().toLowerCase();
+  if (!city) return "";
+  return CITY_COUNTRY[city] || "";
+}
+
 const LOG_LINE_RE = /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\s+\[(\w+)\]\s+(.*)$/;
 const LOG_HEADER_COUNTRY_RE = /\[(\d+)\/\d+\]\s+([A-Za-z0-9 .,'&-]{2,48})\s+\(([A-Za-z0-9 .,'&-]{2,48})\)\s+via\s+([a-z0-9]+:\d+)/i;
 const LOG_HEADER_SIMPLE_RE = /\[(\d+)\/\d+\]\s+([A-Za-z0-9 .,'&-]{2,56})\s+via\s+([a-z0-9]+:\d+)/i;
-const LOG_CONNECTING_RE = /^Connecting to ([A-Za-z0-9 .,'&-]{2,56}) via ([a-z0-9]+:\d+)$/i;
-const LOG_CONNECTED_TO_RE = /^Connected to ([A-Za-z0-9 .,'&-]{2,56}) via ([a-z0-9]+:\d+) in [\d.]+s/i;
+const LOG_CONNECTING_RE = /^Connecting to ([A-Za-z0-9 .,'&-]{2,56})(?:\s+\(([A-Za-z0-9 .,'&-]{2,48})\))? via ([a-z0-9]+:\d+)$/i;
+const LOG_CONNECTED_TO_RE = /^Connected to ([A-Za-z0-9 .,'&-]{2,56})(?:\s+\(([A-Za-z0-9 .,'&-]{2,48})\))? via ([a-z0-9]+:\d+) in [\d.]+s/i;
 const LOG_CONNECTED_IN_RE = /Connected in [\d.]+s/i;
 const LOG_PING_AVG_RE = /Ping avg (\d+) ms/i;
 const LOG_DROP_RE = /tunnel dropped|carried no traffic|carries no traffic|Stopped while/i;
@@ -171,7 +211,7 @@ export function extractServerHitsFromLog(logText) {
     const cg = msg.match(LOG_CONNECTING_RE);
     if (cg) {
       if (cur) blocks.push(cur);
-      cur = { server: cg[1].trim(), country: "", route: cg[2].toLowerCase(), connected: false, ping: null, dropped: false };
+      cur = { server: cg[1].trim(), country: (cg[2] || "").trim(), route: cg[3].toLowerCase(), connected: false, ping: null, dropped: false };
       continue;
     }
     if (!cur) continue;
@@ -179,7 +219,8 @@ export function extractServerHitsFromLog(logText) {
     if (ct) {
       cur.connected = true;
       cur.server = ct[1].trim();
-      cur.route = ct[2].toLowerCase();
+      if (ct[2] && !cur.country) cur.country = ct[2].trim();
+      cur.route = ct[3].toLowerCase();
       continue;
     }
     if (LOG_CONNECTED_IN_RE.test(msg)) {
@@ -201,7 +242,7 @@ export function extractServerHitsFromLog(logText) {
     const pp = parseProtoPort(b.route);
     const server = cleanServerLabel(b.server);
     if (!pp || !server) continue;
-    const country = cleanServerLabel(b.country, 40);
+    const country = cleanServerLabel(b.country, 40) || lookupCityCountry(server);
     const route = `${pp.proto}:${pp.port}`;
     const key = `${server.toLowerCase()}|${route}`;
     if (!agg.has(key)) {
@@ -382,7 +423,7 @@ export function buildAdvisorySnapshot(events, nowMs = Date.now(), minTried = ADV
       const ok = asCount(sv?.ok);
       if (!pp || !server || ok <= 0) continue;
       const ping = asCount(sv?.ping);
-      const country = cleanServerLabel(sv?.country, 40);
+      const country = cleanServerLabel(sv?.country, 40) || lookupCityCountry(server);
       const sKey = `${server.toLowerCase()}|${pp.proto}:${pp.port}`;
 
       const srv7 = ensureServerSlot(ispEntry.s7d, sKey, server, country, pp.proto, pp.port);

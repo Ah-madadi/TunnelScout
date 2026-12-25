@@ -591,7 +591,8 @@ export function formatShareSummary(
     lines.push("", tr(lang, "shareServersHeader"));
     for (const sv of topServers) {
       const pingPart = sv.avgPing ? ` (${sv.avgPing} ms)` : "";
-      lines.push(`• ${sv.server} · ${sv.route}${pingPart}`);
+      const label = sv.country ? `${sv.country} · ${sv.server}` : sv.server;
+      lines.push(`• ${label} · ${sv.route}${pingPart}`);
     }
   }
   if (generatedAt) {

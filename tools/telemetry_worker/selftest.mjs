@@ -10,6 +10,7 @@ import {
   cleanServerLabel,
   extractServerHitsFromLog,
   isDatacenterIsp,
+  lookupCityCountry,
   normalizeIspKey,
   parseProtoPort,
   readAdvisoryEvents,
@@ -563,6 +564,23 @@ assert.deepEqual(parsedHits[0], {
 });
 assert.equal(cleanServerLabel("192.168.1.1"), "");
 assert.equal(cleanServerLabel("bad<script>"), "");
+assert.equal(lookupCityCountry("Boston - Harvard"), "US East");
+assert.equal(lookupCityCountry("Istanbul"), "Turkey");
+assert.equal(lookupCityCountry("Los Angeles - Dogg"), "US West");
+
+const singleConnectHits = extractServerHitsFromLog(
+  [
+    "2026-12-25 18:26:55 [HEADER] Connecting to Boston via ikev2:500",
+    "2026-12-25 18:27:03 [SUCCESS] Connected to Boston via ikev2:500 in 7.88s",
+    "2026-12-25 18:27:26 [INFO] Ping avg 270 ms (min 200 / max 653), loss 5%",
+    "2026-12-25 18:28:00 [HEADER] Connecting to Istanbul (Turkey) via ikev2:500",
+    "2026-12-25 18:28:07 [SUCCESS] Connected to Istanbul (Turkey) via ikev2:500 in 6.50s",
+    "2026-12-25 18:28:15 [INFO] Ping avg 114 ms (min 80 / max 140), loss 0%",
+  ].join("\n"),
+);
+assert.equal(singleConnectHits.length, 2);
+assert.equal(singleConnectHits.find((s) => s.server === "Boston")?.country, "US East");
+assert.equal(singleConnectHits.find((s) => s.server === "Istanbul")?.country, "Turkey");
 
 async function signTelegramInitData(pairs, botToken) {
   const sorted = [...pairs].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));

@@ -150,10 +150,10 @@ for (const lang of ["fa", "en", "ru"]) {
     lang,
     rawSnapshot.generated_at,
     Date.parse("2026-12-25T02:29:51.337Z"),
-    [{ server: "Boston - Harvard", route: "ikev2:500", avgPing: 112 }],
+    [{ server: "Boston - Harvard", country: "US East", route: "ikev2:500", avgPing: 112 }],
   );
   assert.ok(txt.includes("stealth:443"), `${lang} summary includes top route`);
-  assert.ok(txt.includes("Boston - Harvard"), `${lang} summary includes top server`);
+  assert.ok(txt.includes("US East · Boston - Harvard"), `${lang} summary includes country and top server`);
   assert.ok(txt.includes("https://github.com/Ah-madadi/TunnelScout"), `${lang} summary includes repo URL`);
 }
 
