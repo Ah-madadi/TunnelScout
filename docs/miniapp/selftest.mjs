@@ -192,6 +192,32 @@ assert.equal(formatClientsLabel("en", 1), "1 user");
 assert.equal(formatClientsLabel("en", 2), "2 users");
 assert.equal(formatClientsLabel("fa", 1), "1 کاربر");
 
+// Latency-adjusted ordering matches Worker (2 users first, then fast nodes over slow 547ms node)
+const orderedSnap = parseAdvisorySnapshot({
+  ok: true,
+  telegram_verified: true,
+  generated_at: "2026-12-25T15:00:00Z",
+  isps: {
+    mokhaberat: {
+      display_name: "TCI",
+      country: "Iran",
+      w48h: [{ proto: "ikev2", port: 500, tried: 10, ok: 5, rate: 0.5, score: 0.3 }],
+      w7d: [],
+      s48h: [
+        { server: "Vienna", country: "Austria", proto: "ikev2", port: 500, ok: 3, clients: 1, avg_ping: 547 },
+        { server: "Tel Aviv", country: "Israel", proto: "wireguard", port: 80, ok: 2, clients: 1, avg_ping: 267 },
+        { server: "Halifax", country: "Canada East", proto: "ikev2", port: 500, ok: 1, clients: 1, avg_ping: 245 },
+        { server: "Frankfurt - Castle", country: "Germany", proto: "stealth", port: 443, ok: 2, clients: 2, avg_ping: 300 },
+      ],
+      s7d: [],
+    },
+  },
+});
+assert.deepEqual(
+  orderedSnap.isps.get("mokhaberat").s48h.map((s) => s.server),
+  ["Frankfurt - Castle", "Tel Aviv", "Halifax", "Vienna"],
+);
+
 // 6. Static security & mobile-viewport (#344) checks
 const indexHtml = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
 const appMjs = fs.readFileSync(path.join(__dirname, "app.mjs"), "utf8");

@@ -480,8 +480,38 @@ function buildStateCard(title, body, showRetry) {
   return card;
 }
 
+function pingTone(ms) {
+  if (ms > 400) return "bad";
+  if (ms > 250) return "warn";
+  return "good";
+}
+
 function renderServers() {
   clearNode(el.serversSection);
+  if (state.source === "loading") {
+    if (!state.snapshot.telegramVerified) {
+      el.serversSection.hidden = true;
+      return;
+    }
+    el.serversSection.hidden = false;
+    const header = document.createElement("div");
+    header.className = "servers-header";
+    const title = document.createElement("h2");
+    title.className = "servers-title";
+    title.textContent = tr(state.lang, "serversTitle");
+    header.appendChild(title);
+    el.serversSection.appendChild(header);
+    const list = document.createElement("div");
+    list.className = "servers-list";
+    for (let i = 0; i < 3; i++) {
+      const sk = document.createElement("div");
+      sk.className = "skeleton-row";
+      list.appendChild(sk);
+    }
+    el.serversSection.appendChild(list);
+    return;
+  }
+
   const ispEntry = state.snapshot.isps.get(state.selectedIsp);
   const hasAnyServerRows = Boolean(ispEntry && (ispEntry.s48h.length || ispEntry.s7d.length));
   if (!ispEntry || (!state.snapshot.telegramVerified && !hasAnyServerRows)) {
@@ -555,7 +585,7 @@ function renderServers() {
 
     if (sv.avgPing > 0) {
       const ping = document.createElement("span");
-      ping.className = "ping-pill ltr-mono";
+      ping.className = `ping-pill ping-${pingTone(sv.avgPing)} ltr-mono`;
       ping.textContent = tr(state.lang, "pingMs", { n: sv.avgPing });
       meta.appendChild(ping);
     }

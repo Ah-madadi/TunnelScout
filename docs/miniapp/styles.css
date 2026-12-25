@@ -625,6 +625,27 @@ input {
   font-weight: 700;
 }
 
+.ping-pill.ping-warn {
+  background: var(--warn-soft);
+  border-color: var(--accent-line);
+  color: var(--warn-text);
+}
+
+.ping-pill.ping-bad {
+  background: var(--bad-soft);
+  border-color: var(--bad-line);
+  color: var(--bad-text);
+}
+
+.skeleton-row {
+  block-size: 58px;
+  border-radius: 10px;
+  background: linear-gradient(90deg, var(--deep) 25%, var(--hover) 50%, var(--deep) 75%);
+  background-size: 200% 100%;
+  border: 1px solid var(--border);
+  animation: shimmer 1.2s ease-in-out infinite;
+}
+
 .servers-empty {
   margin: 0;
   font-size: 12px;

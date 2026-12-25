@@ -26,7 +26,7 @@ const RETENTION_SECONDS = 90 * 24 * 3600;
 const MAX_READ = 500;
 const EVENTS_MAX_LIST_PAGES = 5;
 const EVENTS_MAX_GETS = 40; // stay under Cloudflare Free-plan 50-subrequest cap (list + get)
-const ADVISORY_CACHE_KEY = "advisory:snapshot:v5";
+const ADVISORY_CACHE_KEY = "advisory:snapshot:v6";
 const ADVISORY_TTL_MS = 15 * 60 * 1000;
 const ADVISORY_MIN_TRIED = 5;
 const ADVISORY_MIN_CLIENTS = 2;
@@ -480,11 +480,13 @@ export function buildAdvisorySnapshot(events, nowMs = Date.now(), minTried = ADV
         avg_ping: pingCount > 0 ? Math.round(pingSum / pingCount) : 0,
       });
     }
+    // Rank strictly by distinct users first; within the same user count, balance ping speed against repeat success.
+    const serverRankScore = (s) => (s.avg_ping > 0 ? s.avg_ping : 600) - (Math.min(s.ok, 5) - 1) * 25;
     all.sort(
       (a, b) =>
         b.clients - a.clients ||
+        serverRankScore(a) - serverRankScore(b) ||
         b.ok - a.ok ||
-        (a.avg_ping || 9999) - (b.avg_ping || 9999) ||
         a.server.localeCompare(b.server),
     );
     const out = [];

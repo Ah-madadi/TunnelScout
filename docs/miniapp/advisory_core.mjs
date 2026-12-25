@@ -442,11 +442,12 @@ function sanitizeServerRows(rows) {
       avgPing,
     });
   }
+  const serverRankScore = (s) => (s.avgPing > 0 ? s.avgPing : 600) - (Math.min(s.ok, 5) - 1) * 25;
   out.sort(
     (a, b) =>
       b.clients - a.clients ||
+      serverRankScore(a) - serverRankScore(b) ||
       b.ok - a.ok ||
-      (a.avgPing || 9999) - (b.avgPing || 9999) ||
       a.server.localeCompare(b.server),
   );
   return out.slice(0, 8);

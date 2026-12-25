@@ -599,6 +599,45 @@ assert.equal(emDashHits[0].country, "Austria");
 assert.equal(emDashHits[1].server, "Vienna - Hofburg");
 assert.equal(emDashHits[1].country, "Austria");
 
+// Latency-adjusted server ranking: 2 users beats 1 user; within 1 user, fast nodes beat slow 547ms node
+const rankSnap = buildAdvisorySnapshot(
+  [
+    {
+      ts: new Date(nowMs - 3600 * 1000).toISOString(),
+      client: "ts-r1",
+      isp: "MCI",
+      country: "Iran",
+      routes: [{ route: "ikev2:500", tried: 5, ok: 5 }],
+      servers: [
+        { server: "Vienna", country: "Austria", route: "ikev2:500", ok: 3, ping: 547 },
+        { server: "Tel Aviv", country: "Israel", route: "wireguard:80", ok: 2, ping: 267 },
+        { server: "Halifax", country: "Canada East", route: "ikev2:500", ok: 1, ping: 245 },
+      ],
+    },
+    {
+      ts: new Date(nowMs - 1800 * 1000).toISOString(),
+      client: "ts-r2",
+      isp: "MCI",
+      country: "Iran",
+      routes: [{ route: "ikev2:500", tried: 5, ok: 5 }],
+      servers: [{ server: "Frankfurt - Castle", country: "Germany", route: "stealth:443", ok: 1, ping: 310 }],
+    },
+    {
+      ts: new Date(nowMs - 900 * 1000).toISOString(),
+      client: "ts-r3",
+      isp: "MCI",
+      country: "Iran",
+      routes: [{ route: "ikev2:500", tried: 5, ok: 5 }],
+      servers: [{ server: "Frankfurt - Castle", country: "Germany", route: "stealth:443", ok: 1, ping: 290 }],
+    },
+  ],
+  nowMs,
+);
+assert.deepEqual(
+  rankSnap.isps.mci.s48h.map((s) => s.server),
+  ["Frankfurt - Castle", "Tel Aviv", "Halifax", "Vienna"],
+);
+
 async function signTelegramInitData(pairs, botToken) {
   const sorted = [...pairs].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
   const checkStr = sorted.map(([k, v]) => `${k}=${v}`).join("\n");
