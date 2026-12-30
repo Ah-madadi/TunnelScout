@@ -5,6 +5,20 @@ All notable changes to TunnelScout, newest first. Versions follow
 app is used, a minor release adds features, a major release changes or removes something existing
 setups rely on.
 
+## 2.0.6
+
+### Fixed
+
+- **External Windscribe disconnect detection & status poll resilience.** Serialized
+  `WindscribeCliBackend.probe_status_raw()` with `_cli_lock`, switched it from pipes to file-backed
+  temp output with `stdin=subprocess.DEVNULL` (matching `run_cli`), and retried once on
+  `Windscribe CLI is already running` collisions.
+- **Instant manual-disconnect clearing & stale-poll recovery.** Added `_poll_seq` + 10s
+  stale-`_poll_in_flight` recovery and `_ensure_poll_timer_active()` guards in `MainWindow`, parsed
+  `Disconnecting` and `Connection: Error` in `parse_cli_status()`, and checked Windscribe's
+  `client.log` for fresh `clickDisconnect()` events so disconnecting inside Windscribe clears the
+  connected green bar promptly instead of leaving it stuck.
+
 ## 2.0.5
 
 ### Changed
