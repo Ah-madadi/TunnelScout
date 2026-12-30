@@ -180,19 +180,51 @@ class WindscribeCliBackend(VpnBackend):
 
     def probe_status_raw(self, timeout: float = 6.0) -> str:
         """Read-only status check safe for background threads (never modifies timeout streak)."""
+        deadline = self._clock() + max(0.5, float(timeout))
+        lock_wait = min(1.5, max(0.2, float(timeout) * 0.5))
+        if not self._cli_lock.acquire(timeout=lock_wait):
+            return ""
+        tmp_path: str | None = None
         try:
-            res = subprocess.run(
-                [self.cli_cmd, "status"],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=timeout,
-                **hidden_process_kwargs(),
-            )
-            return res.stdout or ""
+            fd, tmp_path = tempfile.mkstemp(prefix="ts_probe_", suffix=".log")
+            os.close(fd)
+            for attempt in range(2):
+                remaining = deadline - self._clock()
+                if remaining <= 0.15:
+                    return ""
+                with open(tmp_path, "w", encoding="utf-8", errors="replace") as out_f:
+                    proc = subprocess.Popen(
+                        [self.cli_cmd, "status"],
+                        stdin=subprocess.DEVNULL,
+                        stdout=out_f,
+                        stderr=subprocess.STDOUT,
+                        **hidden_process_kwargs(),
+                    )
+                    try:
+                        proc.wait(timeout=remaining)
+                    except subprocess.TimeoutExpired:
+                        try:
+                            proc.kill()
+                            proc.wait(timeout=1.5)
+                        except Exception:
+                            pass
+                        return ""
+                with open(tmp_path, encoding="utf-8", errors="replace") as f:
+                    text = f.read()
+                if attempt == 0 and "already running" in text.lower():
+                    time.sleep(0.15)
+                    continue
+                return text
+            return ""
         except Exception:
             return ""
+        finally:
+            self._cli_lock.release()
+            if tmp_path:
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
 
     def cleanup(self) -> None:
         path = self._cli_out_path

@@ -774,7 +774,9 @@ def parse_cli_status(out: str) -> dict[str, Any]:
         "connection": "",
         "connected": False,
         "transient": True,
+        "disconnecting": False,
         "explicit_disconnected": False,
+        "connection_error": False,
         "server": "",
         "protocol": "",
         "ip": "",
@@ -797,11 +799,15 @@ def parse_cli_status(out: str) -> dict[str, Any]:
             info["connection"] = val
             info["connected"] = False
             is_disc = "disconnected" in vl
+            is_disconnecting = "disconnecting" in vl
+            is_err = vl == "error" or vl.startswith("error ")
             is_trans = (
                 "connecting" in vl
                 or "checking the connection" in vl
                 or "reconnecting" in vl
             )
+            info["disconnecting"] = is_disconnecting
+            info["connection_error"] = is_err
             info["explicit_disconnected"] = is_disc and not is_trans
             info["transient"] = is_trans
             if (

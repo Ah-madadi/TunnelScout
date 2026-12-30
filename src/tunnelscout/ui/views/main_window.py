@@ -209,7 +209,10 @@ class MainWindow(QMainWindow):
         self._poll_disconnect_streak = 0
         self._poll_lock = threading.Lock()
         self._poll_in_flight = False
+        self._poll_started_ts = 0.0
+        self._poll_seq = 0
         self._last_poll_ts = 0.0
+        self._last_poll_log_offset = self.backend.read_client_log_offset()
         self._connected_pill_full = ""
         self._compact_chrome: bool | None = None
         self._active_update_dlg: UpdateDialog | None = None
@@ -680,9 +683,10 @@ class MainWindow(QMainWindow):
             and self.isActiveWindow()
             and not self._disable_bg_io
             and not self.runner.running
-            and (time.monotonic() - self._last_poll_ts) >= 1.2
         ):
-            self._on_poll_tick()
+            self._ensure_poll_timer_active()
+            if (time.monotonic() - self._last_poll_ts) >= 1.2:
+                self._on_poll_tick()
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -1412,6 +1416,7 @@ class MainWindow(QMainWindow):
     def _on_job_finished(self, kept_connection: str | None, kept_route: dict[str, Any] | None, ok: int, fail: int) -> None:
         self._set_running_ui(False)
         self._reset_stop_buttons()
+        self._ensure_poll_timer_active()
 
         was_probes = self._probing_routes is not None
         was_stopped = self.runner.stop_event.is_set()
@@ -1452,6 +1457,7 @@ class MainWindow(QMainWindow):
     def _on_connect_finished(self, route: dict[str, Any], connected: bool, kw: dict[str, Any]) -> None:
         self._set_running_ui(False)
         self._reset_stop_buttons()
+        self._ensure_poll_timer_active()
         place = f"{route['city']} — {route['node']}" if route.get("node") else route["city"]
         r_str = f"{route['proto']}:{route['port']}"
         live_row: dict[str, Any] = route
@@ -1503,6 +1509,7 @@ class MainWindow(QMainWindow):
     def _on_disconnect_finished(self, ok: bool) -> None:
         self._set_running_ui(False)
         self._reset_stop_buttons()
+        self._ensure_poll_timer_active()
         if ok:
             self._set_connected(None, None)
             self._refresh_real_isp_async(force=True)
@@ -1549,6 +1556,7 @@ class MainWindow(QMainWindow):
         self._connected_label = label
         self._active_route = route
         if label:
+            self._last_poll_log_offset = self.backend.read_client_log_offset()
             self._connected_pill_full = label
             self._sync_connected_pill_text()
             self._btn_connected_pill.setToolTip(t("connected_chip", x=label))
@@ -1605,40 +1613,69 @@ class MainWindow(QMainWindow):
         elif kind == "no_fallback":
             self.show_toast(t("watchdog_exhausted"), "warn")
 
+    def _ensure_poll_timer_active(self) -> None:
+        if self._disable_bg_io or not hasattr(self, "_poll_timer"):
+            return
+        if not self._poll_timer.isActive():
+            self._poll_timer.start(4000 if self.isVisible() else 12000)
+
     def _on_poll_tick(self) -> None:
         if self._disable_bg_io or self.runner.running:
             return
         self._maybe_periodic_update_check()
+        now = time.monotonic()
         with self._poll_lock:
-            if self._poll_in_flight:
+            if self._poll_in_flight and (now - self._poll_started_ts) < 10.0:
                 return
             self._poll_in_flight = True
+            self._poll_started_ts = now
+            self._poll_seq += 1
+            seq = self._poll_seq
+            prev_log_off = self._last_poll_log_offset
         self._poll_timer.setInterval(4000 if self.isVisible() else 12000)
-        self._last_poll_ts = time.monotonic()
+        if not self._poll_timer.isActive():
+            self._poll_timer.start()
+        self._last_poll_ts = now
 
         def work() -> None:
             parsed: dict[str, Any] = {"connected": False, "transient": True, "explicit_disconnected": False}
+            saw_manual_disc = False
+            new_log_off = prev_log_off
             try:
+                new_log_off = self.backend.read_client_log_offset()
+                if new_log_off != prev_log_off:
+                    tail = self.backend.read_client_log_since(prev_log_off)
+                    saw_manual_disc = bool(tail and self.backend.saw_manual_disconnect(tail))
                 raw = self.backend.probe_status_raw(timeout=4.0)
                 parsed = diag.parse_cli_status(raw)
+                if saw_manual_disc:
+                    parsed["manual_disconnect"] = True
             finally:
                 with self._poll_lock:
-                    self._poll_in_flight = False
+                    if seq == self._poll_seq:
+                        self._poll_in_flight = False
+                        self._last_poll_log_offset = new_log_off
+            with self._poll_lock:
+                if seq != self._poll_seq:
+                    return
             self._async.post(lambda: self._apply_polled_status(parsed))
 
-        threading.Thread(target=work, daemon=True).start()
+        threading.Thread(target=work, daemon=True, name="StatusPoll").start()
 
     def _apply_polled_status(self, parsed: dict[str, Any]) -> None:
         connected = bool(parsed.get("connected"))
         transient = bool(parsed.get("transient"))
+        disconnecting = bool(parsed.get("disconnecting"))
         explicit_disc = bool(parsed.get("explicit_disconnected"))
+        conn_err = bool(parsed.get("connection_error"))
+        manual_disc = bool(parsed.get("manual_disconnect"))
         srv = str(parsed.get("server") or "")
         proto = str(parsed.get("protocol") or "")
         if parsed.get("firewall") is not None:
             self._last_firewall_state = parsed.get("firewall")
         vpn_ip = str(parsed.get("ip") or "")
         data_usage = str(parsed.get("data_usage") or "")
-        keep_conn_visual = connected or bool(self._connected_label and transient)
+        keep_conn_visual = connected or (bool(self._connected_label and transient) and not manual_disc and not disconnecting)
         self.nav.set_windscribe_status(keep_conn_visual, self._last_firewall_state, vpn_ip, data_usage)
 
         if connected:
@@ -1658,9 +1695,19 @@ class MainWindow(QMainWindow):
                 self._set_connected(lbl, ext_route)
             return
 
-        if transient or not explicit_disc:
-            return
         was_connected = bool(self._connected_label)
+        if manual_disc and was_connected and not self.watchdog.running:
+            self._poll_disconnect_streak = 0
+            self._set_connected(None, None)
+            self._refresh_real_isp_async(force=True)
+            return
+
+        if disconnecting and was_connected and not self.watchdog.running:
+            QTimer.singleShot(900, self._on_poll_tick)
+            return
+
+        if transient or (not explicit_disc and not conn_err):
+            return
         if was_connected and not self.watchdog.running:
             self._poll_disconnect_streak += 1
             if self._poll_disconnect_streak >= 2:
@@ -1669,7 +1716,7 @@ class MainWindow(QMainWindow):
                 self._refresh_real_isp_async(force=True)
             else:
                 QTimer.singleShot(900, self._on_poll_tick)
-        elif not was_connected and not self.runner.running:
+        elif not was_connected and not self.runner.running and explicit_disc:
             # Cleanly disconnected and no verified real ISP cached for this physical network.
             if not self._coarse_isp.get("isp") or self._isp_verified_fp != self._current_net.net_fp:
                 self._refresh_real_isp_async(force=False)

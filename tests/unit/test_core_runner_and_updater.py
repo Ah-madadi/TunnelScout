@@ -320,6 +320,46 @@ def test_parse_cli_status_transient_and_explicit_disconnect_flags():
     assert conn["server"] == "Zurich - Alphorn"
     assert conn["firewall"] is True
 
+    disconn = diag.parse_cli_status("Connection: Disconnecting...")
+    assert disconn["connected"] is False
+    assert disconn["transient"] is True
+    assert disconn["disconnecting"] is True
+    assert disconn["explicit_disconnected"] is False
+
+    err = diag.parse_cli_status("Connection: Error")
+    assert err["connected"] is False
+    assert err["connection_error"] is True
+    assert err["explicit_disconnected"] is False
+
+
+def test_probe_status_raw_uses_file_output_and_retries_already_running(monkeypatch):
+    import subprocess
+
+    from tunnelscout.backends.windscribe_cli import WindscribeCliBackend
+
+    backend = WindscribeCliBackend(cli_cmd="windscribe-cli")
+    backend.consecutive_timeouts = 2
+    responses = ["Windscribe CLI is already running\n", "Connection: Disconnected\n"]
+    seen_stdin = []
+
+    class _FakeProc:
+        def __init__(self, args, stdin=None, stdout=None, stderr=None, **_kw):
+            seen_stdin.append(stdin)
+            stdout.write(responses.pop(0))
+            stdout.flush()
+
+        def wait(self, timeout=None):
+            return 0
+
+        def kill(self):
+            pass
+
+    monkeypatch.setattr(subprocess, "Popen", _FakeProc)
+    out = backend.probe_status_raw(timeout=4.0)
+    assert out.strip() == "Connection: Disconnected"
+    assert seen_stdin == [subprocess.DEVNULL, subprocess.DEVNULL]
+    assert backend.consecutive_timeouts == 2
+
 
 def test_smart_rank_results_and_starred_default_ordering():
     rows = [

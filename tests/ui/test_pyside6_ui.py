@@ -380,6 +380,32 @@ def test_constant_hero_height_widths_stage_reset_and_sort_stability(qtbot, tmp_p
         win._apply_polled_status({"connected": False, "transient": False, "explicit_disconnected": True})
         assert win._connected_label is None
 
+        # 4b. Manual disconnect in Windscribe log clears connected Hero state immediately (even while transient)
+        win._set_connected("Frankfurt — Castle · stealth:443", sample)
+        win._apply_polled_status({"connected": False, "transient": True, "explicit_disconnected": False, "manual_disconnect": True})
+        assert win._connected_label is None
+
+        # 4c. Connection: Error clears connected state after 2 polls
+        win._set_connected("Frankfurt — Castle · stealth:443", sample)
+        win._apply_polled_status({"connected": False, "transient": False, "explicit_disconnected": False, "connection_error": True})
+        assert win._connected_label is not None
+        win._apply_polled_status({"connected": False, "transient": False, "explicit_disconnected": False, "connection_error": True})
+        assert win._connected_label is None
+
+        # 4d. Stale _poll_in_flight (> 10s) does not permanently freeze polling
+        import time as _time
+        win._disable_bg_io = False
+        win._poll_in_flight = True
+        win._poll_started_ts = _time.monotonic() - 15.0
+        old_seq = win._poll_seq
+        orig_probe = win.backend.probe_status_raw
+        win.backend.probe_status_raw = lambda timeout=4.0: "Connection: Connected to Dallas - BBQ"
+        win._on_poll_tick()
+        assert win._poll_seq == old_seq + 1
+        win._disable_bg_io = True
+        win._poll_timer.stop()
+        win.backend.probe_status_raw = orig_probe
+
         # 5. Green pill switches to Dashboard without disconnecting
         win._set_connected("Frankfurt — Castle · stealth:443", sample)
         win.switch_page(2)
