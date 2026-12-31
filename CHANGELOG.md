@@ -5,6 +5,24 @@ All notable changes to TunnelScout, newest first. Versions follow
 app is used, a minor release adds features, a major release changes or removes something existing
 setups rely on.
 
+## 2.0.7
+
+### Changed
+
+- **Faster disconnect & cleaner connect pipeline.** `WindscribeCliBackend.ensure_disconnected()`
+  now skips redundant `firewall off` calls when the firewall is already off, polls `status` every
+  `0.3s` instead of sleeping a blind `2.0s`, and waits cleanly while Windscribe reports
+  `Disconnecting`. `connect_and_wait()` now reuses its initial `status` read, avoids a redundant
+  trailing `status` call, and uses faster confirmation polling (`stable_reads=2`, `0.4s` confirm
+  interval while keeping full `(checking the connection)` / `(network interference detected)`
+  protection). Inter-test disconnect wait in `TestRunner` was trimmed from `2.0s` to `0.5s`.
+
+### Fixed
+
+- **Single `Stop` button while running.** Removed the duplicate `_btn_stop_hero` button from
+  `HeroStatusCard` so only the top-bar `Stop` button appears during tests and connections (while
+  keeping the `Stopping…` caption feedback inside the Hero card).
+
 ## 2.0.6
 
 ### Fixed
