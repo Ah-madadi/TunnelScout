@@ -348,20 +348,11 @@ class HeroStatusCard(QFrame):
         self._btn_star.setVisible(False)
         self._btn_star.clicked.connect(self._on_star)
 
-        self._btn_stop_hero = ActionButton(esc_amp(t("stop")), "square", palette.BAD_TEXT, 13, self)
-        self._btn_stop_hero.setProperty("variant", "danger")
-        self._btn_stop_hero.setFixedHeight(34)
-        self._btn_stop_hero.set_reserved_texts((t("stop"), t("stopping")))
-        self._btn_stop_hero.setToolTip(t("stop_tip"))
-        self._btn_stop_hero.setVisible(False)
-        self._btn_stop_hero.clicked.connect(self.stopRequested.emit)
-
         for b in (
             self._btn_connect,
             self._btn_disconnect_hero,
             self._btn_faster,
             self._btn_star,
-            self._btn_stop_hero,
         ):
             btn_col.addWidget(b)
         top.addLayout(btn_col, 0)
@@ -483,7 +474,6 @@ class HeroStatusCard(QFrame):
         self._btn_connect.set_vector_icon("play", pal.ON_ACCENT, 14)
         self._btn_disconnect_hero.set_vector_icon("power", pal.BAD_TEXT, 14)
         self._btn_faster.set_vector_icon("zap", pal.TEXT_2, 14)
-        self._btn_stop_hero.set_vector_icon("square", pal.BAD_TEXT, 13)
         self._refresh_star_icon()
         self._refresh_metric_colors()
         self._refresh_mode_chrome()
@@ -692,8 +682,6 @@ class HeroStatusCard(QFrame):
         self._btn_disconnect_hero.setVisible(False)
         self._btn_faster.setVisible(False)
         self._btn_star.setVisible(False)
-        self._btn_stop_hero.setVisible(True)
-        self.reset_stop_button()
         self._progress.setVisible(False)
         self.phase_bar.reset()
         self.phase_bar.set_speed_visible(self._speed_visible)
@@ -714,7 +702,6 @@ class HeroStatusCard(QFrame):
         self._btn_disconnect_hero.setVisible(False)
         self._btn_faster.setVisible(False)
         self._btn_star.setVisible(False)
-        self._btn_stop_hero.setVisible(False)
         self._progress.setVisible(False)
         self.phase_bar.reset()
         self.phase_bar.set_speed_visible(False)
@@ -753,8 +740,6 @@ class HeroStatusCard(QFrame):
         self._btn_disconnect_hero.setVisible(False)
         self._btn_star.setVisible(False)
         self._btn_faster.setVisible(False)
-        self._btn_stop_hero.setVisible(True)
-        self.reset_stop_button()
         self._refresh_mode_chrome()
         self._sync_pulse()
         self.update()
@@ -775,7 +760,6 @@ class HeroStatusCard(QFrame):
         self._country_code = country_code
         self._is_starred = is_starred
         self._has_faster = has_faster
-        self._btn_stop_hero.setVisible(False)
 
         target = self._route
         if target is None:
@@ -851,13 +835,10 @@ class HeroStatusCard(QFrame):
         self._lbl_flag_small.setVisible(False)
 
     def set_stopping(self) -> None:
-        self._btn_stop_hero.setEnabled(False)
-        self._btn_stop_hero.setText(esc_amp(t("stopping")))
         self._lbl_caption.setText(t("stopping") if self._mode == "connecting" else t("cap_stopping"))
 
     def reset_stop_button(self) -> None:
-        self._btn_stop_hero.setEnabled(True)
-        self._btn_stop_hero.setText(esc_amp(t("stop")))
+        pass
 
     def retranslate(self) -> None:
         self.phase_bar.retranslate()
@@ -867,9 +848,6 @@ class HeroStatusCard(QFrame):
         self._btn_disconnect_hero.setText(esc_amp(t("disconnect")))
         self._btn_faster.setText("" if self._compact_hero else esc_amp(t("next_faster")))
         self._btn_faster.setToolTip(t("next_faster_tip"))
-        self._btn_stop_hero.set_reserved_texts((t("stop"), t("stopping")))
-        self._btn_stop_hero.setText(esc_amp(t("stop") if self._btn_stop_hero.isEnabled() else t("stopping")))
-        self._btn_stop_hero.setToolTip(t("stop_tip"))
         self._sync_star_button_width()
         for mkey, (lk, _) in self._metric_labels.items():
             lk.setText(t(mkey))

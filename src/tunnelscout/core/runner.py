@@ -796,7 +796,7 @@ class TestRunner:
                                 break
 
                     self.backend.disconnect_now()
-                    self.stop_event.wait(2.0)
+                    self.stop_event.wait(0.5)
 
                 if batch_skipped_paid:
                     self._log(f"Skipped {batch_skipped_paid} paid-only servers for this Free account.", "WARN")

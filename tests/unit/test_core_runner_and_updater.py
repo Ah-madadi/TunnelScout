@@ -645,3 +645,66 @@ def test_runner_smart_probe_caps_free_account_to_quick_probe_combos(tmp_path):
     assert len(backend.attempts) == len(diag.QUICK_PROBE_COMBOS)
     assert all(target == "Castle" for target, _p, _port in backend.attempts)
     assert [(p, port) for _t, p, port in backend.attempts] == list(diag.QUICK_PROBE_COMBOS)
+
+
+def test_ensure_disconnected_skips_firewall_off_and_polls_fast(monkeypatch):
+    from tunnelscout.backends.windscribe_cli import WindscribeCliBackend
+
+    clock_now = [0.0]
+    calls: list[list[str]] = []
+    statuses = [
+        "Connection: Connected to Dallas - BBQ\nFirewall: Off\n",
+        "Connection: Disconnected\nFirewall: Off\n",
+    ]
+    sleeps: list[float] = []
+
+    def fake_run_cli(args, timeout=30.0, stop_check=None):
+        calls.append(list(args))
+        if args == ["status"]:
+            return 0, statuses.pop(0)
+        return 0, "ok"
+
+    backend = WindscribeCliBackend(cli_cmd="windscribe-cli", clock=lambda: clock_now[0])
+    monkeypatch.setattr(backend, "run_cli", fake_run_cli)
+    monkeypatch.setattr("tunnelscout.backends.windscribe_cli.time.sleep", lambda s: (sleeps.append(s), clock_now.__setitem__(0, clock_now[0] + s)))
+
+    assert backend.ensure_disconnected(lambda: False) is True
+    assert calls == [["status"], ["disconnect"], ["status"]]
+    assert sleeps == [0.3]
+
+    # Disconnecting state waits without hammering firewall off or disconnect again
+    calls.clear()
+    sleeps.clear()
+    statuses[:] = [
+        "Connection: Disconnecting...\nFirewall: On\n",
+        "Connection: Disconnected\nFirewall: Off\n",
+    ]
+    assert backend.ensure_disconnected(lambda: False) is True
+    assert calls == [["status"], ["status"]]
+    assert sleeps == [0.3]
+
+
+def test_connect_and_wait_reuses_initial_status_and_skips_redundant_checks(monkeypatch):
+    from tunnelscout.backends.windscribe_cli import WindscribeCliBackend
+
+    clock_now = [10.0]
+    calls: list[list[str]] = []
+    statuses = [
+        "Connection: Connected to Dallas - BBQ\n",
+        "Connection: Connected to Dallas - BBQ\n",
+    ]
+
+    def fake_run_cli(args, timeout=30.0, stop_check=None):
+        calls.append(list(args))
+        if args == ["status"]:
+            return 0, statuses.pop(0)
+        return 0, "Connecting"
+
+    backend = WindscribeCliBackend(cli_cmd="windscribe-cli", clock=lambda: clock_now[0])
+    monkeypatch.setattr(backend, "run_cli", fake_run_cli)
+    monkeypatch.setattr("tunnelscout.backends.windscribe_cli.time.sleep", lambda s: clock_now.__setitem__(0, clock_now[0] + s))
+
+    res = backend.connect_and_wait("BBQ", "udp", 53, timeout=10, stop_check=lambda: False)
+    assert res.connected is True
+    # Only 1 connect + 2 status reads (initial reused, stable_reads=2, no redundant 3rd/4th status!)
+    assert calls == [["connect", "-n", "BBQ", "udp:53"], ["status"], ["status"]]

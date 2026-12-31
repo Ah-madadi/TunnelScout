@@ -746,20 +746,20 @@ def test_rapid_header_sort_capsule_update_cli_path_and_all_themes(qtbot, tmp_pat
         assert win.nav._has_update is False
         assert not win.nav._btn_update.isVisible()
 
-        # Hero Stop button reflects Stopping… immediately and resets symmetrically on finish
+        # Single top-bar Stop button reflects Stopping… immediately and resets symmetrically on finish
         from tunnelscout.core.i18n import t
 
         win.hero.set_connecting(rows[0], country_code="ch")
         win._set_running_ui(True)
+        assert not hasattr(win.hero, "_btn_stop_hero")
+        assert win.btn_stop.isVisible()
         win.stop_run()
-        assert not win.hero._btn_stop_hero.isEnabled()
-        assert win.hero._btn_stop_hero.text() == t("stopping")
         assert win.hero._lbl_caption.text() == t("stopping")
         assert not win.btn_stop.isEnabled()
+        assert win.btn_stop.text() == t("stopping")
         win._on_connect_finished(rows[0], False, {"attempted": False})
-        assert win.hero._btn_stop_hero.isEnabled()
-        assert win.hero._btn_stop_hero.text() == t("stop")
         assert win.btn_stop.isEnabled()
+        assert win.btn_stop.text() == t("stop")
 
         # 4. Settings Windscribe CLI box displays resolved path when config cli_path is empty
         fake_cli = str(tmp_path / "windscribe-cli.exe")

@@ -308,6 +308,7 @@ class WindscribeCliBackend(VpnBackend):
                 self._log("Stop pressed; abandoning the disconnect.", "WARN")
                 return False
             _, out = self.run_cli(["status"], timeout=10)
+            parsed = diag.parse_cli_status(out)
             is_disc = self.is_disconnected_output(out)
             self._log(
                 f"Disconnect check {attempt + 1}/3: {'disconnected' if is_disc else 'still connected'} "
@@ -321,14 +322,29 @@ class WindscribeCliBackend(VpnBackend):
                 return False
             if stop_check():
                 return False
-            self.run_cli(["firewall", "off"], timeout=10)
-            if self.engine_is_hung() or stop_check():
-                return False
-            self.run_cli(["disconnect"], timeout=10)
-            for _ in range(4):
+            if not parsed.get("disconnecting"):
+                if parsed.get("firewall") is True or (attempt > 0 and parsed.get("firewall") is None):
+                    self.run_cli(["firewall", "off"], timeout=10)
+                    if self.engine_is_hung() or stop_check():
+                        return False
+                self.run_cli(["disconnect"], timeout=10)
+                if self.engine_is_hung() or stop_check():
+                    return False
+            # Poll quickly instead of sleeping a blind 2.0s; Windscribe often drops in <300ms.
+            poll_deadline = self._clock() + 2.1
+            while self._clock() < poll_deadline:
                 if stop_check():
                     return False
-                time.sleep(0.5)
+                time.sleep(0.3)
+                if stop_check():
+                    return False
+                _, poll_out = self.run_cli(["status"], timeout=10)
+                if self.is_disconnected_output(poll_out):
+                    self._log(f"Disconnected ({self._clock() - started:.1f}s).", "INFO")
+                    return True
+                if self.engine_is_hung():
+                    self._log("CLI stopped answering; leaving the disconnect to recovery.", "WARN")
+                    return False
         if stop_check():
             return False
         _, out = self.run_cli(["status"], timeout=10)
@@ -344,13 +360,29 @@ class WindscribeCliBackend(VpnBackend):
         start_time: float,
         timeout: int,
         stop_check: Callable[[], bool],
-        stable_reads: int = 3,
+        stable_reads: int = 2,
+        initial_status: str | None = None,
     ) -> tuple[bool, float]:
+        ok, dur, _last = self._wait_for_connection_ex(
+            start_time, timeout, stop_check, stable_reads=stable_reads, initial_status=initial_status
+        )
+        return ok, dur
+
+    def _wait_for_connection_ex(
+        self,
+        start_time: float,
+        timeout: int,
+        stop_check: Callable[[], bool],
+        stable_reads: int = 2,
+        initial_status: str | None = None,
+    ) -> tuple[bool, float, str]:
         seen = 0
         picked_up = False
         ever_connected = False
         checking = False
         bare_connecting = 0
+        last_out = ""
+        pending_status = initial_status
         give_up_at = start_time + min(timeout, DROPPED_REQUEST_GRACE)
         grace_until: float | None = None
         checking_until: float | None = None
@@ -363,9 +395,14 @@ class WindscribeCliBackend(VpnBackend):
                     grace_until = min(now + CONNECT_GRACE_SECONDS, start_time + MAX_ROUTE_SECONDS)
                     self._log("Still confirming the connection; waiting a moment longer.", "WARN")
                     continue
-                return False, 0.0
+                return False, 0.0, last_out
 
-            _, out = self.run_cli(["status"])
+            if pending_status is not None:
+                out = pending_status
+                pending_status = None
+            else:
+                _, out = self.run_cli(["status"])
+            last_out = out
             up = out.upper()
             if "CONNECTING TO" in up or "CONNECTED TO" in up:
                 picked_up = True
@@ -374,7 +411,7 @@ class WindscribeCliBackend(VpnBackend):
                 bare_connecting += 1
                 if bare_connecting >= DROPPED_SERVER_READS:
                     self._log("Windscribe dropped this server; the route is not usable.", "FAILURE")
-                    return False, 0.0
+                    return False, 0.0, last_out
             else:
                 bare_connecting = 0
 
@@ -386,18 +423,19 @@ class WindscribeCliBackend(VpnBackend):
             ever_connected = ever_connected or connected_now
             seen = seen + 1 if connected_now else 0
             if seen >= stable_reads:
-                return True, self._clock() - start_time
+                return True, self._clock() - start_time, last_out
 
             if picked_up and "DISCONNECTED" in up:
                 self._log("Windscribe gave up on this route.", "FAILURE")
-                return False, 0.0
+                return False, 0.0, last_out
             if not picked_up and self._clock() >= give_up_at:
-                return False, 0.0
+                return False, 0.0, last_out
             if stop_check():
-                return False, 0.0
-            for _ in range(5):
+                return False, 0.0, last_out
+            wait_steps = 2 if seen > 0 else 3
+            for _ in range(wait_steps):
                 if stop_check():
-                    return False, 0.0
+                    return False, 0.0, last_out
                 time.sleep(0.2)
 
     def connect_and_wait(
@@ -413,16 +451,19 @@ class WindscribeCliBackend(VpnBackend):
         self.run_cli(["connect", "-n", target, route], timeout=timeout + 15, stop_check=stop_check)
         if stop_check():
             return ConnectResult(connected=False, stopped=True)
-        for _ in range(5):
+        for _ in range(2):
             if stop_check():
                 return ConnectResult(connected=False, stopped=True)
-            time.sleep(0.2)
+            time.sleep(0.15)
         _, status_out = self.run_cli(["status"])
         if "Location does not exist" in status_out or "is disabled" in status_out:
             return ConnectResult(connected=False, invalid_location=True)
 
-        connected, duration = self.wait_for_connection(start_ts, timeout, stop_check)
-        _, after = self.run_cli(["status"])
+        connected, duration, after = self._wait_for_connection_ex(
+            start_ts, timeout, stop_check, initial_status=status_out
+        )
+        if not after:
+            _, after = self.run_cli(["status"])
         if self.engine_is_dead(after):
             return ConnectResult(connected=False, engine_dead=True)
         if stop_check() and not connected:
