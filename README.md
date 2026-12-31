@@ -15,10 +15,10 @@
 
 ---
 
-TunnelScout **v2.0.2** is a **PySide6 (Qt6)** desktop app that drives the official **Windscribe CLI** for you. It works through every server, protocol and port you pick, connects to each one, measures ping, packet loss and real HTTPS throughput through the tunnel, and ranks the combinations that work best. It is built for networks where VPNs are filtered or throttled and you would otherwise have to test routes by hand.
+TunnelScout **v2.0.8** is a **PySide6 (Qt6)** desktop app that drives the official **Windscribe CLI** for you. It works through every server, protocol and port you pick, connects to each one, measures ping, packet loss and real HTTPS throughput through the tunnel, and ranks the combinations that work best. It is built for networks where VPNs are filtered or throttled and you would otherwise have to test routes by hand.
 
 <p align="center">
-  <img src="docs/screenshots/overview-velvet.png" alt="TunnelScout 2.0.0 in the Velvet theme" width="880">
+  <img src="docs/screenshots/overview-velvet.png" alt="TunnelScout 2.0 in the Velvet theme" width="880">
 </p>
 
 <table>
@@ -44,11 +44,11 @@ TunnelScout **v2.0.2** is a **PySide6 (Qt6)** desktop app that drives the offici
   </tr>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/screenshots/best-routes-light.jpg" alt="TunnelScout 2.0.0 in the Light theme">
+      <img src="docs/screenshots/best-routes-light.jpg" alt="TunnelScout 2.0 in the Light theme">
       <br><sub><b>Light theme</b> — live theme switching without restarting</sub>
     </td>
     <td align="center" width="50%">
-      <img src="docs/screenshots/best-routes-persian.jpg" alt="TunnelScout 2.0.0 in Persian RTL layout">
+      <img src="docs/screenshots/best-routes-persian.jpg" alt="TunnelScout 2.0 in Persian RTL layout">
       <br><sub><b>English · فارسی (RTL) · Русский</b> — native Qt6 HarfBuzz shaping &amp; RTL tables</sub>
     </td>
   </tr>
@@ -59,6 +59,28 @@ TunnelScout **v2.0.2** is a **PySide6 (Qt6)** desktop app that drives the offici
 [Features](#features) · [Requirements](#requirements) · [Installation](#installation) · [Usage](#usage) · [Files](#files) · [Building a standalone .exe](#building-a-standalone-exe) · [Contributing & Feedback](#contributing) · [License](#license)
 
 ## Features
+
+**New in 2.0.1 – 2.0.8:**
+
+- **Live Hero telemetry strip & clean 4px progress track (`v2.0.8`)** – shows elapsed time during
+  connect, sweep, and disconnect, `Est. left` on sweeps (after 2 tests, with avg-time tooltip),
+  and last ping/speed history on single connects — with crisp RTL BiDi formatting and a flat 4px
+  progress track.
+- **Single `Stop` button & faster disconnect/connect (`v2.0.7`)** – removed the duplicate Hero stop
+  button, skipped redundant `firewall off`, polled `status` every `0.3s`, and trimmed inter-test
+  waits while keeping full handshake/interference detection intact.
+- **Reliable external disconnect detection (`v2.0.6`)** – serialized `probe_status_raw()` calls
+  and checked Windscribe's `client.log` so disconnecting directly inside Windscribe clears the
+  connected green bar promptly instead of leaving it stuck.
+- **Field-calibrated `Quick Find` & Free-account `Smart Probe` (`v2.0.5`)** – Europe-first probe
+  selection, real-telemetry-tuned probe order (`wireguard:80`, `tcp:123`, `stealth:8080/80/123`),
+  16-route/server cap for Free accounts, zero-hit Quick Find tips, and scoped telemetry logs.
+- **Telegram Mini-App & unified `install_id` (`v2.0.4`)** – browse live `48h / 7d` ISP rankings
+  and Telegram-gated Top Connected Servers in **`@TunnelScoutTelemetryBot`** (`docs/miniapp/`),
+  with exact node names copied in 1 tap and one consistent anonymous ID per OS user.
+- **Package-manager manifests & ~27.5% smaller builds (`v2.0.1 – v2.0.3`)** – automated Winget,
+  Homebrew Cask, and AUR manifests generated from `SHA256SUMS.txt` plus embedded Windows
+  `VSVersionInfo` metadata.
 
 **New in 2.0.0:**
 
@@ -138,9 +160,17 @@ Download from [GitHub Releases](https://github.com/Ah-madadi/TunnelScout/release
 - **Windows 1-click Installer (`TunnelScout-Setup-windows-x64.exe`)** — per-user setup (no admin UAC needed), checks for Windscribe CLI and offers automatic Windscribe download if missing.
 - **Windows Portable ZIP (`TunnelScout-windows-x64-portable.zip`)** — self-contained portable folder (`.portable` mode).
 - **Linux (`TunnelScout-linux-x64.AppImage` / `.deb`, `arm64`)** — AppImage with native self-update or Debian/Ubuntu `.deb` package.
-- **macOS (`TunnelScout-macos-arm64.dmg` / `x64.dmg`)** — signed-ready `TunnelScout.app` bundle, verified with `SHA256SUMS.txt`.
+- **macOS (`TunnelScout-macos-arm64.dmg` / `x64.dmg`)** — ad-hoc signed `TunnelScout.app` bundle, verified with `SHA256SUMS.txt`.
 
-### Option 2 — Run from source
+### Option 2 — Package managers
+
+- **macOS (Homebrew Tap — live):**
+  ```bash
+  brew install --cask Ah-madadi/tap/tunnelscout
+  ```
+- **Windows (Winget) & Arch Linux (AUR):** up-to-date manifests for `v2.0.8` are maintained in `packaging/winget/` and `packaging/aur/` (Winget submission PR is under review; AUR upload awaits new-account registration reopening).
+
+### Option 3 — Run from source
 
 ```bash
 git clone https://github.com/Ah-madadi/TunnelScout.git
@@ -161,6 +191,7 @@ python -m tunnelscout
 5. Star useful routes via the top hero button or right-click menu to keep them in the **★ Starred** tab. Use **Test Starred** to quickly re-verify your saved routes, or right-click selected rows to **Test selected** / **Connect**.
 6. Press **Export CSV** (`Ctrl+E`) to save a CSV report, use **Share / Load** in the sidebar **Profile** header to exchange sanitized ISP presets (personal data stripped, optional `★ Starred` routes included), or use **Export / Import** in **★ Starred**.
 7. Click the **`💬`** icon on the left rail / sidebar header (or **Log → Feedback**) anytime to send bug reports or suggestions straight to the maintainer without needing a GitHub account.
+8. On mobile or before opening the app, check live community `48h / 7d` ISP rankings and Top Connected Servers via the **Telegram Mini-App** (**`@TunnelScoutTelemetryBot`**).
 
 **Pressing `Stop` on a working tunnel keeps it.** If a test has already connected and is
 carrying traffic, stopping the run leaves you connected to that server - the same as
@@ -230,7 +261,9 @@ python tools/route_yield.py
 | `packaging/windows/TunnelScout.iss` | Windows Inno Setup v2 Velvet installer |
 | `packaging/linux/` & `packaging/macos/` | Linux `.deb`/AppImage & macOS `.dmg` build scripts |
 | `packaging/docker/` | Optional parallel Docker probe container image & entrypoint |
-| `tools/` | Developer utilities (`route_yield.py`, `watch_client_log.py`, `gen_installer_art.py`, `telemetry_worker/`) |
+| `packaging/winget/`, `packaging/homebrew/`, `packaging/aur/` | Package-manager manifests synced to the latest release |
+| `docs/miniapp/` | Zero-dependency Telegram Mini-App for live ISP advisories |
+| `tools/` | Developer utilities (`route_yield.py`, `watch_client_log.py`, `gen_installer_art.py`, `render_manifests.py`, `telemetry_worker/`) |
 | `locations.json` | Windscribe server list used by the location picker. Click **Update list** in the app to download the latest one |
 | `config.json` | Your settings, profiles and starred routes (created automatically) |
 | `windscribe_results.db` | SQLite database of results (created automatically) |
@@ -278,14 +311,17 @@ pip install -r requirements.txt -r requirements-dev.txt
 python -m pytest -p no:pytest-qt tests/unit -q
 QT_QPA_PLATFORM=offscreen python -m pytest tests/ui -q
 node tools/telemetry_worker/selftest.mjs
-ruff check --select E4,E7,E9,F --ignore E741 src tests tools/route_yield.py tools/watch_client_log.py tools/gen_installer_art.py
+node docs/miniapp/selftest.mjs
+python tools/telemetry_worker/digest.py selftest
+python tools/render_manifests.py --check
+ruff check --select E4,E7,E9,F --ignore E741 src tests tools/route_yield.py tools/watch_client_log.py tools/gen_installer_art.py tools/render_manifests.py
 ```
 
 Translations live in `src/tunnelscout/core/i18n.py`. Every string needs an `en`, `fa` and `ru` entry, and the `{placeholders}` must be the same in all three (a test checks this).
 
 ## Code Signing Policy
 
-Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/). See [docs/CODE_SIGNING_POLICY.md](docs/CODE_SIGNING_POLICY.md) and the package-manager distribution guide in [docs/DISTRIBUTION_AND_SIGNING.md](docs/DISTRIBUTION_AND_SIGNING.md).
+Release binaries are currently **unsigned** (always verify downloads with `SHA256SUMS.txt`). Once the project reaches broader community adoption, we plan to re-apply for free Windows code signing through the [SignPath Foundation](https://signpath.org/) (via [SignPath.io](https://about.signpath.io/)); the opt-in workflow step is already staged behind `ENABLE_SIGNPATH`. See [docs/CODE_SIGNING_POLICY.md](docs/CODE_SIGNING_POLICY.md) and the package-manager distribution guide in [docs/DISTRIBUTION_AND_SIGNING.md](docs/DISTRIBUTION_AND_SIGNING.md).
 
 ## License
 

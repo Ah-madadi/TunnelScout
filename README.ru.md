@@ -15,13 +15,13 @@
 
 ---
 
-TunnelScout — это настольное приложение, которое управляет официальным **Windscribe CLI** за вас. Оно
+TunnelScout **v2.0.8** — это настольное приложение на **PySide6 (Qt6)**, которое управляет официальным **Windscribe CLI** за вас. Оно
 перебирает выбранные вами серверы, протоколы и порты, подключается к каждому, измеряет пинг, потерю
 пакетов и реальную скорость через туннель и показывает, какие сочетания работают лучше всего. Это удобно в сетях, где VPN
 блокируют или замедляют и маршруты иначе пришлось бы проверять вручную.
 
 <p align="center">
-  <img src="docs/screenshots/overview-velvet.png" alt="TunnelScout 2.0.0 в теме Velvet" width="880">
+  <img src="docs/screenshots/overview-velvet.png" alt="TunnelScout 2.0 в теме Velvet" width="880">
 </p>
 
 <table>
@@ -47,7 +47,7 @@ TunnelScout — это настольное приложение, которое
   </tr>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/screenshots/best-routes-light.jpg" alt="TunnelScout 2.0.0 в светлой теме Light">
+      <img src="docs/screenshots/best-routes-light.jpg" alt="TunnelScout 2.0 в светлой теме Light">
       <br><sub><b>Светлая тема (Light)</b> — переключение без перезапуска</sub>
     </td>
     <td align="center" width="50%">
@@ -62,6 +62,15 @@ TunnelScout — это настольное приложение, которое
 [Возможности](#возможности) · [Требования](#требования) · [Установка](#установка) · [Использование](#использование) · [Файлы](#файлы) · [Сборка .exe](#сборка-exe) · [Участие в разработке](#участие-в-разработке) · [Лицензия](#лицензия)
 
 ## Возможности
+
+**Обновления 2.0.1 – 2.0.8:**
+
+- **Живая полоса телеметрии в карточке Hero и плоская шкала 4px (`v2.0.8`)** — прошедшее время при подключении, тесте и отключении, оценка оставшегося времени (`Est. left`) после 2 тестов и прошлые пинг/скорость при одиночном подключении.
+- **Одна кнопка `Stop` и ускоренное отключение/подключение (`v2.0.7`)** — убрана дублирующая кнопка остановки в Hero, пропущены лишние `firewall off`, опрос `status` каждые `0.3s` и сокращённые паузы между тестами.
+- **Надёжное определение ручного отключения в Windscribe (`v2.0.6`)** — сериализация `probe_status_raw()` и проверка `client.log`, чтобы отключение внутри Windscribe сразу сбрасывало зелёный статус.
+- **Калиброванный `Quick Find` и лимит `Smart Probe` для Free (`v2.0.5`)** — приоритет европейских узлов, обновлённый порядок протоколов по реальной телеметрии, лимит 16 маршрутов на сервер для Free-аккаунтов и чистые логи телеметрии.
+- **Telegram Mini-App и единый `install_id` (`v2.0.4`)** — живые советы ISP (`48ч / 7д`) и список лучших подключённых серверов в **`@TunnelScoutTelemetryBot`** (`docs/miniapp/`) с копированием точного имени узла в 1 касание и единым анонимным ID на пользователя ОС.
+- **Манифесты пакетных менеджеров и сборки на ~27.5% легче (`v2.0.1 – v2.0.3`)** — Winget, Homebrew Cask и AUR из `SHA256SUMS.txt` плюс метаданные Windows `VSVersionInfo`.
 
 **Новое в 2.0.0:**
 
@@ -150,7 +159,15 @@ TunnelScout — это настольное приложение, которое
 - **Portable-архив для Windows (`TunnelScout-windows-x64-portable.zip`)** — автономная сборка (режим `.portable`).
 - **Сборки для Linux (`AppImage` / `.deb`, `x64` и `arm64`) и macOS (`.dmg`, `arm64` и `x64`)** — контрольные суммы приложены в `SHA256SUMS.txt`.
 
-### Вариант 2 — Запуск из исходников
+### Вариант 2 — Пакетные менеджеры
+
+- **macOS (Homebrew Tap — активно):**
+  ```bash
+  brew install --cask Ah-madadi/tap/tunnelscout
+  ```
+- **Windows (Winget) и Arch Linux (AUR):** актуальные манифесты `v2.0.8` лежат в `packaging/winget/` и `packaging/aur/` (PR в Winget на проверке; загрузка в AUR ожидает открытия регистрации новых аккаунтов).
+
+### Вариант 3 — Запуск из исходников
 
 ```bash
 git clone https://github.com/Ah-madadi/TunnelScout.git
@@ -171,6 +188,7 @@ python -m tunnelscout
 5. Добавляйте удачные маршруты звездой во вкладку **★ Избранное** для быстрой повторной проверки или подключайтесь двойным кликом и через контекстное меню.
 6. Нажмите **Export CSV** (`Ctrl+E`) для отчёта, используйте **Поделиться / Загрузить** в заголовке **Профиля** для обмена безопасными пресетами (без личных данных, с опциональными ★ маршрутами) или **Экспорт / Импорт** в **★ Избранном**.
 7. Нажмите **`💬`** на левой панели / в шапке (или **Журнал → Отзыв**), чтобы отправить отзыв автору без аккаунта GitHub.
+8. На телефоне или до запуска приложения можно посмотреть живой рейтинг ISP (`48ч / 7д`) и топ подключённых серверов в **Telegram Mini-App** (**`@TunnelScoutTelemetryBot`**).
 
 **Остановка на работающем туннеле оставляет подключение.** Если тест уже подключился и пропускает
 трафик, `Stop` оставит вас на этом сервере — как `stop_on_success`, но явный Stop соблюдается
@@ -232,7 +250,9 @@ python tools/route_yield.py
 | `packaging/windows/TunnelScout.iss` | Установщик Windows Inno Setup v2 |
 | `packaging/linux/` и `packaging/macos/` | Скрипты сборки `.deb`/AppImage для Linux и `.dmg` для macOS |
 | `packaging/docker/` | Необязательный образ Docker для параллельной проверки |
-| `tools/` | Утилиты (`route_yield.py`, `watch_client_log.py`, `gen_installer_art.py`, `telemetry_worker/`) |
+| `packaging/winget/`, `packaging/homebrew/`, `packaging/aur/` | Манифесты пакетных менеджеров для актуального релиза |
+| `docs/miniapp/` | Лёгкое приложение Telegram Mini-App с живыми советами ISP |
+| `tools/` | Утилиты (`route_yield.py`, `watch_client_log.py`, `gen_installer_art.py`, `render_manifests.py`, `telemetry_worker/`) |
 | `locations.json` | Список серверов Windscribe для выбора локаций. Чтобы получить свежий список, нажмите **Update list** в приложении |
 | `config.json` | Ваши настройки, профили и избранные маршруты (создаётся автоматически) |
 | `windscribe_results.db` | База результатов SQLite (создаётся автоматически) |
@@ -270,7 +290,10 @@ pip install -r requirements.txt -r requirements-dev.txt
 python -m pytest -p no:pytest-qt tests/unit -q
 QT_QPA_PLATFORM=offscreen python -m pytest tests/ui -q
 node tools/telemetry_worker/selftest.mjs
-ruff check --select E4,E7,E9,F --ignore E741 src tests tools/route_yield.py tools/watch_client_log.py tools/gen_installer_art.py
+node docs/miniapp/selftest.mjs
+python tools/telemetry_worker/digest.py selftest
+python tools/render_manifests.py --check
+ruff check --select E4,E7,E9,F --ignore E741 src tests tools/route_yield.py tools/watch_client_log.py tools/gen_installer_art.py tools/render_manifests.py
 ```
 
 Переводы находятся в `src/tunnelscout/core/i18n.py`. У каждой строки должны быть значения `en`, `fa` и `ru`, а `{подстановки}` должны
@@ -279,6 +302,8 @@ ruff check --select E4,E7,E9,F --ignore E741 src tests tools/route_yield.py tool
 ## Лицензия
 
 Проект распространяется по лицензии **GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`)**. Полный текст — в файле [LICENSE](LICENSE), правила использования имени и логотипа — в [TRADEMARK.md](TRADEMARK.md), политика подписи кода — в [docs/CODE_SIGNING_POLICY.md](docs/CODE_SIGNING_POLICY.md).
+
+Готовые бинарники пока **не подписаны** (проверяйте хеши по `SHA256SUMS.txt`). Повторная подача заявки в [SignPath Foundation](https://signpath.org/) ([SignPath.io](https://about.signpath.io/)) планируется после роста аудитории проекта; подробности — в [docs/DISTRIBUTION_AND_SIGNING.md](docs/DISTRIBUTION_AND_SIGNING.md).
 
 ## Отказ от ответственности
 

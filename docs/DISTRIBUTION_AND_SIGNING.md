@@ -38,40 +38,43 @@ Manifests are generated under:
 
 ### Validate locally (Windows)
 ```powershell
-winget validate --manifest packaging\winget\manifests\a\Ah-madadi\TunnelScout\2.0.0
+winget validate --manifest packaging\winget\manifests\a\Ah-madadi\TunnelScout\2.0.8
 ```
 
 ### Submit PR to `microsoft/winget-pkgs`
 **Option A — `wingetcreate` (recommended):**
 ```powershell
 winget install Microsoft.WingetCreate
-wingetcreate submit packaging\winget\manifests\a\Ah-madadi\TunnelScout\2.0.0
+wingetcreate submit packaging\winget\manifests\a\Ah-madadi\TunnelScout\2.0.8
 ```
 
 **Option B — Manual fork PR:**
 1. Fork `https://github.com/microsoft/winget-pkgs`.
 2. Copy `packaging/winget/manifests/a/Ah-madadi/TunnelScout/<version>/` into `manifests/a/Ah-madadi/TunnelScout/<version>/` in the fork.
-3. Open a PR titled `New package: Ah-madadi.TunnelScout version 2.0.0` (or `New version: ...` for updates).
+3. Open a PR titled `New package: Ah-madadi.TunnelScout version 2.0.8` (or `New version: ...` for updates).
+
+> **Current status:** Manifests are synced through **`2.0.8`**; initial submission PR `microsoft/winget-pkgs#516761` (`2.0.3`) is open/pending.
 
 ---
 
-## 3. Homebrew Cask Tap (`Ah-madadi/homebrew-tap`)
+## 3. Homebrew Cask Tap (`Ah-madadi/homebrew-tap`) — Live
 
-Because official `homebrew-cask` requires repository notability (typically 75+ GitHub stars), publish a dedicated tap so macOS users can install immediately:
+Because official `homebrew-cask` requires repository notability (typically 75+ GitHub stars), TunnelScout publishes a dedicated tap (currently synced to **`v2.0.8`**):
 
-1. Create a public GitHub repo named **`Ah-madadi/homebrew-tap`**.
-2. Copy `packaging/homebrew/Casks/tunnelscout.rb` to `Casks/tunnelscout.rb` in that repo and push.
-3. Users install and upgrade via:
+1. Repository: **`https://github.com/Ah-madadi/homebrew-tap`** (`Casks/tunnelscout.rb`).
+2. Users install and upgrade via:
    ```bash
    brew install --cask Ah-madadi/tap/tunnelscout
    ```
-4. For future releases, update `Casks/tunnelscout.rb` from the output of `tools/render_manifests.py`.
+3. For future releases, update `Casks/tunnelscout.rb` from the output of `tools/render_manifests.py`.
 
 ---
 
 ## 4. AUR (`tunnelscout-bin` for Arch Linux)
 
-1. Create an account on **https://aur.archlinux.org/** and add your SSH public key.
+> **Current status:** `packaging/aur/PKGBUILD` and `.SRCINFO` are synced through **`2.0.8`**. Initial upload is pending Arch Linux reopening new AUR account registration.
+
+1. Create an account on **https://aur.archlinux.org/** (once registration reopens) and add your SSH public key.
 2. Clone the empty package repository:
    ```bash
    git clone ssh://aur@aur.archlinux.org/tunnelscout-bin.git
@@ -81,20 +84,20 @@ Because official `homebrew-cask` requires repository notability (typically 75+ G
 4. Commit and push:
    ```bash
    git add PKGBUILD .SRCINFO
-   git commit -m "Initial upload: tunnelscout-bin 2.0.0"
+   git commit -m "Initial upload: tunnelscout-bin 2.0.8"
    git push origin master
    ```
 5. Arch users install via `yay -S tunnelscout-bin` or `paru -S tunnelscout-bin`.
 
 ---
 
-## 5. Updating Manifests on Future Releases (`v2.0.1+`)
+## 5. Updating Manifests on Future Releases (`v2.0.9+`)
 
 After a new GitHub Release tag finishes building on all 5 platforms, download its `SHA256SUMS.txt` into `packaging/SHA256SUMS.txt` and run:
 
 ```bash
-python tools/render_manifests.py --version 2.0.1 --checksums packaging/SHA256SUMS.txt
-python tools/render_manifests.py --version 2.0.1 --checksums packaging/SHA256SUMS.txt --check
+python tools/render_manifests.py --version 2.0.8 --checksums packaging/SHA256SUMS.txt
+python tools/render_manifests.py --version 2.0.8 --checksums packaging/SHA256SUMS.txt --check
 ```
 
-Note: When tagging a release after changing `packaging/pyinstaller/TunnelScout.spec`, `build_dmg.sh`, `build_deb.sh`, or `build_appimage.sh` (e.g. `v2.0.1`), remember to bump `APP_VERSION` in `src/tunnelscout/__init__.py` and `pyproject.toml` first so all manifests stay in sync.
+Note: When tagging a release after changing `packaging/pyinstaller/TunnelScout.spec`, `build_dmg.sh`, `build_deb.sh`, or `build_appimage.sh`, remember to bump `APP_VERSION` in `src/tunnelscout/__init__.py` and `pyproject.toml` first so all manifests stay in sync.

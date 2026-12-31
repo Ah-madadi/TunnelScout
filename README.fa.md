@@ -16,13 +16,13 @@
 ---
 
 <p align="center">
-  <img src="docs/screenshots/overview-velvet.png" alt="TunnelScout 2.0.0 با تم Velvet" width="880">
+  <img src="docs/screenshots/overview-velvet.png" alt="TunnelScout 2.0 با تم Velvet" width="880">
 </p>
 
 <table>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/screenshots/best-routes-persian.jpg" alt="نمای فارسی راست‌به‌چپ TunnelScout 2.0.0">
+      <img src="docs/screenshots/best-routes-persian.jpg" alt="نمای فارسی راست‌به‌چپ TunnelScout 2.0">
       <br><sub><b>نمای فارسی (RTL)</b> — رندر بومی Qt6/HarfBuzz با فونت Vazirmatn</sub>
     </td>
     <td align="center" width="50%">
@@ -42,7 +42,7 @@
   </tr>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/screenshots/best-routes-light.jpg" alt="TunnelScout 2.0.0 در تم Light">
+      <img src="docs/screenshots/best-routes-light.jpg" alt="TunnelScout 2.0 در تم Light">
       <br><sub><b>تم روشن (Light)</b> — تغییر فوری تم بدون نیاز به راه‌اندازی دوباره</sub>
     </td>
     <td align="center" width="50%">
@@ -54,7 +54,7 @@
 
 <div dir="rtl">
 
-TunnelScout یک برنامهٔ دسکتاپ است که **Windscribe CLI** رسمی را به‌جای شما اجرا می‌کند. این برنامه
+TunnelScout **v2.0.8** یک برنامهٔ دسکتاپ **PySide6 (Qt6)** است که **Windscribe CLI** رسمی را به‌جای شما اجرا می‌کند. این برنامه
 سرورها، پروتکل‌ها و پورت‌هایی را که انتخاب کرده‌اید یکی‌یکی امتحان می‌کند، به هر کدام وصل می‌شود، پینگ،
 درصد از دست رفتن بسته‌ها (packet loss) و سرعت واقعی (Mbps) را از داخل تونل اندازه می‌گیرد و بهترین ترکیب‌ها را رتبه‌بندی
 می‌کند. در شبکه‌هایی که VPN فیلتر یا کُند می‌شود و باید مسیرها را دستی امتحان کنید، این ابزار کار را
@@ -65,6 +65,15 @@ TunnelScout یک برنامهٔ دسکتاپ است که **Windscribe CLI** رس
 [امکانات](#امکانات) · [پیش‌نیازها](#پیشنیازها) · [نصب](#نصب) · [نحوهٔ استفاده](#نحوهٔ-استفاده) · [فایل‌ها](#فایلها) · [ساخت فایل اجرایی (.exe)](#ساخت-فایل-اجرایی-exe) · [مشارکت و ارسال بازخورد](#مشارکت) · [مجوز](#مجوز)
 
 ## امکانات
+
+**تازه در ۲٫۰٫۱ تا ۲٫۰٫۸:**
+
+- **نوار تله‌متری زنده در کارت Hero و نوار پیشرفت صاف ۴ پیکسلی (`v2.0.8`)** — نمایش زمان سپری‌شده در اتصال، تست دسته‌ای و قطع اتصال، زمان باقی‌ماندهٔ تخمینی (`Est. left`) پس از ۲ تست با tooltip میانگین، و آخرین پینگ/سرعت در اتصال تکی با نمایش درست اعداد فارسی/RTL.
+- **یک دکمهٔ `Stop` و قطع/اتصال سریع‌تر (`v2.0.7`)** — حذف دکمهٔ تکراری توقف در کارت Hero، رد کردن `firewall off` اضافه، پایش `0.3s` وضعیت اتصال و کوتاه کردن انتظار بین تست‌ها بدون آسیب به تشخیص دست‌دادن/اختلال.
+- **تشخیص قابل‌اعتماد قطع دستی از داخل Windscribe (`v2.0.6`)** — صف‌بندی فراخوانی‌های `probe_status_raw()` و بررسی `client.log` تا قطع کردن VPN از داخل اپ Windscribe بلافاصله وضعیت سبز را پاک کند.
+- **بهینه‌سازی `Quick Find` و سقف `Smart Probe` برای حساب رایگان (`v2.0.5`)** — انتخاب سرورهای اروپایی در اولویت، ترتیب پروتکل‌های کالیبره‌شده با دادهٔ واقعی اپراتورهای ایران (`wireguard:80`، `tcp:123`، `stealth:8080/80/123`)، سقف ۱۶ مسیر به‌ازای هر سرور برای اکانت رایگان و تله‌متری دقیق بدون نشت تاریخچه.
+- **مینی‌اپ تلگرام و یکسان‌سازی `install_id` (`v2.0.4`)** — مشاهدهٔ زندهٔ رتبه‌بندی اپراتورها (`48h / 7d`) و سرورهای برتر متصل‌شده در **`@TunnelScoutTelemetryBot`** (`docs/miniapp/`) با کپی تک‌لمسی نام دقیق نود، و یک شناسهٔ ناشناس واحد برای هر کاربر سیستم‌عامل.
+- **مانیفست‌های مدیریت پکیج و حجم ~۲۷٫۵٪ کمتر (`v2.0.1 – v2.0.3`)** — تولید خودکار مانیفست‌های Winget، Homebrew Cask و AUR از روی `SHA256SUMS.txt` و متادیتای کامل `VSVersionInfo` ویندوز.
 
 **تازه در ۲٫۰٫۰:**
 
@@ -151,7 +160,20 @@ TunnelScout یک برنامهٔ دسکتاپ است که **Windscribe CLI** رس
 - **نسخهٔ پرتابل ویندوز (`TunnelScout-windows-x64-portable.zip`)** — پوشهٔ آماده با اجرای سریع (حالت `.portable`).
 - **نسخه‌های Linux (`AppImage` / `.deb` برای `x64` و `arm64`) و macOS (`.dmg` برای `arm64` و `x64`)** — همراه با فایل `SHA256SUMS.txt` برای راستی‌آزمایی.
 
-### روش دوم — اجرا از سورس‌کد
+### روش دوم — نصب از مدیریت پکیج
+
+- **macOS (Homebrew Tap — فعال):**
+</div>
+
+```bash
+brew install --cask Ah-madadi/tap/tunnelscout
+```
+
+<div dir="rtl">
+
+- **Windows (Winget) و Arch Linux (AUR):** مانیفست‌های به‌روز `v2.0.8` در `packaging/winget/` و `packaging/aur/` نگهداری می‌شوند (PR وینگت در حال بررسی است؛ انتشار AUR منتظر باز شدن دوبارهٔ ثبت‌نام اکانت جدید است).
+
+### روش سوم — اجرا از سورس‌کد
 
 </div>
 
@@ -176,6 +198,7 @@ python -m tunnelscout
 5. مسیرهای خوب را با دکمهٔ ستارهٔ بالا یا راست‌کلیک در زبانهٔ **★ ستاره‌شده** ذخیره کنید و هر زمان خواستید با **تست مسیرهای ستاره‌دار** آن‌ها را دوباره بسنجید یا با راست‌کلیک روی چند ردیف، **تست انتخاب‌شده‌ها** را بزنید.
 6. برای ذخیرهٔ گزارش CSV از `Ctrl+E`، برای اشتراک‌گذاری تنظیمات بدون دادهٔ شخصی (همراه با مسیرهای ستاره‌دار اختیاری) از دکمه‌های **اشتراک / بارگذاری** بالای بخش پروفایل، و برای پشتیبان‌گیری JSON در تب ستاره‌ها از **خروجی / ورودی** استفاده کنید.
 7. برای ارسال پیشنهاد یا گزارش باگ بدون نیاز به اکانت گیت‌هاب، هر زمان روی آیکون **`💬`** در نوار کناری (یا **گزارش → ارسال نظر**) کلیک کنید.
+8. روی موبایل یا پیش از باز کردن برنامه، می‌توانید رتبه‌بندی زندهٔ `48h / 7d` اپراتورها و سرورهای برتر متصل‌شده را در **مینی‌اپ تلگرام** (**`@TunnelScoutTelemetryBot`**) ببینید.
 
 **توقف روی تونل سالم، اتصال را نگه می‌دارد.** اگر تستی قبلاً وصل شده و ترافیک می‌برد، زدن
 `Stop` شما را روی همان سرور متصل نگه می‌دارد — مثل `stop_on_success`، با این تفاوت که Stop
@@ -241,7 +264,9 @@ python tools/route_yield.py
 | `packaging/windows/TunnelScout.iss` | اسکریپت اینستالر ویندوز Inno Setup v2 |
 | `packaging/linux/` و `packaging/macos/` | اسکریپت‌های بیلد `.deb`/AppImage لینوکس و `.dmg` مک |
 | `packaging/docker/` | فایل‌های اختیاری کانتینر Docker برای تست موازی |
-| `tools/` | ابزارهای کمکی (`route_yield.py`، `watch_client_log.py`، `gen_installer_art.py`، `telemetry_worker/`) |
+| `packaging/winget/`, `packaging/homebrew/`, `packaging/aur/` | مانیفست‌های مدیریت پکیج همگام با آخرین ریلیز |
+| `docs/miniapp/` | مینی‌اپ سبک تلگرام برای پیشنهاد زندهٔ اپراتورها |
+| `tools/` | ابزارهای کمکی (`route_yield.py`، `watch_client_log.py`، `gen_installer_art.py`، `render_manifests.py`، `telemetry_worker/`) |
 | `locations.json` | فهرست سرورهای Windscribe که انتخاب‌گر مکان از آن استفاده می‌کند. برای دریافت جدیدترین نسخه، در برنامه روی **به‌روزرسانی فهرست** کلیک کنید |
 | `config.json` | تنظیمات، پروفایل‌ها و مسیرهای ستاره‌دار شما (خودکار ساخته می‌شود) |
 | `windscribe_results.db` | پایگاه دادهٔ SQLite نتایج (خودکار ساخته می‌شود) |
@@ -285,7 +310,10 @@ pip install -r requirements.txt -r requirements-dev.txt
 python -m pytest -p no:pytest-qt tests/unit -q
 QT_QPA_PLATFORM=offscreen python -m pytest tests/ui -q
 node tools/telemetry_worker/selftest.mjs
-ruff check --select E4,E7,E9,F --ignore E741 src tests tools/route_yield.py tools/watch_client_log.py tools/gen_installer_art.py
+node docs/miniapp/selftest.mjs
+python tools/telemetry_worker/digest.py selftest
+python tools/render_manifests.py --check
+ruff check --select E4,E7,E9,F --ignore E741 src tests tools/route_yield.py tools/watch_client_log.py tools/gen_installer_art.py tools/render_manifests.py
 ```
 
 <div dir="rtl">
@@ -296,7 +324,7 @@ ruff check --select E4,E7,E9,F --ignore E741 src tests tools/route_yield.py tool
 
 این پروژه تحت مجوز **GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`)** منتشر شده است. متن کامل در فایل [LICENSE](LICENSE)، سیاست نام و لوگو در [TRADEMARK.md](TRADEMARK.md) و سیاست امضای کد در [docs/CODE_SIGNING_POLICY.md](docs/CODE_SIGNING_POLICY.md) قرار دارد.
 
-امضای کد رایگان توسط [SignPath.io](https://about.signpath.io/) و گواهی توسط [SignPath Foundation](https://signpath.org/) (در حال آماده‌سازی طبق [docs/DISTRIBUTION_AND_SIGNING.md](docs/DISTRIBUTION_AND_SIGNING.md)).
+باینری‌های فعلی هنوز **امضانشده** هستند (همیشه فایل دانلودی را با `SHA256SUMS.txt` بررسی کنید). پس از رشد بیشتر شناخته‌شدگی پروژه، درخواست امضای کد رایگان از [SignPath Foundation](https://signpath.org/) (از طریق [SignPath.io](https://about.signpath.io/)) دوباره ثبت خواهد شد؛ مرحلهٔ اختیاری امضا از قبل پشت متغیر `ENABLE_SIGNPATH` در workflow آماده است (جزئیات در [docs/DISTRIBUTION_AND_SIGNING.md](docs/DISTRIBUTION_AND_SIGNING.md)).
 
 ## سلب مسئولیت
 

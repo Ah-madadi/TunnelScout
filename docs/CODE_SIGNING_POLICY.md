@@ -1,6 +1,6 @@
 # Code Signing Policy
 
-Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+> **Status:** Release binaries are currently **unsigned** (verify downloads with `SHA256SUMS.txt`). This policy defines our signing standards ahead of re-applying to [SignPath Foundation](https://signpath.org/) / [SignPath.io](https://about.signpath.io/) once the project meets public visibility criteria. See [DISTRIBUTION_AND_SIGNING.md](DISTRIBUTION_AND_SIGNING.md) for current status.
 
 ## Project Information
 
