@@ -222,6 +222,8 @@ class MainWindow(QMainWindow):
         self._active_job_mode = "manual"
         self._active_log_offset = 0
         self._active_connect_log_offset = 0
+        self._active_run_timeout_s = 25
+        self._active_run_started_ts = 0.0
 
         self.watchdog = TunnelWatchdog(
             check_fn=lambda: bool(probe_https(timeout=3.0).get("ok")),
@@ -1137,6 +1139,8 @@ class MainWindow(QMainWindow):
         log_off = self._snapshot_log_offset()
         if self.runner.start(plan, opts):
             self._active_log_offset = log_off
+            self._active_run_timeout_s = int(opts.get("timeout") or 25)
+            self._active_run_started_ts = time.monotonic()
             if opts["quick_find"]:
                 self._active_job_event = "quick_find"
                 self._active_job_mode = "quick_find"
@@ -1359,7 +1363,7 @@ class MainWindow(QMainWindow):
             self._set_running_ui(True)
             cc = self._country_codes.get(route.get("country", ""), "")
             self.hero.set_speed_visible(self.settings_view.chk_quality.isChecked())
-            self.hero.set_connecting(route, country_code=cc)
+            self.hero.set_connecting(route, country_code=cc, timeout_s=int(timeout))
 
     def connect_best_starred(self) -> None:
         ranked = diag.rank_best_routes([r for r in self.starred if r.get("proto") and r.get("port")])
@@ -1403,9 +1407,19 @@ class MainWindow(QMainWindow):
         except OSError:
             pass
 
-    def _on_test_started(self, idx: int, total: int, _executed: int, city: str, node: str, country: str, route: str) -> None:
+    def _on_test_started(self, idx: int, total: int, executed: int, city: str, node: str, country: str, route: str) -> None:
         cc = self._country_codes.get(country, "")
-        self.hero.set_running_progress(idx, total, city, node, country, route, country_code=cc)
+        eta_s: float | None = None
+        avg_s: float | None = None
+        done = max(0, int(executed) - 1)
+        remaining = max(0, int(total) - int(idx) + 1)
+        if done >= 2 and self._active_run_started_ts > 0 and remaining > 0:
+            avg_s = (time.monotonic() - self._active_run_started_ts) / done
+            eta_s = avg_s * remaining
+        self.hero.set_running_progress(
+            idx, total, city, node, country, route,
+            country_code=cc, timeout_s=self._active_run_timeout_s, eta_s=eta_s, avg_s=avg_s,
+        )
 
     def _on_result_added(self, row: dict[str, Any]) -> None:
         self.results_model.upsert_row(row)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import time
 from pathlib import Path
 from typing import Any
 
@@ -207,6 +208,12 @@ class HeroStatusCard(QFrame):
         self._pulse_phase = 0.0
         self._compact_hero = False
         self._cached_flag: tuple[tuple[str, int, int, bool], QPixmap] | None = None
+        self._live_started_ts = 0.0
+        self._live_timeout_s = 25
+        self._live_idx = 0
+        self._live_total = 0
+        self._live_eta_s: float | None = None
+        self._live_avg_s: float | None = None
 
         self.setObjectName("HeroCard")
         self.setFixedHeight(self.HERO_HEIGHT)
@@ -214,6 +221,10 @@ class HeroStatusCard(QFrame):
         self._pulse_timer = QTimer(self)
         self._pulse_timer.setInterval(45)
         self._pulse_timer.timeout.connect(self._tick_pulse)
+
+        self._live_timer = QTimer(self)
+        self._live_timer.setInterval(250)
+        self._live_timer.timeout.connect(self._refresh_live_elapsed)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(22, 13, 20, 11)
@@ -306,6 +317,42 @@ class HeroStatusCard(QFrame):
         self._metrics_widget.setVisible(False)
         top.addWidget(self._metrics_widget, 0, Qt.AlignmentFlag.AlignVCenter)
 
+        # Live connecting / testing / disconnecting telemetry strip (same visual language as HeroMetricsStrip)
+        self._live_metrics_widget = QFrame(self)
+        self._live_metrics_widget.setObjectName("HeroLiveStrip")
+        self._live_metrics_widget.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        lm_lay = QHBoxLayout(self._live_metrics_widget)
+        lm_lay.setContentsMargins(14, 8, 14, 8)
+        lm_lay.setSpacing(12)
+        self._live_cols: dict[str, QWidget] = {}
+        self._live_labels: dict[str, tuple[QLabel, QLabel]] = {}
+        self._live_dividers: dict[str, QFrame] = {}
+        for idx, lkey in enumerate(("elapsed", "mid", "right")):
+            if idx > 0:
+                div = QFrame(self._live_metrics_widget)
+                div.setObjectName("HeroLiveDivider")
+                div.setFrameShape(QFrame.Shape.VLine)
+                div.setFixedWidth(1)
+                lm_lay.addWidget(div)
+                self._live_dividers[lkey] = div
+            col_w = QWidget(self._live_metrics_widget)
+            mc = QVBoxLayout(col_w)
+            mc.setContentsMargins(2, 0, 2, 0)
+            mc.setSpacing(2)
+            lk = QLabel("", col_w)
+            lk.setProperty("role", "muted")
+            lk.setStyleSheet("font-size: 10.5px; font-weight: 600; border: none; background: transparent;")
+            lv = QLabel("—", col_w)
+            lv.setProperty("mono", "true")
+            lv.setStyleSheet("font-size: 15.5px; font-weight: 700; border: none; background: transparent;")
+            mc.addWidget(lk)
+            mc.addWidget(lv)
+            lm_lay.addWidget(col_w)
+            self._live_cols[lkey] = col_w
+            self._live_labels[lkey] = (lk, lv)
+        self._live_metrics_widget.setVisible(False)
+        top.addWidget(self._live_metrics_widget, 0, Qt.AlignmentFlag.AlignVCenter)
+
         # Idle quick-launch actions (optically centered ActionButtons)
         self._idle_actions = QWidget(self)
         ia_lay = QHBoxLayout(self._idle_actions)
@@ -380,7 +427,7 @@ class HeroStatusCard(QFrame):
         st_lay.setContentsMargins(0, 0, 0, 0)
         st_lay.setSpacing(3)
         self._progress = QProgressBar(stage_page)
-        self._progress.setFixedHeight(3)
+        self._progress.setFixedHeight(4)
         self._progress.setTextVisible(False)
         self._progress.setVisible(False)
         self.phase_bar = PhaseProgressBar(palette, stage_page)
@@ -446,11 +493,101 @@ class HeroStatusCard(QFrame):
         self.update()
 
     def _sync_pulse(self) -> None:
-        want = self._mode in ("connecting", "disconnecting", "scouting") and not is_reduced_motion()
+        active = self._mode in ("connecting", "disconnecting", "scouting")
+        want = active and not is_reduced_motion()
         if want and not self._pulse_timer.isActive():
             self._pulse_timer.start()
         elif not want and self._pulse_timer.isActive():
             self._pulse_timer.stop()
+        if active and not self._live_timer.isActive():
+            self._live_timer.start()
+        elif not active and self._live_timer.isActive():
+            self._live_timer.stop()
+
+    @staticmethod
+    def _format_eta(seconds: float | None) -> str:
+        if seconds is None or seconds < 0:
+            return "—"
+        secs = int(round(seconds))
+        if secs < 60:
+            return f"~{num(secs)}s"
+        mins, rem = divmod(secs, 60)
+        if mins < 60:
+            return f"~{num(mins)}m {num(rem)}s" if rem and mins < 10 else f"~{num(mins)}m"
+        hrs, rmins = divmod(mins, 60)
+        return f"~{num(hrs)}h {num(rmins)}m"
+
+    def _refresh_live_elapsed(self, elapsed_override: float | None = None) -> None:
+        if self._mode not in ("connecting", "disconnecting", "scouting"):
+            return
+        p = self._palette
+        if elapsed_override is not None:
+            elapsed = max(0.0, float(elapsed_override))
+        else:
+            elapsed = max(0.0, time.monotonic() - self._live_started_ts) if self._live_started_ts > 0 else 0.0
+        lk, lv = self._live_labels["elapsed"]
+        lk.setText(t("hero_elapsed"))
+        if self._mode == "disconnecting":
+            lv.setText(ltr(f"{elapsed:.1f}s"))
+            col = p.WARN_TEXT
+        else:
+            tout = max(1, int(self._live_timeout_s or 25))
+            shown = min(int(elapsed), tout)
+            lv.setText(ltr(f"{num(shown)}s / {num(tout)}s"))
+            ratio = elapsed / tout
+            col = p.BAD if ratio >= 0.9 else (p.WARN if ratio >= 0.7 else p.TEXT)
+        lv.setStyleSheet(f"font-size: 15.5px; font-weight: 700; color: {col}; border: none; background: transparent;")
+        self._live_metrics_widget.setMinimumWidth(0)
+        self._live_metrics_widget.adjustSize()
+
+    def _populate_live_strip(self) -> None:
+        p = self._palette
+        self._refresh_live_elapsed()
+        if self._mode == "connecting":
+            route = self._route or {}
+            ping_val = route.get("ping")
+            spd_val = route.get("speed_mbps")
+            has_ping = ping_val is not None
+            has_spd = spd_val is not None and self._speed_visible
+            self._live_cols["mid"].setVisible(has_ping)
+            self._live_dividers["mid"].setVisible(has_ping)
+            if has_ping:
+                lk, lv = self._live_labels["mid"]
+                lk.setText(t("hero_last_ping"))
+                lv.setText(ltr(f"{num(round(float(ping_val)))} {t('ms')}"))
+                pc = p.GOOD if float(ping_val) < 400 else p.WARN
+                lv.setStyleSheet(f"font-size: 15.5px; font-weight: 700; color: {pc}; border: none; background: transparent;")
+            self._live_cols["right"].setVisible(has_spd)
+            self._live_dividers["right"].setVisible(has_spd)
+            self._live_cols["right"].setToolTip("")
+            if has_spd:
+                lk, lv = self._live_labels["right"]
+                lk.setText(t("hero_last_speed"))
+                lv.setText(f"{float(spd_val):.1f} {t('mbps')}")
+                sc = p.GOOD if float(spd_val) >= 1.0 else (p.BAD if float(spd_val) < 0.5 else p.TEXT)
+                lv.setStyleSheet(f"font-size: 15.5px; font-weight: 700; color: {sc}; border: none; background: transparent;")
+        elif self._mode == "scouting":
+            self._live_cols["mid"].setVisible(False)
+            self._live_dividers["mid"].setVisible(False)
+            self._live_cols["right"].setVisible(True)
+            self._live_dividers["right"].setVisible(True)
+            rk, rv = self._live_labels["right"]
+            rk.setText(t("hero_eta"))
+            rv.setText(ltr(self._format_eta(self._live_eta_s)))
+            tip = t("hero_eta_tip", s=num(round(self._live_avg_s, 1))) if self._live_avg_s is not None else ""
+            self._live_cols["right"].setToolTip(tip)
+            rv.setStyleSheet(
+                f"font-size: 15.5px; font-weight: 700; color: {p.TEXT_2 if self._live_eta_s is not None else p.MUTED}; "
+                "border: none; background: transparent;"
+            )
+        else:
+            self._live_cols["mid"].setVisible(False)
+            self._live_dividers["mid"].setVisible(False)
+            self._live_cols["right"].setVisible(False)
+            self._live_dividers["right"].setVisible(False)
+        self._live_metrics_widget.setMinimumWidth(0)
+        self._live_metrics_widget.setVisible(True)
+        self._live_metrics_widget.adjustSize()
 
     def set_speed_visible(self, visible: bool) -> None:
         self._speed_visible = bool(visible)
@@ -468,6 +605,8 @@ class HeroStatusCard(QFrame):
             f"border-radius: 7px; padding: 2px 9px; font-weight: 600; font-size: 11px;"
         )
         for div in self._metric_dividers:
+            div.setStyleSheet(f"background-color: {pal.BORDER}; border: none;")
+        for div in self._live_dividers.values():
             div.setStyleSheet(f"background-color: {pal.BORDER}; border: none;")
         self._btn_hero_qf.set_vector_icon("zap", pal.GOOD_TEXT, 14)
         self._btn_hero_probe.set_vector_icon("target", pal.TEXT_2, 14)
@@ -548,6 +687,14 @@ class HeroStatusCard(QFrame):
         strip_bd = p.GOOD_LINE if self._mode == "connected" else p.BORDER_2
         self._metrics_widget.setStyleSheet(
             f"QFrame#HeroMetricsStrip {{ background-color: {p.DEEP}; border: 1px solid {strip_bd}; border-radius: 12px; }}"
+        )
+        self._progress.setStyleSheet(
+            f"QProgressBar {{ background-color: {p.BORDER_2}; border: none; border-radius: 2px; }}"
+            f"QProgressBar::chunk {{ background-color: {p.ACCENT}; border-radius: 2px; }}"
+        )
+        live_bd = p.ACCENT_LINE if self._mode in ("connecting", "scouting") else p.BORDER_2
+        self._live_metrics_widget.setStyleSheet(
+            f"QFrame#HeroLiveStrip {{ background-color: {p.DEEP}; border: 1px solid {live_bd}; border-radius: 12px; }}"
         )
 
     def _get_flag_pixmap(self) -> QPixmap:
@@ -668,11 +815,13 @@ class HeroStatusCard(QFrame):
         self._lbl_route_pill.setText(ltr(route_str))
         self._lbl_route_pill.setVisible(bool(route_str))
 
-    def set_connecting(self, route: dict[str, Any], country_code: str = "") -> None:
+    def set_connecting(self, route: dict[str, Any], country_code: str = "", timeout_s: int = 25) -> None:
         self._mode = "connecting"
         self._running = True
         self._route = dict(route)
         self._country_code = country_code
+        self._live_started_ts = time.monotonic()
+        self._live_timeout_s = max(1, int(timeout_s or 25))
         self._lbl_caption.setText(t("cap_connecting"))
         self._set_route_identity(route, country_code)
 
@@ -686,6 +835,7 @@ class HeroStatusCard(QFrame):
         self.phase_bar.reset()
         self.phase_bar.set_speed_visible(self._speed_visible)
         self._bottom_stack.setCurrentIndex(1)
+        self._populate_live_strip()
         self._refresh_mode_chrome()
         self._sync_pulse()
         self.update()
@@ -693,6 +843,7 @@ class HeroStatusCard(QFrame):
     def set_disconnecting(self) -> None:
         self._mode = "disconnecting"
         self._running = True
+        self._live_started_ts = time.monotonic()
         self._lbl_caption.setText(t("cap_disconnecting"))
         if self._route:
             self._set_route_identity(self._route, self._country_code)
@@ -707,16 +858,33 @@ class HeroStatusCard(QFrame):
         self.phase_bar.set_speed_visible(False)
         self.phase_bar.set_phase(0, "active")
         self._bottom_stack.setCurrentIndex(1)
+        self._populate_live_strip()
         self._refresh_mode_chrome()
         self._sync_pulse()
         self.update()
 
     def set_running_progress(
-        self, idx: int, total: int, city: str, node: str, country: str, route: str, country_code: str = ""
+        self,
+        idx: int,
+        total: int,
+        city: str,
+        node: str,
+        country: str,
+        route: str,
+        country_code: str = "",
+        timeout_s: int = 25,
+        eta_s: float | None = None,
+        avg_s: float | None = None,
     ) -> None:
         self._mode = "scouting"
         self._running = True
         self._country_code = country_code
+        self._live_started_ts = time.monotonic()
+        self._live_timeout_s = max(1, int(timeout_s or 25))
+        self._live_idx = int(idx)
+        self._live_total = int(total)
+        self._live_eta_s = eta_s
+        self._live_avg_s = avg_s
         self._sync_title_alignment()
         pct = int(round((idx / max(1, total)) * 100))
         self._lbl_caption.setText(f"{t('cap_testing')}  ·  {num(idx)} / {num(total)} ({num(pct)}%)")
@@ -740,6 +908,7 @@ class HeroStatusCard(QFrame):
         self._btn_disconnect_hero.setVisible(False)
         self._btn_star.setVisible(False)
         self._btn_faster.setVisible(False)
+        self._populate_live_strip()
         self._refresh_mode_chrome()
         self._sync_pulse()
         self.update()
@@ -753,6 +922,7 @@ class HeroStatusCard(QFrame):
         has_faster: bool = False,
     ) -> None:
         self._running = False
+        self._live_metrics_widget.setVisible(False)
         self._progress.setVisible(False)
         self._bottom_stack.setCurrentIndex(0)
         self._connected_route = connected_route
@@ -851,6 +1021,8 @@ class HeroStatusCard(QFrame):
         self._sync_star_button_width()
         for mkey, (lk, _) in self._metric_labels.items():
             lk.setText(t(mkey))
+        if self._mode in ("connecting", "disconnecting", "scouting"):
+            self._populate_live_strip()
         if self._mode == "idle":
             self._lbl_caption.setText(t("cap_disconnected_ready"))
             self._lbl_title.setText(t("press_start"))
