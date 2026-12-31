@@ -5,6 +5,24 @@ All notable changes to TunnelScout, newest first. Versions follow
 app is used, a minor release adds features, a major release changes or removes something existing
 setups rely on.
 
+## 2.0.8
+
+### Added
+
+- **Live telemetry strip in `HeroStatusCard` during connect, sweep, and disconnect.** Uses the
+  existing `HeroMetricsStrip` Velvet design with a calm neutral border to display:
+  - Single connect: `Elapsed` (`Xs / Ts`) plus `Last ping` and `Last speed` when prior history
+    exists (with proper Persian RTL BiDi formatting).
+  - Batch sweep: 2-column `Elapsed` + `Est. left` (computed after 2 completed tests, with an
+    average-time hover tooltip).
+  - Disconnect: compact `Elapsed` timer.
+
+### Fixed
+
+- **Clean full-width 4px sweep progress track.** Replaced the bordered 3px `QProgressBar` above
+  the phase pipeline with a flat 4px full-width track so test `1 / N` renders crisply in both LTR
+  and RTL layouts.
+
 ## 2.0.7
 
 ### Changed

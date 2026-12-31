@@ -3,5 +3,5 @@
 __all__ = ["APP_NAME", "APP_VERSION", "__version__"]
 
 APP_NAME = "TunnelScout"
-APP_VERSION = "2.0.7"
+APP_VERSION = "2.0.8"
 __version__ = APP_VERSION
