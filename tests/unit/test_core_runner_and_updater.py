@@ -704,6 +704,8 @@ def test_runner_aborts_after_consecutive_disconnect_failures(tmp_path):
     assert events.finished is not None
     _kept, _row, ok, fail = events.finished
     assert ok == 0 and fail == 3
+    assert runner.last_stop_reason == "disconnect_failed"
+    assert runner.last_skipped_disconnect == 3
     assert any("aborting run" in msg.lower() for msg, _tag in events.logs)
 
 
@@ -777,6 +779,8 @@ def test_runner_smart_probe_free_keeps_first_healthy_route(tmp_path):
     assert kept_conn is not None and "Biscuits" in kept_conn and "wstunnel:443" in kept_conn
     assert kept_route is not None and kept_route["status"] == "SUCCESS"
     assert ok == 1 and fail == len(diag.QUICK_PROBE_COMBOS)
+    assert runner.last_stop_reason == "done"
+    assert runner.last_skipped_disconnect == 0
 
 
 def test_quality_dns_error_retries_and_runner_keeps_ping_healthy_route(tmp_path, monkeypatch):
@@ -836,7 +840,18 @@ def test_quality_dns_error_retries_and_runner_keeps_ping_healthy_route(tmp_path,
     assert kept_conn is not None and "ikev2:500" in kept_conn
     assert kept_route is not None and kept_route["status"] == "SUCCESS"
     assert ok == 1 and fail == 0
+    assert runner.last_qc_errors == {"dns": 1}
     assert any("DNS not ready" in m or "DNS lookup failed" in m for m, _t in events.logs)
+
+
+def test_telemetry_client_allows_zero_run_stop_reason(tmp_path):
+    from tunnelscout.core.telemetry import TelemetryClient
+
+    client = TelemetryClient(tmp_path / "t.log", telemetry_url="https://example.invalid/telemetry")
+    # Regular ok=0, fail=0 run is skipped; explicit stop_reason="free_no_servers" is allowed (blocked by PYTEST guard).
+    assert client.send_async(event="run_finished", extra={"ok": 0, "fail": 0, "stop_reason": "done"}) is False
+    assert client.sent_session_with_isp is False
+    assert client.sent_late_geo is False
 
 
 def test_ensure_disconnected_skips_firewall_off_and_polls_fast(monkeypatch):

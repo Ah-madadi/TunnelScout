@@ -752,5 +752,75 @@ assert.equal(tgAdvJson.isps.mci.s48h[0].server, "Boston - Harvard");
 assert.equal(tgAdvJson.isps.mci.s48h[0].clients, 2);
 assert.equal(tgAdvJson.isps.mci.s48h[0].avg_ping, 112);
 
+// Telemetry schema v2.0.10 additions: stop_reason, skipped, qc_err, late_geo, and 950-byte metadata guardrail.
+const schemaStore = new Map();
+const schemaKv = {
+  async put(name, value, opts = {}) {
+    schemaStore.set(name, { value, ...opts });
+  },
+  async get(name) {
+    return schemaStore.get(name)?.value ?? null;
+  },
+  async list({ prefix = "", limit = 1000 } = {}) {
+    return {
+      keys: [...schemaStore.entries()].filter(([n]) => n.startsWith(prefix)).slice(0, limit).map(([n, o]) => ({ name: n, metadata: o.metadata })),
+      list_complete: true,
+    };
+  },
+};
+const schemaEnv = { ...readEnv, TELEMETRY_KV: schemaKv };
+await call(
+  post(JSON.stringify({
+    ...sample,
+    client_id: "ts-schema-1",
+    isp: "Irancell",
+    extra: {
+      ok: 1,
+      fail: 3,
+      kept: false,
+      mode: "manual",
+      free: true,
+      stop_reason: "disconnect_failed",
+      skipped: 2,
+      qc_err: { dns: 1, speed_low: 2, timeout: 0, bogus: 9 },
+    },
+    log_excerpt: serverLogSample,
+  })),
+  schemaEnv,
+);
+await call(
+  post(JSON.stringify({
+    ...sample,
+    client_id: "ts-schema-2",
+    event: "session",
+    isp: "Rightel",
+    route_yields: {},
+    log_excerpt: "",
+    extra: { free: false, late_geo: true, skipped: 0, stop_reason: "invalid_enum", qc_err: { timeout: 0 } },
+  })),
+  schemaEnv,
+);
+await Promise.all(pending.splice(0));
+
+const schemaEvents = await (await getEvents("?days=7", "Bearer s3cret", schemaEnv)).json();
+assert.equal(schemaEvents.count, 2);
+const lateGeoEv = schemaEvents.events.find((e) => e.client === "ts-schema-2");
+const runEv = schemaEvents.events.find((e) => e.client === "ts-schema-1");
+assert.equal(runEv.extra.stop_reason, "disconnect_failed");
+assert.equal(runEv.extra.skipped, 2);
+assert.deepEqual(runEv.extra.qc_err, { dns: 1, speed_low: 2 });
+assert.equal(lateGeoEv.extra.late_geo, true);
+assert.equal(lateGeoEv.extra.free, false);
+assert.equal(lateGeoEv.extra.skipped, undefined, "zero skipped must be omitted");
+assert.equal(lateGeoEv.extra.stop_reason, undefined, "invalid stop_reason must be omitted");
+assert.equal(lateGeoEv.extra.qc_err, undefined, "empty qc_err must be omitted");
+for (const entry of schemaStore.values()) {
+  const bytes = new TextEncoder().encode(JSON.stringify(entry.metadata)).length;
+  assert.ok(bytes <= 950, `metadata exceeded 950 bytes: ${bytes}`);
+}
+for (const cdn of ["fastly inc", "cloudflare", "g core labs", "akamai", "cdn77", "datapacket"]) {
+  assert.equal(isDatacenterIsp(cdn), true, `expected datacenter filter for ${cdn}`);
+}
+
 console.log("selftest ok");
 console.log(summary);

@@ -1459,6 +1459,15 @@ class MainWindow(QMainWindow):
         extra_data: dict[str, Any] = {"ok": ok, "fail": fail, "kept": bool(kept_connection), "mode": job_mode}
         if self.runner.last_detected_free is not None:
             extra_data["free"] = bool(self.runner.last_detected_free)
+        stop_reason = str(getattr(self.runner, "last_stop_reason", "") or "").strip()
+        if stop_reason:
+            extra_data["stop_reason"] = stop_reason
+        skipped_disc = int(getattr(self.runner, "last_skipped_disconnect", 0) or 0)
+        if skipped_disc > 0:
+            extra_data["skipped"] = skipped_disc
+        qc_errs = {k: int(v) for k, v in (getattr(self.runner, "last_qc_errors", None) or {}).items() if int(v or 0) > 0}
+        if qc_errs:
+            extra_data["qc_err"] = qc_errs
         self.telemetry.send_async(
             event=job_event,
             client_id=self.config_data.get("install_id", ""),
@@ -2407,10 +2416,12 @@ class MainWindow(QMainWindow):
                 if reason == "newer" and rel:
                     self._async.post(lambda r=rel: self._handle_discovered_update(r))
 
+            session_extra = {"free": bool(self.runner.last_detected_free)} if self.runner.last_detected_free is not None else None
             self.telemetry.send_async(
                 event="session",
                 client_id=install_id,
                 isp_info=isp_info if verified else {"country": "", "city": "", "isp": "", "asn": ""},
+                extra=session_extra,
                 opted_in=diag_opt_in,
             )
 
@@ -2441,11 +2452,28 @@ class MainWindow(QMainWindow):
                         self._refresh_networks_ui()
 
                     self._async.post(_apply_net)
+            session_extra = {"free": bool(self.runner.last_detected_free)} if self.runner.last_detected_free is not None else None
             if self.telemetry.retry_pending and not self.telemetry.sent_session:
                 self.telemetry.send_async(
                     event="session",
                     client_id=install_id,
                     isp_info=isp_info if verified else {"country": "", "city": "", "isp": "", "asn": ""},
+                    extra=session_extra,
+                    opted_in=diag_opt_in,
+                )
+            elif (
+                verified
+                and isp_info.get("isp")
+                and self.telemetry.sent_session
+                and not self.telemetry.sent_session_with_isp
+                and not self.telemetry.sent_late_geo
+            ):
+                late_extra = {"late_geo": True, **(session_extra or {})}
+                self.telemetry.send_async(
+                    event="session",
+                    client_id=install_id,
+                    isp_info=isp_info,
+                    extra=late_extra,
                     opted_in=diag_opt_in,
                 )
             if self.advisory_client.is_stale():

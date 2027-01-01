@@ -21,7 +21,7 @@ also kept in KV for 90 days so the weekly digest can be built without reading th
 | `client_id` | string | anonymous install id from `config.json`; optional, 64 chars |
 | `route_yields` | object | up to 12 entries of `{tried, connected, ok}` |
 | `log_excerpt` | string | capped at 8000 chars server-side; sent as a document, never in the message |
-| `extra` | object | `{ok, fail, kept}`, `{error}` (tk_error), or `{message, contact}` (feedback); other keys are flattened |
+| `extra` | object | `{ok, fail, kept, mode, free, stop_reason, skipped, qc_err, late_geo}`, `{error}` (tk_error), or `{message, contact}` (feedback); optional fields omitted when empty/zero |
 
 Responses: `200 {ok, message_id, document_id}`, `400` bad JSON, `403` unknown app, `405` GET,
 `413` body too large, `415` wrong content type, `500` secrets missing, `502` Telegram rejected.
@@ -31,7 +31,7 @@ Responses: `200 {ok, message_id, document_id}`, `400` bad JSON, `403` unknown ap
 - Without query parameters (default used by desktop v2.0+): returns the full cached snapshot `{ok, generated_at, isps}` containing ranked `protocol:port` yields (`w48h` and `w7d`) per canonical ISP key — never server names, IPs, or client identifiers.
 - With optional `?isp=<isp>[&window=48h|7d]`: returns the normalized ISP slice `{ok, generated_at, isp_key, advisory, isps}` (keeping `isps` compatible with the full snapshot format).
 - **k-anonymity & dedup:** requires at least `2` unique real clients and `5` attempts per `proto:port` bucket, excludes `ts-livetest*` rows and empty client IDs, and deduplicates cumulative per-client log uploads inside each window (keeping only the latest/largest snapshot per client).
-- **Cloudflare Free-plan safety:** cached in KV (`advisory:snapshot:v3`) for 15 minutes (`Cache-Control: public, max-age=900`). Known VPN datacenter exits (`datacamp`, `tzulo`, etc.) are filtered out via `isDatacenterIsp()`. New events store a compact `metadata.adv` summary (capped under 950 bytes) so rebuilds read directly from `KV.list()` with zero per-event `KV.get()` calls; older legacy keys without `metadata.adv` fall back to `KV.get()` capped at the 35 newest entries.
+- **Cloudflare Free-plan safety:** cached in KV (`advisory:snapshot:v6`) for 15 minutes (`Cache-Control: public, max-age=900`). Known VPN/CDN datacenter exits (`datacamp`, `tzulo`, `fastly`, `cloudflare`, `gcore`, `akamai`, `cdn77`, `datapacket`, etc.) are filtered out via `isDatacenterIsp()`. New events store a compact `metadata.adv` summary (capped under 950 bytes) so rebuilds read directly from `KV.list()` with zero per-event `KV.get()` calls; older legacy keys without `metadata.adv` fall back to `KV.get()` capped at the 35 newest entries.
 - **Telegram-gated Top Connected Servers:** verified connected server hits (`server`, `country`, `proto:port`, `ok`, `avg_ping`) are extracted from `log_excerpt` and stored compactly under `metadata.adv.s` without displacing route stats. Unauthenticated `GET /advisory` strips `s48h`/`s7d` completely; requests carrying a valid HMAC-SHA256 `X-Telegram-Init-Data` header signed by `TELEGRAM_BOT_TOKEN` receive `telegram_verified: true` along with `s48h`/`s7d` and `Cache-Control: private, no-store`.
 
 ## Reading events back

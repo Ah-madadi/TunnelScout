@@ -59,6 +59,9 @@ class TestRunner:
         self._state_lock = threading.Lock()
         self.running = False
         self.last_detected_free: bool | None = None
+        self.last_stop_reason: str = "done"
+        self.last_skipped_disconnect: int = 0
+        self.last_qc_errors: dict[str, int] = {}
         self._docker_pool: ParallelDockerPool | None = None
 
     def _log(self, msg: str, tag: str = "INFO") -> None:
@@ -417,6 +420,9 @@ class TestRunner:
         ok = fail = executed = 0
         stuck_recoveries = 0
         consec_disconnect_fails = 0
+        self.last_stop_reason = "done"
+        self.last_skipped_disconnect = 0
+        self.last_qc_errors = {}
         quality_gate_active = bool(opts.get("quality_check"))
         slow_rejects = 0
         net_fp = str(opts.get("net_fp", ""))
@@ -461,6 +467,8 @@ class TestRunner:
                     free_cands = [c for c in probe_candidates if c.get("is_free")]
                     if free_cands:
                         probe_candidates = free_cands
+                    else:
+                        self.last_stop_reason = "free_no_servers"
                     capped = diag.quick_probe_combos(combos, advisory_combos=adv_combos)
                     if capped:
                         combos = capped
@@ -591,6 +599,7 @@ class TestRunner:
                                 break
                             fail += 1
                             if is_hung:
+                                self.last_stop_reason = "engine_hung"
                                 self._log(
                                     f"Windscribe stopped answering and could not be restarted "
                                     f"({stuck_recoveries}/{MAX_STUCK_RECOVERIES} restarts used).",
@@ -598,7 +607,9 @@ class TestRunner:
                                 )
                                 aborted = True
                                 break
+                            self.last_skipped_disconnect += 1
                             if consec_disconnect_fails >= 3:
+                                self.last_stop_reason = "disconnect_failed"
                                 self._log(
                                     f"Could not disconnect after {consec_disconnect_fails} consecutive attempts; "
                                     "aborting run. Please disconnect or restart Windscribe manually.",
@@ -678,6 +689,7 @@ class TestRunner:
                                 profile_name, reason="engine_error", net_fp=net_fp,
                             )
                             fail += 1
+                            self.last_stop_reason = "engine_hung"
                             aborted = True
                             break
 
@@ -724,12 +736,19 @@ class TestRunner:
                                     ttfb_ms = q.get("ttfb_ms")
                                     min_mbps = float(opts.get("min_speed_mbps", 0.5))
                                     if q.get("dns_error"):
+                                        self.last_qc_errors["dns"] = self.last_qc_errors.get("dns", 0) + 1
                                         self._phase(self.SPEED, "skip", None, "DNS N/A")
                                         self._log(
                                             f"Quality check skipped on {route_str} (DNS lookup failed; ping passed).",
                                             "WARN",
                                         )
                                     elif not q.get("ok") or (speed_mbps is not None and speed_mbps < min_mbps):
+                                        if not q.get("ok"):
+                                            err_low = str(q.get("error") or "").lower()
+                                            qc_kind = "timeout" if ("timed out" in err_low or "timeout" in err_low) else "http"
+                                        else:
+                                            qc_kind = "speed_low"
+                                        self.last_qc_errors[qc_kind] = self.last_qc_errors.get(qc_kind, 0) + 1
                                         detail = (
                                             f"{speed_mbps:.2f} Mbps < {min_mbps} Mbps"
                                             if speed_mbps is not None
@@ -847,5 +866,7 @@ class TestRunner:
         except Exception as exc:
             self._log(f"Critical Error: {exc}", "FAILURE")
         finally:
+            if self.last_stop_reason == "done" and self.stop_event.is_set():
+                self.last_stop_reason = "user_stop"
             self.running = False
             self.events.on_job_finished(kept_connection, kept_route, ok, fail)

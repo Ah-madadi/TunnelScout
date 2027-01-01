@@ -145,6 +145,8 @@ class TelemetryClient:
         self.log_file = Path(log_file)
         self.telemetry_url = telemetry_url
         self.sent_session = False
+        self.sent_session_with_isp = False
+        self.sent_late_geo = False
         self.retry_pending = False
 
     def send_async(
@@ -168,6 +170,8 @@ class TelemetryClient:
             and isinstance(extra, dict)
             and extra.get("ok", 0) == 0
             and extra.get("fail", 0) == 0
+            and extra.get("stop_reason") not in ("disconnect_failed", "engine_hung", "free_no_servers")
+            and int(extra.get("skipped") or 0) <= 0
         ):
             return False
 
@@ -197,6 +201,10 @@ class TelemetryClient:
                     ok = True
                 self.sent_session = True
                 self.retry_pending = False
+                if event == "session" and bool((isp_info or {}).get("isp")):
+                    self.sent_session_with_isp = True
+                if isinstance(extra, dict) and extra.get("late_geo"):
+                    self.sent_late_geo = True
             except Exception as exc:
                 err = f"{type(exc).__name__}: {exc}"
                 if not force:

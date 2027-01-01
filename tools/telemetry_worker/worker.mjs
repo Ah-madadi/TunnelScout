@@ -21,6 +21,8 @@ const MAX_META_SERVERS = 6;
 const TELEGRAM_INITDATA_MAX_AGE_SEC = 86400;
 const MAX_SUMMARY = 3900; // Telegram's cap is 4096; leave room for the header
 const EVENTS = new Set(["run_finished", "quick_find", "tk_error", "session", "feedback"]);
+const STOP_REASONS = new Set(["done", "user_stop", "disconnect_failed", "engine_hung", "free_no_servers"]);
+const QC_ERROR_KINDS = new Set(["dns", "timeout", "http", "speed_low"]);
 const ALLOWED_PROTOS = new Set(["wireguard", "ikev2", "udp", "tcp", "stealth", "wstunnel"]);
 const RETENTION_SECONDS = 90 * 24 * 3600;
 const MAX_READ = 500;
@@ -555,6 +557,21 @@ const asCount = (value) => {
   return Number.isFinite(number) && number > 0 ? Math.round(number) : 0;
 };
 
+function cleanQcErr(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const out = {};
+  for (const kind of QC_ERROR_KINDS) {
+    const n = asCount(value[kind]);
+    if (n > 0) out[kind] = n;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+function cleanStopReason(value) {
+  const v = asLine(value, 32).toLowerCase();
+  return STOP_REASONS.has(v) ? v : "";
+}
+
 export function routeRows(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return [];
   return Object.entries(value)
@@ -579,6 +596,13 @@ export function cleanPayload(raw) {
   if (extra.kept !== undefined) cleanedExtra.kept = Boolean(extra.kept);
   if (extra.mode !== undefined) cleanedExtra.mode = asLine(extra.mode, 24);
   if (extra.free !== undefined) cleanedExtra.free = Boolean(extra.free);
+  const stopReason = cleanStopReason(extra.stop_reason);
+  if (stopReason) cleanedExtra.stop_reason = stopReason;
+  const skipped = asCount(extra.skipped);
+  if (skipped > 0) cleanedExtra.skipped = skipped;
+  const qcErr = cleanQcErr(extra.qc_err);
+  if (qcErr) cleanedExtra.qc_err = qcErr;
+  if (extra.late_geo === true) cleanedExtra.late_geo = true;
   if (!Object.keys(cleanedExtra).length) {
     for (const [key, value] of Object.entries(extra).slice(0, 8)) {
       cleanedExtra[asLine(key, 40)] = asLine(value, 200);
@@ -667,6 +691,13 @@ export function buildAdvisoryMetadata(rec) {
       if (ex.kept !== undefined) dx.kept = Boolean(ex.kept);
       if (ex.mode) dx.mode = asLine(ex.mode, 24);
       if (ex.free !== undefined) dx.free = Boolean(ex.free);
+      const stopReason = cleanStopReason(ex.stop_reason);
+      if (stopReason) dx.stop_reason = stopReason;
+      const skipped = asCount(ex.skipped);
+      if (skipped > 0) dx.skipped = skipped;
+      const qcErr = cleanQcErr(ex.qc_err);
+      if (qcErr) dx.qc_err = qcErr;
+      if (ex.late_geo === true) dx.late_geo = true;
       if (Object.keys(dx).length) d.x = dx;
     }
     const withDigest = { ...meta, d };
