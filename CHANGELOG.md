@@ -5,6 +5,30 @@ All notable changes to TunnelScout, newest first. Versions follow
 app is used, a minor release adds features, a major release changes or removes something existing
 setups rely on.
 
+## 2.0.9
+
+### Fixed
+
+- **Prevent stuck-disconnect runaway loops.** When `ensure_disconnected()` fails repeatedly while
+  the CLI is still responsive (`engine_is_hung() == False`), `TestRunner` now tracks consecutive
+  disconnect failures, escalates once to `recover_engine()` on the second consecutive failure,
+  records failures accurately, and aborts cleanly with a clear message on the third consecutive
+  failure instead of skipping through the entire queue.
+- **Keep first healthy Smart Probe route on Free accounts & honor `Stop on first success`.**
+  `start_smart_probe()` now passes `force_stop_on_success=None` instead of forcing `False`, and
+  Free-account Smart Probes stop and stay connected on the first healthy route (still narrowing
+  saved protocols via `_apply_probe_results(stopped=False)`) instead of running remaining combos
+  and disconnecting.
+
+### Documentation & Packaging
+
+- **Public `PRIVACY.md` & Winget schema `1.28.0`.** Added `PRIVACY.md` documenting local storage,
+  read-only checks, optional telemetry/feedback, Telegram Mini-App, and deletion steps, and
+  upgraded Winget manifest generation (`tools/render_manifests.py`) from schema `1.10.0` to
+  `1.28.0` with `PrivacyUrl`.
+- **Refreshed `README*.md`, `CODE_SIGNING_POLICY.md`, and `DISTRIBUTION_AND_SIGNING.md`** to
+  reflect `v2.0.x` features, Homebrew Tap availability, and current unsigned/SignPath status.
+
 ## 2.0.8
 
 ### Added
