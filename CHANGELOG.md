@@ -5,6 +5,24 @@ All notable changes to TunnelScout, newest first. Versions follow
 app is used, a minor release adds features, a major release changes or removes something existing
 setups rely on.
 
+## 2.0.11
+
+### Added
+
+- **Round-2 non-interactive telemetry fields.** Added optional, omitted-when-empty metadata (with
+  strict `950`-byte cap and `adv` preservation in Worker `metadata.d.x`):
+  - `extra.upd` on `session` (`"<version>"` when newer, `"fail"` when unreachable; zero extra calls)
+  - `extra.scope` (`{loc, tests}`) on `run_finished` / `quick_find`
+  - `extra.last_run_orphaned: true` on the next `session` if `run_in_progress` stayed set in `config.json`
+  - `extra.quality` (`{mbps, ttfb_ms}`) when `kept=true` and measured.
+
+### Fixed
+
+- **Accurate Free-account `Queued` log counts.** Prints the filtered Free location/test counts
+  (`Queued X free locations, Y tests (filtered from ...)`) once account detection completes.
+- **macOS DMG packaging resilience.** Added a 4-attempt backoff retry loop around `hdiutil create`
+  in `packaging/macos/build_dmg.sh` to absorb transient `Resource busy` CI runner flakes.
+
 ## 2.0.10
 
 ### Added
