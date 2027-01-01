@@ -1100,7 +1100,6 @@ export default {
         const file = new Blob([payload.log], { type: "text/plain;charset=utf-8" });
         const docForm = new FormData();
         docForm.set("chat_id", env.TELEGRAM_CHAT_ID);
-        docForm.set("caption", `${payload.app} ${payload.version} · ${payload.event}`.slice(0, 1000));
         const name = `${payload.app}-${payload.event}-${payload.version}`
           .replace(/[^A-Za-z0-9._-]+/g, "_")
           .slice(0, 60);

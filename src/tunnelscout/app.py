@@ -66,6 +66,16 @@ def main(argv: list[str] | None = None) -> int:
     qt_app.setWindowIcon(app_icon(paths.assets_dir))
     load_bundled_fonts(paths.assets_dir)
 
+    # Start SingleInstanceGuard before constructing MainWindow to prevent double-launch races
+    # during slow startups (which caused duplicate session telemetry events).
+    guard: SingleInstanceGuard | None = None
+    pending_ipc: list[str] = []
+    if not args.smoke_test:
+        guard = SingleInstanceGuard(paths.data_dir, qt_app)
+        guard.start()
+        guard.showRequested.connect(lambda: pending_ipc.append("SHOW"))
+        guard.quitRequested.connect(lambda: pending_ipc.append("QUIT"))
+
     config_mgr = ConfigManager(paths.config_file)
     config_data = config_mgr.load()
     db = DatabaseManager(paths.db_file, paths.reports_dir)
@@ -83,12 +93,15 @@ def main(argv: list[str] | None = None) -> int:
         disable_background_io=args.smoke_test,
     )
 
-    guard: SingleInstanceGuard | None = None
-    if not args.smoke_test:
-        guard = SingleInstanceGuard(paths.data_dir, qt_app)
-        guard.start()
+    if guard is not None:
+        guard.showRequested.disconnect()
+        guard.quitRequested.disconnect()
         guard.showRequested.connect(win.present_window)
         guard.quitRequested.connect(win._force_quit)
+        if "QUIT" in pending_ipc:
+            QTimer.singleShot(0, win._force_quit)
+        elif "SHOW" in pending_ipc:
+            QTimer.singleShot(0, win.present_window)
 
     if args.smoke_test:
         qt_app.processEvents()

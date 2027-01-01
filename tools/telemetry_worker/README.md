@@ -46,6 +46,7 @@ routes, extra` — the log excerpt is not duplicated into KV. No header, a wrong
 ```bash
 python digest.py alerts     # new feedback / tk_error since the last run; empty stdout = silence
 python digest.py weekly     # last 7 days -> markdown, appended to .growth/LOG_DIGEST.md
+python digest.py active     # DAU/WAU/MAU, latest version, OS & ISP breakdown (--days 30 --exclude id1,id2)
 python digest.py selftest   # aggregation checks, no network
 ```
 

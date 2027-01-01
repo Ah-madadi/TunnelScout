@@ -266,6 +266,77 @@ def cmd_alerts(env_path: Path | None = None, state_path: Path | None = None) -> 
     return 0
 
 
+def compute_active(events: list[dict], now: dt.datetime, exclude: set[str] | None = None) -> dict:
+    """Compute DAU/WAU/MAU and per-client breakdowns from KV events."""
+    excluded = set(exclude or ())
+    now_utc = now.astimezone(dt.timezone.utc)
+    by_client: dict[str, list[dict]] = defaultdict(list)
+    for ev in events:
+        cid = str(ev.get("client") or "").strip()
+        if not cid or cid.startswith(TEST_CLIENTS) or cid in excluded:
+            continue
+        by_client[cid].append(ev)
+
+    dau: set[str] = set()
+    wau: set[str] = set()
+    mau: set[str] = set()
+    tested: set[str] = set()
+    latest_version: Counter = Counter()
+    os_counts: Counter = Counter()
+    isp_counts: Counter = Counter()
+    for cid, rows in by_client.items():
+        rows_sorted = sorted(rows, key=lambda r: r.get("ts", ""), reverse=True)
+        newest = rows_sorted[0]
+        newest_ts = parse_ts(newest.get("ts", "")).astimezone(dt.timezone.utc)
+        age_days = (now_utc - newest_ts).total_seconds() / 86400.0
+        if age_days <= 1.0:
+            dau.add(cid)
+        if age_days <= 7.0:
+            wau.add(cid)
+        if age_days <= 30.0:
+            mau.add(cid)
+        if any(r.get("event") in ("run_finished", "quick_find") for r in rows_sorted):
+            tested.add(cid)
+        latest_version[str(newest.get("version") or "?")] += 1
+        os_counts[os_family(str(newest.get("os") or ""))] += 1
+        isp = next((str(r.get("isp") or "").strip() for r in rows_sorted if str(r.get("isp") or "").strip()), "")
+        if isp:
+            isp_counts[isp] += 1
+
+    return {
+        "dau": len(dau),
+        "wau": len(wau),
+        "mau": len(mau),
+        "total_clients": len(by_client),
+        "tested_clients": len(tested),
+        "session_only_clients": len(by_client) - len(tested),
+        "latest_version": latest_version,
+        "systems": os_counts,
+        "isps": isp_counts,
+    }
+
+
+def render_active(stats: dict, now: dt.datetime, days: int) -> str:
+    lines = [
+        f"### TunnelScout Active Users ({now.astimezone(TEHRAN):%Y-%m-%d %H:%M} Tehran · last {days}d)",
+        "",
+        f"- **DAU (24h):** {stats['dau']} · **WAU (7d):** {stats['wau']} · **MAU (30d):** {stats['mau']}",
+        f"- **Tested vs session-only:** {stats['tested_clients']} tested / {stats['session_only_clients']} session-only",
+        "- **Latest version per user:** " + (" · ".join(f"{k}: {v}" for k, v in stats["latest_version"].most_common()) or "none"),
+        "- **OS:** " + (" · ".join(f"{k}: {v}" for k, v in stats["systems"].most_common()) or "none"),
+        "- **ISPs seen:** " + (" · ".join(f"{k}: {v}" for k, v in stats["isps"].most_common(12)) or "none"),
+    ]
+    return "\n".join(lines)
+
+
+def cmd_active(days: int, exclude_raw: str = "", env_path: Path | None = None) -> int:
+    exclude = {x.strip() for x in (exclude_raw or "").split(",") if x.strip()}
+    events = fetch_events(days, env_path=env_path)
+    now = dt.datetime.now(TEHRAN)
+    print(render_active(compute_active(events, now, exclude=exclude), now, days))
+    return 0
+
+
 def cmd_selftest() -> int:
     """Tiny runnable check: no network, no token — aggregation and rendering on fixed events."""
     sample = [
@@ -302,6 +373,13 @@ def cmd_selftest() -> int:
     assert "TclError: bad window path" in text
     assert "works great on MCI too" in text, "line breaks in a message are flattened for the report"
     assert "unique clients: 2" in text
+    act_now = dt.datetime(2026, 12, 17, 13, 0, tzinfo=dt.timezone.utc)
+    act = compute_active(sample, act_now, exclude={"ts-bbbb2222"})
+    assert act["dau"] == 1 and act["wau"] == 1 and act["mau"] == 1, act
+    assert act["tested_clients"] == 1 and act["session_only_clients"] == 0, act
+    assert dict(act["latest_version"]) == {"1.8.1": 1}, act
+    act_txt = render_active(act, act_now, 30)
+    assert "**DAU (24h):** 1" in act_txt and "1.8.1: 1" in act_txt
     print("selftest ok")
     return 0
 
@@ -315,10 +393,15 @@ def main(argv: list[str] | None = None) -> int:
     weekly.add_argument("--digest-path", type=Path, default=None, help="Path to markdown digest output")
     alerts = sub.add_parser("alerts")
     alerts.add_argument("--state-path", type=Path, default=None, help="Path to alert cursor JSON")
+    active = sub.add_parser("active")
+    active.add_argument("--days", type=int, default=30)
+    active.add_argument("--exclude", default="", help="Comma-separated client IDs to exclude (e.g. dev IDs)")
     sub.add_parser("selftest")
     args = parser.parse_args(argv)
     if args.command == "weekly":
         return cmd_weekly(args.days, env_path=args.env_file, digest_path=args.digest_path)
+    if args.command == "active":
+        return cmd_active(args.days, exclude_raw=args.exclude, env_path=args.env_file)
     if args.command == "selftest":
         return cmd_selftest()
     return cmd_alerts(env_path=args.env_file, state_path=args.state_path)
