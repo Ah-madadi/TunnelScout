@@ -392,6 +392,33 @@ def test_constant_hero_height_widths_stage_reset_and_sort_stability(qtbot, tmp_p
         win._apply_polled_status({"connected": False, "transient": False, "explicit_disconnected": False, "connection_error": True})
         assert win._connected_label is None
 
+        # 4c2. Even while Watchdog is running, persistent explicit disconnect and manual disconnect clear the green bar
+        orig_wd_type = type(win.watchdog)
+        class _FakeRunningWd:
+            running = True
+            stopped = False
+            def stop(self):
+                self.stopped = True
+                self.running = False
+        fake_wd = _FakeRunningWd()
+        orig_wd = win.watchdog
+        win.watchdog = fake_wd
+        try:
+            win._set_connected("Frankfurt — Castle · stealth:443", sample)
+            win._apply_polled_status({"connected": False, "transient": False, "explicit_disconnected": True})
+            assert win._connected_label is not None
+            win._apply_polled_status({"connected": False, "transient": False, "explicit_disconnected": True})
+            assert win._connected_label is None
+            assert fake_wd.running is True  # watchdog itself stays armed for failover
+
+            win._set_connected("Frankfurt — Castle · stealth:443", sample)
+            win._apply_polled_status({"connected": False, "transient": True, "explicit_disconnected": False, "manual_disconnect": True})
+            assert win._connected_label is None
+            assert fake_wd.stopped is True
+        finally:
+            win.watchdog = orig_wd
+            assert orig_wd_type is type(win.watchdog)
+
         # 4d. Stale _poll_in_flight (> 10s) does not permanently freeze polling
         import time as _time
         win._disable_bg_io = False

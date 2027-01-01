@@ -779,6 +779,66 @@ def test_runner_smart_probe_free_keeps_first_healthy_route(tmp_path):
     assert ok == 1 and fail == len(diag.QUICK_PROBE_COMBOS)
 
 
+def test_quality_dns_error_retries_and_runner_keeps_ping_healthy_route(tmp_path, monkeypatch):
+    import urllib.error
+    from tunnelscout.core import network
+
+    calls = [0]
+
+    def fake_urlopen(req, timeout=3.0):
+        calls[0] += 1
+        raise urllib.error.URLError("[Errno 11001] getaddrinfo failed")
+
+    monkeypatch.setattr("tunnelscout.core.network.urllib.request.urlopen", fake_urlopen)
+    monkeypatch.setattr("tunnelscout.core.network.time.sleep", lambda _s: None)
+    q = network.measure_tunnel_quality(timeout=2.0)
+    assert q["ok"] is False and q.get("dns_error") is True
+    assert q["error"] == "DNS lookup failed"
+    assert calls[0] == 3  # speed URL + probe URL + 1 DNS retry
+
+    # Runner keeps a ping-verified working route instead of rejecting on DNS lookup failure.
+    db = DatabaseManager(tmp_path / "dns.db", tmp_path / "rep")
+    loc_mgr = LocationManager(tmp_path / "loc.json")
+    events = _CaptureEvents()
+    backend = _StubBackend()
+    runner = TestRunner(
+        backend,
+        db,
+        loc_mgr,
+        events,
+        pinger=_StubPinger(),
+        quality_fn=lambda stop_check=None: q,
+    )
+    opts = {
+        "routes": [{"city": "Frankfurt", "node": "Castle", "country": "Germany", "proto": "ikev2", "port": 500, "is_free": True}],
+        "keys": set(),
+        "scoped": False,
+        "resume": False,
+        "timeout": 5,
+        "settle": 0,
+        "ping_host": "1.1.1.1",
+        "ping_count": 2,
+        "random_cities": False,
+        "chaos_mode": False,
+        "stop_on_success": True,
+        "quality_check": True,
+        "min_speed_mbps": 0.5,
+        "minimize_windscribe": False,
+        "parallel_workers": 1,
+        "profile_name": "Manual",
+        "net_fp": "v2:dns",
+    }
+    runner._run({}, opts)
+    db.close()
+
+    assert events.finished is not None
+    kept_conn, kept_route, ok, fail = events.finished
+    assert kept_conn is not None and "ikev2:500" in kept_conn
+    assert kept_route is not None and kept_route["status"] == "SUCCESS"
+    assert ok == 1 and fail == 0
+    assert any("DNS not ready" in m or "DNS lookup failed" in m for m, _t in events.logs)
+
+
 def test_ensure_disconnected_skips_firewall_off_and_polls_fast(monkeypatch):
     from tunnelscout.backends.windscribe_cli import WindscribeCliBackend
 

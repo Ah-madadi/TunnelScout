@@ -723,7 +723,13 @@ class TestRunner:
                                     speed_mbps = q.get("mbps")
                                     ttfb_ms = q.get("ttfb_ms")
                                     min_mbps = float(opts.get("min_speed_mbps", 0.5))
-                                    if not q.get("ok") or (speed_mbps is not None and speed_mbps < min_mbps):
+                                    if q.get("dns_error"):
+                                        self._phase(self.SPEED, "skip", None, "DNS N/A")
+                                        self._log(
+                                            f"Quality check skipped on {route_str} (DNS lookup failed; ping passed).",
+                                            "WARN",
+                                        )
+                                    elif not q.get("ok") or (speed_mbps is not None and speed_mbps < min_mbps):
                                         detail = (
                                             f"{speed_mbps:.2f} Mbps < {min_mbps} Mbps"
                                             if speed_mbps is not None

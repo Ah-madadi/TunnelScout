@@ -1613,19 +1613,26 @@ class MainWindow(QMainWindow):
         self._async.post(lambda: self.connect_route(nxt))
 
     def _on_watchdog_event(self, kind: str, payload: Any) -> None:
-        if kind == "manual_disconnect":
-            self.settings_view.chk_watchdog.setChecked(False)
-            self.show_toast(t("watchdog_manual_disarmed"), "info")
-        elif kind == "waiting_for_net":
-            self.show_toast(t("watchdog_waiting_net"), "warn")
-        elif kind == "net_restored" and isinstance(payload, dict):
-            self.show_toast(t("watchdog_net_restored", route=f"{payload.get('city')} · {payload.get('proto')}:{payload.get('port')}"), "info")
-        elif kind == "reconnect_same" and isinstance(payload, dict):
-            self.show_toast(t("watchdog_retrying_same", route=f"{payload.get('proto')}:{payload.get('port')}"), "warn")
-        elif kind == "failover" and isinstance(payload, dict):
-            self.show_toast(t("watchdog_switched", route=f"{payload.get('city')} · {payload.get('proto')}:{payload.get('port')}"), "success")
-        elif kind == "no_fallback":
-            self.show_toast(t("watchdog_exhausted"), "warn")
+        def _apply() -> None:
+            if kind == "manual_disconnect":
+                self.settings_view.chk_watchdog.setChecked(False)
+                self._poll_disconnect_streak = 0
+                if self._connected_label is not None:
+                    self._set_connected(None, None)
+                    self._refresh_real_isp_async(force=True)
+                self.show_toast(t("watchdog_manual_disarmed"), "info")
+            elif kind == "waiting_for_net":
+                self.show_toast(t("watchdog_waiting_net"), "warn")
+            elif kind == "net_restored" and isinstance(payload, dict):
+                self.show_toast(t("watchdog_net_restored", route=f"{payload.get('city')} · {payload.get('proto')}:{payload.get('port')}"), "info")
+            elif kind == "reconnect_same" and isinstance(payload, dict):
+                self.show_toast(t("watchdog_retrying_same", route=f"{payload.get('proto')}:{payload.get('port')}"), "warn")
+            elif kind == "failover" and isinstance(payload, dict):
+                self.show_toast(t("watchdog_switched", route=f"{payload.get('city')} · {payload.get('proto')}:{payload.get('port')}"), "success")
+            elif kind == "no_fallback":
+                self.show_toast(t("watchdog_exhausted"), "warn")
+
+        self._async.post(_apply)
 
     def _ensure_poll_timer_active(self) -> None:
         if self._disable_bg_io or not hasattr(self, "_poll_timer"):
@@ -1710,19 +1717,24 @@ class MainWindow(QMainWindow):
             return
 
         was_connected = bool(self._connected_label)
-        if manual_disc and was_connected and not self.watchdog.running:
+        if manual_disc and was_connected:
+            wd_was_running = bool(self.watchdog.running)
+            if wd_was_running:
+                self.watchdog.stop()
+                self.settings_view.chk_watchdog.setChecked(False)
+                self.show_toast(t("watchdog_manual_disarmed"), "info")
             self._poll_disconnect_streak = 0
             self._set_connected(None, None)
             self._refresh_real_isp_async(force=True)
             return
 
-        if disconnecting and was_connected and not self.watchdog.running:
+        if disconnecting and was_connected:
             QTimer.singleShot(900, self._on_poll_tick)
             return
 
         if transient or (not explicit_disc and not conn_err):
             return
-        if was_connected and not self.watchdog.running:
+        if was_connected:
             self._poll_disconnect_streak += 1
             if self._poll_disconnect_streak >= 2:
                 self._poll_disconnect_streak = 0

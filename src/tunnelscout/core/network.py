@@ -407,6 +407,21 @@ class PingRunner:
         }, None
 
 
+def _is_dns_error(err: Any) -> bool:
+    text = str(err or "").lower()
+    return any(
+        needle in text
+        for needle in (
+            "getaddrinfo failed",
+            "errno 11001",
+            "name or service not known",
+            "temporary failure in name resolution",
+            "nodename nor servname",
+            "dns lookup failed",
+        )
+    )
+
+
 def probe_https(
     probe_url: str = "https://www.gstatic.com/generate_204",
     timeout: float = 3.5,
@@ -421,6 +436,8 @@ def probe_https(
             if 200 <= code < 400:
                 return {"ok": True, "mbps": None, "ttfb_ms": round(ttfb_ms, 1), "error": ""}
     except Exception as exc:
+        if _is_dns_error(exc):
+            return {"ok": False, "mbps": None, "ttfb_ms": None, "error": "DNS lookup failed", "dns_error": True}
         return {"ok": False, "mbps": None, "ttfb_ms": None, "error": str(exc)}
     return {"ok": False, "mbps": None, "ttfb_ms": None, "error": "unexpected HTTP status"}
 
@@ -476,6 +493,19 @@ def measure_tunnel_quality(
     fallback = probe_https(probe_url=probe_url, timeout=min(3.0, timeout))
     if fallback["ok"]:
         return fallback
+    # Windscribe DNS can settle slightly after ICMP ping passes; retry once before marking DNS unknown.
+    if fallback.get("dns_error") or _is_dns_error(err_msg):
+        if stop_check is not None and stop_check():
+            return {"ok": False, "mbps": None, "ttfb_ms": None, "error": "stopped"}
+        time.sleep(0.8)
+        if stop_check is not None and stop_check():
+            return {"ok": False, "mbps": None, "ttfb_ms": None, "error": "stopped"}
+        retry_probe = probe_https(probe_url=probe_url, timeout=min(3.0, timeout))
+        if retry_probe["ok"]:
+            return retry_probe
+        if retry_probe.get("dns_error"):
+            return {"ok": False, "mbps": None, "ttfb_ms": None, "error": "DNS lookup failed", "dns_error": True}
+        return retry_probe
     return {"ok": False, "mbps": None, "ttfb_ms": None, "error": fallback["error"] or err_msg}
 
 

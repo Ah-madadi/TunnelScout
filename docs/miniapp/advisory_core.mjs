@@ -139,6 +139,13 @@ const VPN_DATACENTER_PATTERNS = [
   "hostroyale",
   "linode",
   "scaleway",
+  "fastly",
+  "cloudflare",
+  "g core",
+  "gcore",
+  "akamai",
+  "cdn77",
+  "datapacket",
 ];
 
 export const I18N = {
