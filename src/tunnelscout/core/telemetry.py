@@ -70,8 +70,9 @@ def normalize_isp_key(raw_isp: str) -> str:
     s = " ".join(s.split())
     if not s:
         return ""
+    padded = f" {s} "
     for canonical, aliases in _ISP_ALIASES.items():
-        if s == canonical or any(alias in s for alias in aliases):
+        if s == canonical or any(f" {alias} " in padded for alias in aliases):
             return canonical
     return s
 
@@ -197,7 +198,7 @@ class TelemetryClient:
                     headers={"Content-Type": "application/json", "User-Agent": f"{APP_NAME}/{APP_VERSION}"},
                     method="POST",
                 )
-                with urllib.request.urlopen(req, timeout=10, context=build_ssl_context()):
+                with urllib.request.urlopen(req, timeout=20, context=build_ssl_context()):
                     ok = True
                 self.sent_session = True
                 self.retry_pending = False

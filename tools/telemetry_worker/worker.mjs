@@ -74,8 +74,9 @@ export function normalizeIspKey(rawIsp) {
     .replace(/\s+/g, " ")
     .trim();
   if (!cleaned) return "";
+  const padded = ` ${cleaned} `;
   for (const [canonical, aliases] of ISP_ALIASES.entries()) {
-    if (cleaned === canonical || aliases.some((a) => cleaned.includes(a))) {
+    if (cleaned === canonical || aliases.some((a) => padded.includes(` ${a} `))) {
       return canonical;
     }
   }
@@ -132,6 +133,7 @@ const VPN_DATACENTER_PATTERNS = [
   "akamai",
   "cdn77",
   "datapacket",
+  "constant company",
 ];
 
 export function isDatacenterIsp(ispKey) {

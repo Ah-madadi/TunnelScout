@@ -903,6 +903,16 @@ def test_telemetry_client_allows_zero_run_stop_reason(tmp_path):
     assert client.sent_late_geo is False
 
 
+def test_normalize_isp_key_uses_word_boundaries():
+    from tunnelscout.core.telemetry import normalize_isp_key
+
+    assert normalize_isp_key("Tose'h Fanavari Ertebabat Pasargad Arian Co. PJS") != "fanava"
+    assert normalize_isp_key("Fanava Group") == "fanava"
+    assert normalize_isp_key("Iran Cell Service and Communication Company") == "irancell"
+    assert normalize_isp_key("Shatel Mobile") == "shatel_mobile"
+    assert normalize_isp_key("Aria Shatel PJSC") == "shatel"
+
+
 def test_ensure_disconnected_skips_firewall_off_and_polls_fast(monkeypatch):
     from tunnelscout.backends.windscribe_cli import WindscribeCliBackend
 

@@ -843,9 +843,12 @@ for (const entry of schemaStore.values()) {
     assert.ok(entry.metadata.adv, "adv must stay intact alongside round-2 d.x fields");
   }
 }
-for (const cdn of ["fastly inc", "cloudflare", "g core labs", "akamai", "cdn77", "datapacket"]) {
+for (const cdn of ["fastly inc", "cloudflare", "g core labs", "akamai", "cdn77", "datapacket", "the constant company llc", "hetzner online gmbh"]) {
   assert.equal(isDatacenterIsp(cdn), true, `expected datacenter filter for ${cdn}`);
 }
+assert.notEqual(normalizeIspKey("Tose'h Fanavari Ertebabat Pasargad Arian Co. PJS"), "fanava");
+assert.equal(normalizeIspKey("Fanava Group"), "fanava");
+assert.equal(normalizeIspKey("Iran Cell Service and Communication Company"), "irancell");
 
 console.log("selftest ok");
 console.log(summary);

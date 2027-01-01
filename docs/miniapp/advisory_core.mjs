@@ -146,6 +146,7 @@ const VPN_DATACENTER_PATTERNS = [
   "akamai",
   "cdn77",
   "datapacket",
+  "constant company",
 ];
 
 export const I18N = {
@@ -334,10 +335,11 @@ export function normalizeIspKey(rawIsp) {
     .replace(/\s+/g, " ")
     .trim();
   if (!cleaned) return "";
+  const padded = ` ${cleaned} `;
   for (const canonical of ISP_ALIAS_ORDER) {
     const entry = ISP_BY_KEY.get(canonical);
     if (!entry) continue;
-    if (cleaned === canonical || entry.aliases.some((a) => cleaned.includes(a))) {
+    if (cleaned === canonical || entry.aliases.some((a) => padded.includes(` ${a} `))) {
       return canonical;
     }
   }
