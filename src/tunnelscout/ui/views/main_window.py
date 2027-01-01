@@ -195,6 +195,13 @@ class MainWindow(QMainWindow):
         self._last_update_check_ts = 0.0
         self._last_update_unreachable = False
         self._notified_tray_update_key = ""
+        self._startup_run_orphaned = bool(config_data.get("run_in_progress", False))
+        if self._startup_run_orphaned:
+            config_data["run_in_progress"] = False
+            try:
+                self.config_mgr.save(config_data)
+            except Exception:
+                pass
         self._is_simulated_update = False
         self._sim_timer: QTimer | None = None
         self._coarse_isp: dict[str, str] = {"country": "", "city": "", "isp": "", "asn": ""}
@@ -726,6 +733,7 @@ class MainWindow(QMainWindow):
         self.runner.stop()
         self.runner.cleanup()
         self.tray.stop()
+        self.config_data["run_in_progress"] = False
         self.save_all_config()
         self.db.close()
 
@@ -1138,6 +1146,8 @@ class MainWindow(QMainWindow):
 
         log_off = self._snapshot_log_offset()
         if self.runner.start(plan, opts):
+            self.config_data["run_in_progress"] = True
+            self.save_all_config()
             self._active_log_offset = log_off
             self._active_run_timeout_s = int(opts.get("timeout") or 25)
             self._active_run_started_ts = time.monotonic()
@@ -1456,6 +1466,9 @@ class MainWindow(QMainWindow):
 
         self._update_scope_preview()
         self._refresh_hero_and_insights()
+        if self.config_data.get("run_in_progress"):
+            self.config_data["run_in_progress"] = False
+            self.save_all_config()
         extra_data: dict[str, Any] = {"ok": ok, "fail": fail, "kept": bool(kept_connection), "mode": job_mode}
         if self.runner.last_detected_free is not None:
             extra_data["free"] = bool(self.runner.last_detected_free)
@@ -1468,6 +1481,18 @@ class MainWindow(QMainWindow):
         qc_errs = {k: int(v) for k, v in (getattr(self.runner, "last_qc_errors", None) or {}).items() if int(v or 0) > 0}
         if qc_errs:
             extra_data["qc_err"] = qc_errs
+        run_scope = getattr(self.runner, "last_scope", None) or {}
+        if int(run_scope.get("tests") or 0) > 0:
+            extra_data["scope"] = {"loc": int(run_scope.get("loc") or 0), "tests": int(run_scope["tests"])}
+        if kept_connection and kept_route:
+            qual: dict[str, Any] = {}
+            if kept_route.get("speed_mbps") is not None:
+                qual["mbps"] = round(float(kept_route["speed_mbps"]), 2)
+            kept_ttfb = getattr(self.runner, "last_kept_ttfb_ms", None)
+            if kept_ttfb is not None:
+                qual["ttfb_ms"] = round(float(kept_ttfb), 1)
+            if qual:
+                extra_data["quality"] = qual
         self.telemetry.send_async(
             event=job_event,
             client_id=self.config_data.get("install_id", ""),
@@ -2410,18 +2435,28 @@ class MainWindow(QMainWindow):
 
                 self._async.post(_apply_adv)
 
+            upd_status = ""
             rel_res = self._run_guarded_update_check()
             if rel_res is not None:
                 rel, reason = rel_res
                 if reason == "newer" and rel:
+                    upd_status = str(rel.get("tag_name") or "").lstrip("v")[:24]
                     self._async.post(lambda r=rel: self._handle_discovered_update(r))
+                elif reason == "unreachable":
+                    upd_status = "fail"
 
-            session_extra = {"free": bool(self.runner.last_detected_free)} if self.runner.last_detected_free is not None else None
+            session_extra: dict[str, Any] = {}
+            if self.runner.last_detected_free is not None:
+                session_extra["free"] = bool(self.runner.last_detected_free)
+            if upd_status:
+                session_extra["upd"] = upd_status
+            if self._startup_run_orphaned:
+                session_extra["last_run_orphaned"] = True
             self.telemetry.send_async(
                 event="session",
                 client_id=install_id,
                 isp_info=isp_info if verified else {"country": "", "city": "", "isp": "", "asn": ""},
-                extra=session_extra,
+                extra=session_extra or None,
                 opted_in=diag_opt_in,
             )
 

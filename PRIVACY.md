@@ -45,7 +45,7 @@ TunnelScout includes optional diagnostics and anonymous telemetry (`POST https:/
   - The random anonymous `client_id` (`.install_id`).
   - Approximate network metadata detected for ISP grouping (`country`, `city`, `isp`, `asn`).
   - Aggregate `route_yields` (per `protocol:port` attempt/success counts) and a sanitized excerpt of recent `tunnelscout.log` lines (stripped of sensitive tokens/paths/IPs via `sanitize_report_text`).
-  - Optional metadata (`extra`: run summary counters `ok`/`fail`/`kept`/`skipped`, `mode`, `stop_reason`, categorical quality-check error counts `qc_err`, Free/Pro flag `free`, one-time `late_geo` marker when ISP resolves after launch, or message text you explicitly type in the Feedback dialog).
+  - Optional metadata (`extra`: run summary counters `ok`/`fail`/`kept`/`skipped`, `scope` `{loc, tests}`, kept-route `quality` `{mbps, ttfb_ms}`, `mode`, `stop_reason`, categorical quality-check error counts `qc_err`, Free/Pro flag `free`, update check status `upd`, `last_run_orphaned` crash/interruption flag, one-time `late_geo` marker when ISP resolves after launch, or message text you explicitly type in the Feedback dialog).
 - **No Windscribe credentials collected:** TunnelScout never reads, stores, or transmits your Windscribe username, password, or session cookies.
 - **Public advisory aggregation:** The public `GET /advisory` endpoint publishes only k-anonymous, aggregated `ISP + protocol:port` rankings. It never publishes your `client_id`, OS username, local paths, or feedback text. (The optional Telegram Mini-App view shows server node names, ping, and distinct-user counts only inside authenticated Telegram sessions verified via `X-Telegram-Init-Data`.)
 

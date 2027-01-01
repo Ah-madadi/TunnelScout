@@ -783,6 +783,8 @@ await call(
       stop_reason: "disconnect_failed",
       skipped: 2,
       qc_err: { dns: 1, speed_low: 2, timeout: 0, bogus: 9 },
+      scope: { loc: 46, tests: 48 },
+      quality: { mbps: 4.126, ttfb_ms: 215.44 },
     },
     log_excerpt: serverLogSample,
   })),
@@ -796,27 +798,50 @@ await call(
     isp: "Rightel",
     route_yields: {},
     log_excerpt: "",
-    extra: { free: false, late_geo: true, skipped: 0, stop_reason: "invalid_enum", qc_err: { timeout: 0 } },
+    extra: { free: false, late_geo: true, upd: "v2.0.10", last_run_orphaned: true, skipped: 0, stop_reason: "invalid_enum", qc_err: { timeout: 0 } },
+  })),
+  schemaEnv,
+);
+await call(
+  post(JSON.stringify({
+    ...sample,
+    client_id: "ts-schema-3",
+    event: "session",
+    isp: "MCI",
+    route_yields: {},
+    log_excerpt: "",
+    extra: { upd: "not-a-version", scope: { loc: 0, tests: 0 }, quality: { mbps: -1 } },
   })),
   schemaEnv,
 );
 await Promise.all(pending.splice(0));
 
 const schemaEvents = await (await getEvents("?days=7", "Bearer s3cret", schemaEnv)).json();
-assert.equal(schemaEvents.count, 2);
+assert.equal(schemaEvents.count, 3);
 const lateGeoEv = schemaEvents.events.find((e) => e.client === "ts-schema-2");
+const badEv = schemaEvents.events.find((e) => e.client === "ts-schema-3");
 const runEv = schemaEvents.events.find((e) => e.client === "ts-schema-1");
 assert.equal(runEv.extra.stop_reason, "disconnect_failed");
 assert.equal(runEv.extra.skipped, 2);
 assert.deepEqual(runEv.extra.qc_err, { dns: 1, speed_low: 2 });
+assert.deepEqual(runEv.extra.scope, { loc: 46, tests: 48 });
+assert.deepEqual(runEv.extra.quality, { mbps: 4.13, ttfb_ms: 215.4 });
 assert.equal(lateGeoEv.extra.late_geo, true);
 assert.equal(lateGeoEv.extra.free, false);
+assert.equal(lateGeoEv.extra.upd, "2.0.10");
+assert.equal(lateGeoEv.extra.last_run_orphaned, true);
 assert.equal(lateGeoEv.extra.skipped, undefined, "zero skipped must be omitted");
 assert.equal(lateGeoEv.extra.stop_reason, undefined, "invalid stop_reason must be omitted");
 assert.equal(lateGeoEv.extra.qc_err, undefined, "empty qc_err must be omitted");
+assert.equal(badEv.extra.upd, undefined, "invalid upd must be omitted");
+assert.equal(badEv.extra.scope, undefined, "empty scope must be omitted");
+assert.equal(badEv.extra.quality, undefined, "invalid quality must be omitted");
 for (const entry of schemaStore.values()) {
   const bytes = new TextEncoder().encode(JSON.stringify(entry.metadata)).length;
   assert.ok(bytes <= 950, `metadata exceeded 950 bytes: ${bytes}`);
+  if (entry.metadata.client === "ts-schema-1") {
+    assert.ok(entry.metadata.adv, "adv must stay intact alongside round-2 d.x fields");
+  }
 }
 for (const cdn of ["fastly inc", "cloudflare", "g core labs", "akamai", "cdn77", "datapacket"]) {
   assert.equal(isDatacenterIsp(cdn), true, `expected datacenter filter for ${cdn}`);

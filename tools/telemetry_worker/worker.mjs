@@ -572,6 +572,30 @@ function cleanStopReason(value) {
   return STOP_REASONS.has(v) ? v : "";
 }
 
+function cleanUpd(value) {
+  const v = asLine(value, 24).replace(/^v/i, "");
+  if (v === "fail") return "fail";
+  return /^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/.test(v) ? v : "";
+}
+
+function cleanScope(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const loc = asCount(value.loc ?? value.locations);
+  const tests = asCount(value.tests);
+  if (tests <= 0 && loc <= 0) return null;
+  return { loc, tests };
+}
+
+function cleanQuality(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const out = {};
+  const mbps = Number(value.mbps);
+  if (Number.isFinite(mbps) && mbps >= 0 && mbps < 100000) out.mbps = Math.round(mbps * 100) / 100;
+  const ttfb = Number(value.ttfb_ms);
+  if (Number.isFinite(ttfb) && ttfb >= 0 && ttfb < 600000) out.ttfb_ms = Math.round(ttfb * 10) / 10;
+  return Object.keys(out).length ? out : null;
+}
+
 export function routeRows(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return [];
   return Object.entries(value)
@@ -603,6 +627,13 @@ export function cleanPayload(raw) {
   const qcErr = cleanQcErr(extra.qc_err);
   if (qcErr) cleanedExtra.qc_err = qcErr;
   if (extra.late_geo === true) cleanedExtra.late_geo = true;
+  const upd = cleanUpd(extra.upd);
+  if (upd) cleanedExtra.upd = upd;
+  const scope = cleanScope(extra.scope);
+  if (scope) cleanedExtra.scope = scope;
+  if (extra.last_run_orphaned === true) cleanedExtra.last_run_orphaned = true;
+  const quality = cleanQuality(extra.quality);
+  if (quality) cleanedExtra.quality = quality;
   if (!Object.keys(cleanedExtra).length) {
     for (const [key, value] of Object.entries(extra).slice(0, 8)) {
       cleanedExtra[asLine(key, 40)] = asLine(value, 200);
@@ -698,6 +729,13 @@ export function buildAdvisoryMetadata(rec) {
       const qcErr = cleanQcErr(ex.qc_err);
       if (qcErr) dx.qc_err = qcErr;
       if (ex.late_geo === true) dx.late_geo = true;
+      const upd = cleanUpd(ex.upd);
+      if (upd) dx.upd = upd;
+      const scope = cleanScope(ex.scope);
+      if (scope) dx.scope = scope;
+      if (ex.last_run_orphaned === true) dx.last_run_orphaned = true;
+      const quality = cleanQuality(ex.quality);
+      if (quality) dx.quality = quality;
       if (Object.keys(dx).length) d.x = dx;
     }
     const withDigest = { ...meta, d };

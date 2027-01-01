@@ -21,7 +21,7 @@ also kept in KV for 90 days so the weekly digest can be built without reading th
 | `client_id` | string | anonymous install id from `config.json`; optional, 64 chars |
 | `route_yields` | object | up to 12 entries of `{tried, connected, ok}` |
 | `log_excerpt` | string | capped at 8000 chars server-side; sent as a document, never in the message |
-| `extra` | object | `{ok, fail, kept, mode, free, stop_reason, skipped, qc_err, late_geo}`, `{error}` (tk_error), or `{message, contact}` (feedback); optional fields omitted when empty/zero |
+| `extra` | object | `{ok, fail, kept, mode, free, stop_reason, skipped, qc_err, scope, quality, upd, last_run_orphaned, late_geo}`, `{error}` (tk_error), or `{message, contact}` (feedback); optional fields omitted when empty/zero |
 
 Responses: `200 {ok, message_id, document_id}`, `400` bad JSON, `403` unknown app, `405` GET,
 `413` body too large, `415` wrong content type, `500` secrets missing, `502` Telegram rejected.

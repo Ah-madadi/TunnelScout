@@ -35,4 +35,17 @@ codesign --force --deep --sign - "$STAGE/TunnelScout.app"
 
 ln -s /Applications "$STAGE/Applications"
 
-hdiutil create -volname "TunnelScout" -srcfolder "$STAGE" -ov -format ULMO "$OUT_DMG"
+# Retry hdiutil create to absorb transient macOS runner "Resource busy" flakes.
+for attempt in 1 2 3 4; do
+  if hdiutil create -volname "TunnelScout" -srcfolder "$STAGE" -ov -format ULMO "$OUT_DMG"; then
+    break
+  fi
+  if [ "$attempt" -eq 4 ]; then
+    echo "hdiutil create failed after ${attempt} attempts" >&2
+    exit 1
+  fi
+  sleep_s=$((attempt * 5))
+  echo "hdiutil create failed (attempt ${attempt}/4); retrying in ${sleep_s}s..." >&2
+  rm -f "$OUT_DMG"
+  sleep "$sleep_s"
+done

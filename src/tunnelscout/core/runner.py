@@ -62,6 +62,8 @@ class TestRunner:
         self.last_stop_reason: str = "done"
         self.last_skipped_disconnect: int = 0
         self.last_qc_errors: dict[str, int] = {}
+        self.last_scope: dict[str, int] = {}
+        self.last_kept_ttfb_ms: float | None = None
         self._docker_pool: ParallelDockerPool | None = None
 
     def _log(self, msg: str, tag: str = "INFO") -> None:
@@ -423,6 +425,8 @@ class TestRunner:
         self.last_stop_reason = "done"
         self.last_skipped_disconnect = 0
         self.last_qc_errors = {}
+        self.last_scope = {}
+        self.last_kept_ttfb_ms = None
         quality_gate_active = bool(opts.get("quality_check"))
         slow_rejects = 0
         net_fp = str(opts.get("net_fp", ""))
@@ -439,7 +443,7 @@ class TestRunner:
                 return
 
             total = len(tasks)
-            self._log(f"Queued {len(locations)} locations, {total} tests", "HEADER")
+            self.last_scope = {"loc": len(locations), "tests": total}
 
             skip_paid = False
             free_acc: bool | None = None
@@ -455,6 +459,7 @@ class TestRunner:
 
             probe_candidates = opts.get("probe_candidates") or []
             if probe_candidates:
+                self._log(f"Queued {len(locations)} locations, {total} tests", "HEADER")
                 seen_c: set[tuple[str, int]] = set()
                 combos: list[tuple[str, int]] = []
                 for _l, p, port in tasks:
@@ -479,6 +484,19 @@ class TestRunner:
                     )
                 batches = [[(cand, proto, port) for proto, port in combos] for cand in probe_candidates]
             else:
+                if skip_paid:
+                    free_tasks = [t for t in tasks if t[0].get("is_free")]
+                    if free_tasks:
+                        free_locs = {self._loc_key(t[0]) for t in free_tasks}
+                        self._log(
+                            f"Queued {len(free_locs)} free locations, {len(free_tasks)} tests "
+                            f"(filtered from {len(locations)} locations, {total} tests)",
+                            "HEADER",
+                        )
+                    else:
+                        self._log(f"Queued {len(locations)} locations, {total} tests", "HEADER")
+                else:
+                    self._log(f"Queued {len(locations)} locations, {total} tests", "HEADER")
                 batches = [tasks]
 
             for b_idx, batch_tasks in enumerate(batches):
@@ -700,7 +718,7 @@ class TestRunner:
                         break
 
                     connected, duration = res.connected, res.duration
-                    ping_avg = loss = speed_mbps = None
+                    ping_avg = loss = speed_mbps = ttfb_ms = None
                     quality_ok = True
                     carried = False
                     status_str = "FAILURE"
@@ -832,6 +850,7 @@ class TestRunner:
                         if self.stop_event.is_set():
                             kept_connection = f"{self._loc_name(city, node)} · {route_str}"
                             kept_route = row
+                            self.last_kept_ttfb_ms = round(float(ttfb_ms), 1) if ttfb_ms is not None else None
                             self._log(f"Stopped while connected; staying on {kept_connection}.", "SUCCESS")
                             aborted = True
                             break
@@ -842,6 +861,7 @@ class TestRunner:
                             elif quality_ok:
                                 kept_connection = f"{self._loc_name(city, node)} · {route_str}"
                                 kept_route = row
+                                self.last_kept_ttfb_ms = round(float(ttfb_ms), 1) if ttfb_ms is not None else None
                                 label = "Smart Probe" if (is_probe and free_acc is True and not opts.get("stop_on_success")) else "Stop on success"
                                 self._log(f"{label}: staying connected to {kept_connection}.", "SUCCESS")
                                 aborted = True

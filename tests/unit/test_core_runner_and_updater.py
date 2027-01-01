@@ -841,7 +841,56 @@ def test_quality_dns_error_retries_and_runner_keeps_ping_healthy_route(tmp_path,
     assert kept_route is not None and kept_route["status"] == "SUCCESS"
     assert ok == 1 and fail == 0
     assert runner.last_qc_errors == {"dns": 1}
+    assert runner.last_scope == {"loc": 1, "tests": 1}
     assert any("DNS not ready" in m or "DNS lookup failed" in m for m, _t in events.logs)
+
+
+def test_runner_records_kept_ttfb_and_filters_free_queued_log(tmp_path):
+    class _MixedFreeBackend(_StubBackend):
+        def detect_free_account(self):
+            return True
+
+    db = DatabaseManager(tmp_path / "qt.db", tmp_path / "rep")
+    loc_mgr = LocationManager(tmp_path / "loc.json")
+    events = _CaptureEvents()
+    backend = _MixedFreeBackend()
+    runner = TestRunner(
+        backend,
+        db,
+        loc_mgr,
+        events,
+        pinger=_StubPinger(),
+        quality_fn=lambda stop_check=None: {"ok": True, "mbps": 3.5, "ttfb_ms": 184.2, "error": ""},
+    )
+    opts = {
+        "routes": [
+            {"city": "Athens", "node": "Odeon", "country": "Greece", "proto": "stealth", "port": 443, "is_free": False},
+            {"city": "Frankfurt", "node": "Castle", "country": "Germany", "proto": "stealth", "port": 443, "is_free": True},
+        ],
+        "keys": set(),
+        "scoped": False,
+        "resume": False,
+        "timeout": 5,
+        "settle": 0,
+        "ping_host": "1.1.1.1",
+        "ping_count": 2,
+        "random_cities": False,
+        "chaos_mode": False,
+        "stop_on_success": True,
+        "quality_check": True,
+        "min_speed_mbps": 0.5,
+        "minimize_windscribe": False,
+        "parallel_workers": 1,
+        "profile_name": "Manual",
+        "quick_find": True,
+        "net_fp": "v2:qt",
+    }
+    runner._run({}, opts)
+    db.close()
+
+    assert runner.last_scope == {"loc": 2, "tests": 2}
+    assert runner.last_kept_ttfb_ms == 184.2
+    assert any("Queued 1 free locations, 1 tests (filtered from 2 locations, 2 tests)" in m for m, _t in events.logs)
 
 
 def test_telemetry_client_allows_zero_run_stop_reason(tmp_path):

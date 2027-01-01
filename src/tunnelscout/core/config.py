@@ -260,6 +260,7 @@ class ConfigManager:
             "diagnostics_opt_in": True,
             "diagnostics_prompted": False,
             "install_id": "",
+            "run_in_progress": False,
             "defaults_version": DEFAULTS_VERSION,
         }
 
