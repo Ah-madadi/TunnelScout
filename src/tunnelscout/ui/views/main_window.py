@@ -1196,8 +1196,13 @@ class MainWindow(QMainWindow):
             self.locations,
             current_net_fp=self._current_net.net_fp,
         )
+        qf_locs = self.locations
+        if self.runner.last_detected_free is True:
+            free_only = [loc for loc in self.locations if loc.get("is_free")]
+            if free_only:
+                qf_locs = free_only
         routes = diag.build_diagonal_quick_routes(
-            self.locations, self.locations, combos, mix_tiers=True, history_routes=history
+            qf_locs, self.locations, combos, mix_tiers=True, history_routes=history
         )
         if not routes:
             self.show_toast(t("nothing_to_test"), "warn")
@@ -1207,7 +1212,7 @@ class MainWindow(QMainWindow):
             routes=routes,
             force_stop_on_success=True,
             overrides={
-                "timeout": 15,
+                "timeout": 18,
                 "ping_count": 4,
                 "chaos_mode": False,
                 "quick_find": True,
@@ -1232,7 +1237,7 @@ class MainWindow(QMainWindow):
             free_scope = [loc for loc in scope_pool if loc.get("is_free")]
             if free_scope:
                 scope_pool = free_scope
-        candidates = diag.pick_probe_locations(scope_pool, self.locations, max_candidates=3)
+        candidates = diag.pick_probe_locations(scope_pool, self.locations, max_candidates=3, randomize=True)
         if not candidates:
             self.show_toast(t("nothing_to_test"), "warn")
             return
@@ -1254,8 +1259,7 @@ class MainWindow(QMainWindow):
             if pair not in seen_p:
                 seen_p.add(pair)
                 combos.append(pair)
-        if self.runner.last_detected_free is True:
-            combos = diag.quick_probe_combos(combos, advisory_combos=advisory_pairs) or combos
+        combos = diag.quick_probe_combos(combos, advisory_combos=advisory_pairs) or combos
         all_routes = [
             {
                 "city": loc["city"],
@@ -1273,7 +1277,7 @@ class MainWindow(QMainWindow):
         self._start_job(
             routes=initial,
             force_stop_on_success=None,
-            overrides={"timeout": 12, "ping_count": 4, "advisory_combos": advisory_pairs},
+            overrides={"timeout": 18, "ping_count": 4, "advisory_combos": advisory_pairs},
             probe_candidates=candidates,
         )
 

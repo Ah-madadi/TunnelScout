@@ -368,12 +368,27 @@ def pick_probe_locations(
     scope_locs: list[dict[str, Any]],
     all_locs: list[dict[str, Any]],
     max_candidates: int = 3,
+    *,
+    randomize: bool = False,
+    rng: random.Random | None = None,
 ) -> list[dict[str, Any]]:
     pool = list(scope_locs or all_locs or [])
     if not pool:
         return []
     free_pool = sorted((loc for loc in pool if loc.get("is_free")), key=_probe_loc_sort_key)
     paid_pool = sorted((loc for loc in pool if not loc.get("is_free")), key=_probe_loc_sort_key)
+
+    if randomize:
+        rng_obj = rng or random
+        # Shuffle within each tier's top European/preferred hubs so users don't all hammer Frankfurt first.
+        def _shuffle_preferred(tier: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            top = [loc for loc in tier if _probe_loc_sort_key(loc) < (0, 10)]
+            rest = [loc for loc in tier if _probe_loc_sort_key(loc) >= (0, 10)]
+            rng_obj.shuffle(top)
+            return top + rest
+
+        free_pool = _shuffle_preferred(free_pool)
+        paid_pool = _shuffle_preferred(paid_pool)
 
     picked: list[dict[str, Any]] = []
     seen_countries: set[str] = set()

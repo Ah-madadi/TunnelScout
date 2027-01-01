@@ -125,6 +125,13 @@ def test_pick_probe_locations_prefers_europe_over_north_america():
     picked = diag.pick_probe_locations(locs, locs, max_candidates=3)
     assert [loc["country"] for loc in picked] == ["Germany", "United Kingdom", "Switzerland"]
 
+    import random as _rnd
+
+    picked_rand = diag.pick_probe_locations(locs, locs, max_candidates=3, randomize=True, rng=_rnd.Random(42))
+    assert len(picked_rand) == 3
+    assert len({loc["country"] for loc in picked_rand}) == 3
+    assert {loc["country"] for loc in picked_rand} == {"Germany", "United Kingdom", "Switzerland"}
+
 
 def test_telemetry_payload_skips_session_logs_and_slices_offsets(tmp_path):
     log_file = tmp_path / "tunnelscout.log"
