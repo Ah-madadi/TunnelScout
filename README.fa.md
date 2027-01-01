@@ -322,7 +322,7 @@ ruff check --select E4,E7,E9,F --ignore E741 src tests tools/route_yield.py tool
 
 ## مجوز
 
-این پروژه تحت مجوز **GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`)** منتشر شده است. متن کامل در فایل [LICENSE](LICENSE)، سیاست نام و لوگو در [TRADEMARK.md](TRADEMARK.md) و سیاست امضای کد در [docs/CODE_SIGNING_POLICY.md](docs/CODE_SIGNING_POLICY.md) قرار دارد.
+این پروژه تحت مجوز **GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`)** منتشر شده است. متن کامل در فایل [LICENSE](LICENSE)، سیاست نام و لوگو در [TRADEMARK.md](TRADEMARK.md)، سیاست حریم خصوصی در [PRIVACY.md](PRIVACY.md) و سیاست امضای کد در [docs/CODE_SIGNING_POLICY.md](docs/CODE_SIGNING_POLICY.md) قرار دارد.
 
 باینری‌های فعلی هنوز **امضانشده** هستند (همیشه فایل دانلودی را با `SHA256SUMS.txt` بررسی کنید). پس از رشد بیشتر شناخته‌شدگی پروژه، درخواست امضای کد رایگان از [SignPath Foundation](https://signpath.org/) (از طریق [SignPath.io](https://about.signpath.io/)) دوباره ثبت خواهد شد؛ مرحلهٔ اختیاری امضا از قبل پشت متغیر `ENABLE_SIGNPATH` در workflow آماده است (جزئیات در [docs/DISTRIBUTION_AND_SIGNING.md](docs/DISTRIBUTION_AND_SIGNING.md)).
 

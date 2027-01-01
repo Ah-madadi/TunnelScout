@@ -41,10 +41,15 @@ def test_winget_manifests_match_inno_and_version():
     expected_code = f"{{{iss_match.group(1)}}}_is1"
 
     assert f"PackageVersion: {version}" in version_yml
+    assert "ManifestVersion: 1.28.0" in version_yml
+    assert "ManifestVersion: 1.28.0" in installer_yml
+    assert "ManifestVersion: 1.28.0" in locale_yml
     assert f"ProductCode: '{expected_code}'" in installer_yml
     sha_match = re.search(r"InstallerSha256:\s*([A-F0-9]{64})", installer_yml)
     assert sha_match is not None
     assert "License: AGPL-3.0-or-later" in locale_yml
+    assert "PrivacyUrl: https://github.com/Ah-madadi/TunnelScout/blob/main/PRIVACY.md" in locale_yml
+    assert (ROOT / "PRIVACY.md").is_file()
 
 
 def test_homebrew_cask_and_aur_consistency():

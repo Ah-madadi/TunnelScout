@@ -22,6 +22,8 @@ PKG_ID = "Ah-madadi.TunnelScout"
 PUBLISHER = "Amir Hossein Madadi"
 LICENSE_SPDX = "AGPL-3.0-or-later"
 SHORT_DESC = "Find the Windscribe servers, protocols, and speeds that actually work on your network."
+WINGET_SCHEMA_VERSION = "1.28.0"
+PRIVACY_URL = f"{REPO_URL}/blob/main/PRIVACY.md"
 
 ARCH_DEPENDS = (
     "glibc",
@@ -74,20 +76,20 @@ def parse_checksums(path: Path) -> dict[str, str]:
 
 def render_winget_version(version: str) -> str:
     return (
-        "# yaml-language-server: $schema=https://aka.ms/winget-manifest.version.1.10.0.schema.json\n"
+        f"# yaml-language-server: $schema=https://aka.ms/winget-manifest.version.{WINGET_SCHEMA_VERSION}.schema.json\n"
         "\n"
         f"PackageIdentifier: {PKG_ID}\n"
         f"PackageVersion: {version}\n"
         "DefaultLocale: en-US\n"
         "ManifestType: version\n"
-        "ManifestVersion: 1.10.0\n"
+        f"ManifestVersion: {WINGET_SCHEMA_VERSION}\n"
     )
 
 
 def render_winget_installer(version: str, sha256_win: str, product_code: str) -> str:
     url = f"{REPO_URL}/releases/download/v{version}/TunnelScout-Setup-windows-x64.exe"
     return (
-        "# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json\n"
+        f"# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.{WINGET_SCHEMA_VERSION}.schema.json\n"
         "\n"
         f"PackageIdentifier: {PKG_ID}\n"
         f"PackageVersion: {version}\n"
@@ -104,13 +106,13 @@ def render_winget_installer(version: str, sha256_win: str, product_code: str) ->
         f"    InstallerUrl: {url}\n"
         f"    InstallerSha256: {sha256_win.upper()}\n"
         "ManifestType: installer\n"
-        "ManifestVersion: 1.10.0\n"
+        f"ManifestVersion: {WINGET_SCHEMA_VERSION}\n"
     )
 
 
 def render_winget_locale(version: str) -> str:
     return (
-        "# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json\n"
+        f"# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.{WINGET_SCHEMA_VERSION}.schema.json\n"
         "\n"
         f"PackageIdentifier: {PKG_ID}\n"
         f"PackageVersion: {version}\n"
@@ -118,6 +120,7 @@ def render_winget_locale(version: str) -> str:
         f"Publisher: {PUBLISHER}\n"
         f"PublisherUrl: {REPO_URL}\n"
         f"PublisherSupportUrl: {REPO_URL}/issues\n"
+        f"PrivacyUrl: {PRIVACY_URL}\n"
         f"Author: {PUBLISHER}\n"
         "PackageName: TunnelScout\n"
         f"PackageUrl: {REPO_URL}\n"
@@ -139,7 +142,7 @@ def render_winget_locale(version: str) -> str:
         "  - tunnel\n"
         f"ReleaseNotesUrl: {REPO_URL}/releases/tag/v{version}\n"
         "ManifestType: defaultLocale\n"
-        "ManifestVersion: 1.10.0\n"
+        f"ManifestVersion: {WINGET_SCHEMA_VERSION}\n"
     )
 
 

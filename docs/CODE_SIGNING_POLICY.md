@@ -25,10 +25,12 @@
 
 ## Privacy Policy
 
-- TunnelScout sends **no personal data** to networked systems automatically. On launch, it performs two **read-only, non-identifying** background requests that fail gracefully offline:
+See the full public privacy policy at [PRIVACY.md](../PRIVACY.md).
+
+- TunnelScout sends **no personal data** or Windscribe credentials automatically. On launch, it performs two **read-only, non-identifying** background requests that fail gracefully offline:
   1. Checking `https://api.github.com/repos/Ah-madadi/TunnelScout/releases/latest` for newer releases (and downloading SHA-256 verified updates only when available/initiated).
   2. Fetching public, k-anonymous aggregate `protocol:port` rankings from `GET /advisory` (never sending server names, local paths, or user identifiers).
-- Optional diagnostics, error reports, feedback, and anonymized ISP route yields (`POST /telemetry`) are strictly **opt-in**, strip local usernames, filesystem paths, server names, and IP addresses, and are never transmitted without explicit user consent.
+- Optional diagnostics, error reports, feedback, and anonymized ISP route yields (`POST /telemetry`) are controlled by the `diagnostics_opt_in` setting (prompted on first setup and toggleable anytime in **Settings**), strip sensitive tokens/paths/IPs via `sanitize_report_text`, and never collect Windscribe credentials.
 - Network checks performed during benchmarking operate solely through the user's locally installed `windscribe-cli` client and standard HTTPS reachability/throughput probes.
 - **Third-party prerequisite (`windscribe-cli`):** TunnelScout requires the user's own installation of the official Windscribe desktop app/CLI, which is not bundled with TunnelScout and is governed by Windscribe Limited's own terms and privacy policy.
 - No telemetry SDKs, advertising trackers, or hidden background services are bundled.

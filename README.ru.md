@@ -301,7 +301,7 @@ ruff check --select E4,E7,E9,F --ignore E741 src tests tools/route_yield.py tool
 
 ## Лицензия
 
-Проект распространяется по лицензии **GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`)**. Полный текст — в файле [LICENSE](LICENSE), правила использования имени и логотипа — в [TRADEMARK.md](TRADEMARK.md), политика подписи кода — в [docs/CODE_SIGNING_POLICY.md](docs/CODE_SIGNING_POLICY.md).
+Проект распространяется по лицензии **GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`)**. Полный текст — в файле [LICENSE](LICENSE), правила использования имени и логотипа — в [TRADEMARK.md](TRADEMARK.md), политика конфиденциальности — в [PRIVACY.md](PRIVACY.md), политика подписи кода — в [docs/CODE_SIGNING_POLICY.md](docs/CODE_SIGNING_POLICY.md).
 
 Готовые бинарники пока **не подписаны** (проверяйте хеши по `SHA256SUMS.txt`). Повторная подача заявки в [SignPath Foundation](https://signpath.org/) ([SignPath.io](https://about.signpath.io/)) планируется после роста аудитории проекта; подробности — в [docs/DISTRIBUTION_AND_SIGNING.md](docs/DISTRIBUTION_AND_SIGNING.md).
 

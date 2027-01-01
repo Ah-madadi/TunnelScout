@@ -325,7 +325,7 @@ Release binaries are currently **unsigned** (always verify downloads with `SHA25
 
 ## License
 
-Released under the **GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`)**. See [LICENSE](LICENSE) for full license terms and [TRADEMARK.md](TRADEMARK.md) for name and logo usage rules.
+Released under the **GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`)**. See [LICENSE](LICENSE) for full license terms, [TRADEMARK.md](TRADEMARK.md) for name and logo usage rules, and [PRIVACY.md](PRIVACY.md) for our privacy policy.
 
 ## Disclaimer
 
