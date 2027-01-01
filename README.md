@@ -15,7 +15,7 @@
 
 ---
 
-TunnelScout **v2.0.12** is a **PySide6 (Qt6)** desktop app that drives the official **Windscribe CLI** for you. It works through every server, protocol and port you pick, connects to each one, measures ping, packet loss and real HTTPS throughput through the tunnel, and ranks the combinations that work best. It is built for networks where VPNs are filtered or throttled and you would otherwise have to test routes by hand.
+TunnelScout **v2.0.13** is a **PySide6 (Qt6)** desktop app that drives the official **Windscribe CLI** for you. It works through every server, protocol and port you pick, connects to each one, measures ping, packet loss and real HTTPS throughput through the tunnel, and ranks the combinations that work best. It is built for networks where VPNs are filtered or throttled and you would otherwise have to test routes by hand.
 
 <p align="center">
   <img src="docs/screenshots/overview-velvet.png" alt="TunnelScout 2.0 in the Velvet theme" width="880">
@@ -60,7 +60,13 @@ TunnelScout **v2.0.12** is a **PySide6 (Qt6)** desktop app that drives the offic
 
 ## Features
 
-**New in 2.0.1 – 2.0.12:**
+**New in 2.0.1 – 2.0.13:**
+
+- **Linux CA bundle SSL fix & non-fatal SSL quality checks (`v2.0.13`)** – shares
+  `build_ssl_context()` across `network.py`, `telemetry.py`, `locations.py`, and `updater.py` so
+  HTTPS quality probes, ISP lookup, server list refreshes, and update checks find system CA
+  bundles on Debian/Ubuntu, Fedora/RHEL, and Arch/CachyOS. Keeps ping-healthy routes on SSL verify
+  errors (`SSL N/A`, tracked as `qc_err.ssl`).
 
 - **`Smart Probe` & `Quick Find` tuning, live proto sync & startup guard (`v2.0.12`)** – raises
   `Smart Probe`/`Quick Find` connect timeouts to `18s`, rotates preferred European probe hubs, caps
@@ -191,7 +197,7 @@ Download from [GitHub Releases](https://github.com/Ah-madadi/TunnelScout/release
   ```bash
   brew install --cask Ah-madadi/tap/tunnelscout
   ```
-- **Windows (Winget) & Arch Linux (AUR):** up-to-date manifests for `v2.0.12` are maintained in `packaging/winget/` and `packaging/aur/` (Winget submission PR is under review; AUR upload awaits new-account registration reopening).
+- **Windows (Winget) & Arch Linux (AUR):** up-to-date manifests for `v2.0.13` are maintained in `packaging/winget/` and `packaging/aur/` (Winget submission PR is under review; AUR upload awaits new-account registration reopening).
 
 ### Option 3 — Run from source
 

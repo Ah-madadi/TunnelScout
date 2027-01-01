@@ -1,6 +1,6 @@
 # Maintainer: Amir Hossein Madadi <https://github.com/Ah-madadi/TunnelScout>
 pkgname=tunnelscout-bin
-pkgver=2.0.12
+pkgver=2.0.13
 pkgrel=1
 pkgdesc="Find the Windscribe servers, protocols, and speeds that actually work on your network."
 arch=('x86_64' 'aarch64')
@@ -13,8 +13,8 @@ conflicts=('tunnelscout')
 options=('!strip')
 source_x86_64=("https://github.com/Ah-madadi/TunnelScout/releases/download/v${pkgver}/TunnelScout-linux-x64.deb")
 source_aarch64=("https://github.com/Ah-madadi/TunnelScout/releases/download/v${pkgver}/TunnelScout-linux-arm64.deb")
-sha256sums_x86_64=('d3ee4963873b8ef696d2961ded2a5ab825c935c6c5e97828e89866ba1ad3c331')
-sha256sums_aarch64=('4f6fbb1c76103d9c3e3f574424a3ab2f96fcc1dc34f0c6f77da1666ad47cc3aa')
+sha256sums_x86_64=('cfdefc69f5fa4902b0b9fe3ced8a6ce063138a42a9c34981637a3b55659fab43')
+sha256sums_aarch64=('aa0c6b0a2f53fb07fb3477ff81ba3e2e5300dfdc0f428c578f365011ab6ac0a7')
 
 package() {
   local data_tar
