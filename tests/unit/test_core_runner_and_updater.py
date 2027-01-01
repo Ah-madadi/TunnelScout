@@ -93,9 +93,10 @@ class _StubBackend(VpnBackend):
 class _CaptureEvents(RunnerEvents):
     def __init__(self) -> None:
         self.results = []
+        self.logs = []
         self.finished = None
 
-    def on_log(self, msg, tag="INFO"): pass
+    def on_log(self, msg, tag="INFO"): self.logs.append((msg, tag))
     def on_phase(self, idx, state, secs=None, label=None): pass
     def on_begin_test(self, idx, total, executed, city, node, country, route): pass
     def on_ping(self, result): pass
@@ -645,6 +646,137 @@ def test_runner_smart_probe_caps_free_account_to_quick_probe_combos(tmp_path):
     assert len(backend.attempts) == len(diag.QUICK_PROBE_COMBOS)
     assert all(target == "Castle" for target, _p, _port in backend.attempts)
     assert [(p, port) for _t, p, port in backend.attempts] == list(diag.QUICK_PROBE_COMBOS)
+
+
+def test_runner_aborts_after_consecutive_disconnect_failures(tmp_path):
+    class _StuckDisconnectBackend(_StubBackend):
+        def __init__(self) -> None:
+            super().__init__()
+            self.recover_calls = 0
+
+        def ensure_disconnected(self, stop_check):
+            self.disconnected_calls += 1
+            return False
+
+        def engine_is_hung(self):
+            return False
+
+        def recover_engine(self, stop_check, wait_seconds=60):
+            self.recover_calls += 1
+            return False
+
+    db = DatabaseManager(tmp_path / "sd.db", tmp_path / "rep")
+    loc_mgr = LocationManager(tmp_path / "loc.json")
+    events = _CaptureEvents()
+    backend = _StuckDisconnectBackend()
+    runner = TestRunner(backend, db, loc_mgr, events, pinger=_StubPinger())
+    runner.stop_event.wait = lambda *_a, **_kw: False
+
+    routes = [
+        {"city": f"City{i}", "node": f"Node{i}", "country": "Test", "proto": "wireguard", "port": 443, "is_free": True}
+        for i in range(10)
+    ]
+    opts = {
+        "routes": routes,
+        "probe_candidates": None,
+        "keys": set(),
+        "scoped": False,
+        "resume": False,
+        "timeout": 1,
+        "settle": 0,
+        "ping_host": "1.1.1.1",
+        "ping_count": 1,
+        "random_cities": False,
+        "chaos_mode": False,
+        "stop_on_success": False,
+        "quality_check": False,
+        "min_speed_mbps": 0.5,
+        "minimize_windscribe": False,
+        "parallel_workers": 1,
+        "profile_name": "Manual",
+        "net_fp": "v2:sd",
+    }
+    runner._run({}, opts)
+    db.close()
+
+    assert backend.disconnected_calls == 3
+    assert backend.recover_calls == 1
+    assert events.finished is not None
+    _kept, _row, ok, fail = events.finished
+    assert ok == 0 and fail == 3
+    assert any("aborting run" in msg.lower() for msg, _tag in events.logs)
+
+
+def test_runner_smart_probe_free_keeps_first_healthy_route(tmp_path):
+    class _FallbackWinBackend(_StubBackend):
+        def __init__(self) -> None:
+            super().__init__()
+            self.attempts: list[tuple[str, str, int]] = []
+
+        def detect_free_account(self):
+            return True
+
+        def connect_and_wait(self, target, proto, port, timeout, stop_check):
+            self.attempts.append((target, proto, int(port)))
+            if target == "Biscuits" and proto == "wstunnel" and int(port) == 443:
+                self.connected = True
+                return ConnectResult(connected=True, duration=1.5)
+            return ConnectResult(connected=False, duration=0.1)
+
+        def read_status(self, retries=1):
+            return BackendStatus(connected=self.connected, server="London - Biscuits" if self.connected else "")
+
+    db = DatabaseManager(tmp_path / "sw.db", tmp_path / "rep")
+    loc_mgr = LocationManager(tmp_path / "loc.json")
+    events = _CaptureEvents()
+    backend = _FallbackWinBackend()
+    runner = TestRunner(backend, db, loc_mgr, events, pinger=_StubPinger())
+    runner.stop_event.wait = lambda *_a, **_kw: False
+
+    c1 = {"city": "Frankfurt", "location": "Castle", "country": "Germany", "is_free": True}
+    c2 = {"city": "London", "location": "Biscuits", "country": "United Kingdom", "is_free": True}
+    opts = {
+        "routes": [
+            {
+                "city": c1["city"],
+                "node": c1["location"],
+                "country": c1["country"],
+                "proto": proto,
+                "port": port,
+                "is_free": True,
+            }
+            for proto, port in diag.QUICK_PROBE_COMBOS
+        ],
+        "probe_candidates": [c1, c2],
+        "keys": set(),
+        "scoped": False,
+        "resume": False,
+        "timeout": 1,
+        "settle": 0,
+        "ping_host": "1.1.1.1",
+        "ping_count": 1,
+        "random_cities": False,
+        "chaos_mode": False,
+        "stop_on_success": False,
+        "quality_check": False,
+        "min_speed_mbps": 0.5,
+        "minimize_windscribe": False,
+        "parallel_workers": 1,
+        "profile_name": "Manual",
+        "net_fp": "v2:free-win",
+        "advisory_combos": [],
+    }
+    runner._run({}, opts)
+    db.close()
+
+    # Frankfurt exhausts 16 combos; London succeeds on first combo (wstunnel:443) and stops immediately.
+    assert len(backend.attempts) == len(diag.QUICK_PROBE_COMBOS) + 1, (events.logs, backend.attempts)
+    assert backend.attempts[-1] == ("Biscuits", "wstunnel", 443)
+    assert events.finished is not None
+    kept_conn, kept_route, ok, fail = events.finished
+    assert kept_conn is not None and "Biscuits" in kept_conn and "wstunnel:443" in kept_conn
+    assert kept_route is not None and kept_route["status"] == "SUCCESS"
+    assert ok == 1 and fail == len(diag.QUICK_PROBE_COMBOS)
 
 
 def test_ensure_disconnected_skips_firewall_off_and_polls_fast(monkeypatch):

@@ -1261,7 +1261,7 @@ class MainWindow(QMainWindow):
         self._probing_routes = all_routes
         self._start_job(
             routes=initial,
-            force_stop_on_success=False,
+            force_stop_on_success=None,
             overrides={"timeout": 12, "ping_count": 4, "advisory_combos": advisory_pairs},
             probe_candidates=candidates,
         )

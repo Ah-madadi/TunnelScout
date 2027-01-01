@@ -416,6 +416,7 @@ class TestRunner:
         kept_route: dict[str, Any] | None = None
         ok = fail = executed = 0
         stuck_recoveries = 0
+        consec_disconnect_fails = 0
         quality_gate_active = bool(opts.get("quality_check"))
         slow_rejects = 0
         net_fp = str(opts.get("net_fp", ""))
@@ -485,6 +486,7 @@ class TestRunner:
                 cand_ok = 0
                 switched_invalid = False
                 aborted = False
+                effective_stop_on_success = bool(opts.get("stop_on_success")) or (is_probe and free_acc is True)
 
                 if opts.get("resume") and opts.get("routes") is None and not is_probe and not opts.get("quick_find"):
                     before = len(batch_tasks)
@@ -555,11 +557,24 @@ class TestRunner:
                     if not self.backend.ensure_disconnected(self._stop_check):
                         self._phase(self.DISCONNECT, "fail")
                         recovered = False
-                        if self.backend.engine_is_hung() and stuck_recoveries < MAX_STUCK_RECOVERIES:
+                        is_hung = self.backend.engine_is_hung()
+                        if not is_hung:
+                            consec_disconnect_fails += 1
+                        should_recover = (
+                            (is_hung or consec_disconnect_fails == 2)
+                            and stuck_recoveries < MAX_STUCK_RECOVERIES
+                        )
+                        if should_recover:
                             stuck_recoveries += 1
                             recovered = self.backend.recover_engine(self._stop_check)
                             if recovered:
-                                self._log("Windscribe stopped answering; restarted it.", "WARN")
+                                consec_disconnect_fails = 0
+                                self._log(
+                                    "Windscribe stopped answering; restarted it."
+                                    if is_hung
+                                    else "Windscribe could not disconnect; restarted it.",
+                                    "WARN",
+                                )
                                 if not self.backend.wait_until_accepts_connect(
                                     connect_target_for(city, node), proto, port, self._stop_check
                                 ):
@@ -574,7 +589,8 @@ class TestRunner:
                         if not recovered:
                             if self.stop_event.is_set():
                                 break
-                            if self.backend.engine_is_hung():
+                            fail += 1
+                            if is_hung:
                                 self._log(
                                     f"Windscribe stopped answering and could not be restarted "
                                     f"({stuck_recoveries}/{MAX_STUCK_RECOVERIES} restarts used).",
@@ -582,8 +598,18 @@ class TestRunner:
                                 )
                                 aborted = True
                                 break
+                            if consec_disconnect_fails >= 3:
+                                self._log(
+                                    f"Could not disconnect after {consec_disconnect_fails} consecutive attempts; "
+                                    "aborting run. Please disconnect or restart Windscribe manually.",
+                                    "FAILURE",
+                                )
+                                aborted = True
+                                break
                             self._log("Could not disconnect, skipping this test.", "FAILURE")
                             continue
+                    else:
+                        consec_disconnect_fails = 0
 
                     self._phase(self.DISCONNECT, "done", self._clock() - t0)
                     if self.stop_event.is_set():
@@ -705,7 +731,7 @@ class TestRunner:
                                         )
                                         bar_txt = f"{speed_mbps:.1f} Mbps" if speed_mbps is not None else "no HTTPS"
                                         self._phase(self.SPEED, "fail", None, bar_txt)
-                                        if opts.get("stop_on_success") and quality_gate_active:
+                                        if effective_stop_on_success and quality_gate_active:
                                             quality_ok = False
                                             reason = "quality_slow"
                                             slow_rejects += 1
@@ -784,14 +810,15 @@ class TestRunner:
                             self._log(f"Stopped while connected; staying on {kept_connection}.", "SUCCESS")
                             aborted = True
                             break
-                        if opts.get("stop_on_success"):
+                        if effective_stop_on_success:
                             loss_ok = diag.route_health(loss) <= 1
                             if not loss_ok:
                                 self._log(f"Route {route_str} had {loss:.0f}% packet loss (>35%); keeping search going.", "WARN")
                             elif quality_ok:
                                 kept_connection = f"{self._loc_name(city, node)} · {route_str}"
                                 kept_route = row
-                                self._log(f"Stop on success: staying connected to {kept_connection}.", "SUCCESS")
+                                label = "Smart Probe" if (is_probe and free_acc is True and not opts.get("stop_on_success")) else "Stop on success"
+                                self._log(f"{label}: staying connected to {kept_connection}.", "SUCCESS")
                                 aborted = True
                                 break
 
