@@ -5,6 +5,32 @@ All notable changes to TunnelScout, newest first. Versions follow
 app is used, a minor release adds features, a major release changes or removes something existing
 setups rely on.
 
+## 2.0.10
+
+### Added
+
+- **Compact telemetry schema diagnostics.** Added optional, omitted-when-empty fields to `extra`
+  (and Worker fast-path `metadata.d.x`, guarded under `950` bytes):
+  - `stop_reason` (`done | user_stop | disconnect_failed | engine_hung | free_no_servers`)
+  - `skipped` (disconnect-skipped route count)
+  - `qc_err` (categorical quality-check counter map: `dns | timeout | http | speed_low`)
+  - cached `free` on `session` events (no extra startup CLI call)
+  - one-time `late_geo: true` follow-up when ISP resolves after an empty initial `session`.
+
+### Fixed
+
+- **Clear connected green bar even while Watchdog is active.** Dispatched `_on_watchdog_event()`
+  onto the Qt UI thread and cleared `_connected_label` immediately on `manual_disconnect`
+  (disarming Watchdog) as well as after 2 consecutive `explicit_disconnected` / `connection_error`
+  polls while leaving Watchdog active for background failover.
+- **Retry DNS failures during tunnel quality checks without rejecting healthy routes.**
+  `measure_tunnel_quality()` now detects DNS lookup failures, retries once after `0.8s`, reports
+  clean `"DNS lookup failed"` (`dns_error: True`), and `TestRunner` keeps ping-verified routes as
+  `DNS N/A` instead of failing them on raw `<urlopen error ...>` text.
+- **Filter additional CDN/VPN proxy ASNs from `/advisory` & Mini-App.** Added `fastly`,
+  `cloudflare`, `g core`, `gcore`, `akamai`, `cdn77`, and `datapacket` to
+  `VPN_DATACENTER_PATTERNS` in both `worker.mjs` and `docs/miniapp/advisory_core.mjs`.
+
 ## 2.0.9
 
 ### Fixed
