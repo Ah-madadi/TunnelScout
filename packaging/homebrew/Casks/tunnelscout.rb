@@ -1,9 +1,9 @@
 cask "tunnelscout" do
   arch arm: "arm64", intel: "x64"
 
-  version "2.0.8"
-  sha256 arm:   "301462714a7e28ce25212c0485d1b152769e9306d3613652a7efec0894892094",
-         intel: "d30798844a87d62a8daa1ee53a0e7875bfbfd62cb70522e78a15596d61c90960"
+  version "2.0.9"
+  sha256 arm:   "eb018d89c4c0cbe687e343aa27f7dead362c08f78cd70a9a2b1e6134583d3535",
+         intel: "3cc1628dd48f21b87b849aa2f992fba368477a3917154044726c1f734a9497a9"
 
   url "https://github.com/Ah-madadi/TunnelScout/releases/download/v#{version}/TunnelScout-macos-#{arch}.dmg"
   name "TunnelScout"

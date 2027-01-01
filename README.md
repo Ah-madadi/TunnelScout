@@ -15,7 +15,7 @@
 
 ---
 
-TunnelScout **v2.0.8** is a **PySide6 (Qt6)** desktop app that drives the official **Windscribe CLI** for you. It works through every server, protocol and port you pick, connects to each one, measures ping, packet loss and real HTTPS throughput through the tunnel, and ranks the combinations that work best. It is built for networks where VPNs are filtered or throttled and you would otherwise have to test routes by hand.
+TunnelScout **v2.0.9** is a **PySide6 (Qt6)** desktop app that drives the official **Windscribe CLI** for you. It works through every server, protocol and port you pick, connects to each one, measures ping, packet loss and real HTTPS throughput through the tunnel, and ranks the combinations that work best. It is built for networks where VPNs are filtered or throttled and you would otherwise have to test routes by hand.
 
 <p align="center">
   <img src="docs/screenshots/overview-velvet.png" alt="TunnelScout 2.0 in the Velvet theme" width="880">
@@ -60,7 +60,12 @@ TunnelScout **v2.0.8** is a **PySide6 (Qt6)** desktop app that drives the offici
 
 ## Features
 
-**New in 2.0.1 – 2.0.8:**
+**New in 2.0.1 – 2.0.9:**
+
+- **Stuck-disconnect guard & Smart Probe Free keep (`v2.0.9`)** – escalates and aborts after 3
+  consecutive disconnect failures instead of skipping the whole queue, keeps the first healthy
+  route on Free-account Smart Probes, respects *Stop on first success*, and adds `PRIVACY.md` +
+  Winget schema `1.28.0`.
 
 - **Live Hero telemetry strip & clean 4px progress track (`v2.0.8`)** – shows elapsed time during
   connect, sweep, and disconnect, `Est. left` on sweeps (after 2 tests, with avg-time tooltip),
@@ -168,7 +173,7 @@ Download from [GitHub Releases](https://github.com/Ah-madadi/TunnelScout/release
   ```bash
   brew install --cask Ah-madadi/tap/tunnelscout
   ```
-- **Windows (Winget) & Arch Linux (AUR):** up-to-date manifests for `v2.0.8` are maintained in `packaging/winget/` and `packaging/aur/` (Winget submission PR is under review; AUR upload awaits new-account registration reopening).
+- **Windows (Winget) & Arch Linux (AUR):** up-to-date manifests for `v2.0.9` are maintained in `packaging/winget/` and `packaging/aur/` (Winget submission PR is under review; AUR upload awaits new-account registration reopening).
 
 ### Option 3 — Run from source
 
