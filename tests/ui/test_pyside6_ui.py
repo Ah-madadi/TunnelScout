@@ -419,6 +419,33 @@ def test_constant_hero_height_widths_stage_reset_and_sort_stability(qtbot, tmp_p
             win.watchdog = orig_wd
             assert orig_wd_type is type(win.watchdog)
 
+        # 4c3. Same server switching protocol/port (e.g. ikev2:500 -> TCP:8080) updates displayed route & Hero immediately
+        old_ikev2 = {
+            "city": "Frankfurt",
+            "node": "Castle",
+            "country": "Germany",
+            "proto": "ikev2",
+            "port": 500,
+            "status": "SUCCESS",
+            "ping": 120.0,
+            "loss": 0.0,
+            "duration": 2.1,
+        }
+        win.results_model.upsert_row(old_ikev2)
+        win._set_connected("Frankfurt - Castle · IKEv2:500", old_ikev2)
+        win._apply_polled_status({
+            "connected": True,
+            "transient": False,
+            "explicit_disconnected": False,
+            "server": "Frankfurt - Castle",
+            "protocol": "TCP:8080",
+        })
+        assert win._active_route is not None
+        assert win._active_route["proto"] == "tcp"
+        assert win._active_route["port"] == 8080
+        assert "TCP:8080" in (win._connected_label or "")
+        assert "ikev2" not in (win._connected_label or "").lower()
+
         # 4d. Stale _poll_in_flight (> 10s) does not permanently freeze polling
         import time as _time
         win._disable_bg_io = False

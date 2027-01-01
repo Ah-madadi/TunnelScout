@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime
 import json
 import os
+import re
 import threading
 import time
 from pathlib import Path
@@ -1735,19 +1736,31 @@ class MainWindow(QMainWindow):
 
         if connected:
             self._poll_disconnect_streak = 0
+            p_name, p_port = self._parse_cli_proto(proto)
             lbl = f"{srv} · {proto}" if proto else srv
             srv_changed = False
-            if srv and self._active_route:
-                cur_combo = f"{self._active_route.get('city', '')} - {self._active_route.get('node', '')}".strip(" -").lower()
-                srv_low = srv.lower()
-                srv_changed = srv_low not in (
-                    cur_combo,
-                    str(self._active_route.get("city", "")).lower(),
-                    str(self._active_route.get("node", "")).lower(),
-                )
-            if not self._connected_label or srv_changed:
+            proto_changed = False
+            if self._active_route:
+                if srv:
+                    cur_combo = f"{self._active_route.get('city', '')} - {self._active_route.get('node', '')}".strip(" -").lower()
+                    srv_low = srv.lower()
+                    srv_changed = srv_low not in (
+                        cur_combo,
+                        str(self._active_route.get("city", "")).lower(),
+                        str(self._active_route.get("node", "")).lower(),
+                    )
+                if p_name:
+                    cur_proto = str(self._active_route.get("proto") or "").strip().lower()
+                    try:
+                        cur_port = int(self._active_route.get("port") or 0)
+                    except (TypeError, ValueError):
+                        cur_port = 0
+                    proto_changed = (p_name != cur_proto) or (p_port > 0 and p_port != cur_port)
+            if not self._connected_label or srv_changed or proto_changed:
                 ext_route = self._resolve_external_route(srv, proto)
                 self._set_connected(lbl, ext_route)
+                if self.watchdog.running and ext_route is not None:
+                    self.watchdog.set_current_route(ext_route, net_fp=self._current_net.net_fp)
             return
 
         was_connected = bool(self._connected_label)
@@ -1781,26 +1794,44 @@ class MainWindow(QMainWindow):
             if not self._coarse_isp.get("isp") or self._isp_verified_fp != self._current_net.net_fp:
                 self._refresh_real_isp_async(force=False)
 
+    @staticmethod
+    def _parse_cli_proto(proto_raw: str) -> tuple[str, int]:
+        """Parse CLI protocol text like `TCP:8080`, `WireGuard:443`, `tcp (8080)`, or `Stealth`."""
+        text = (proto_raw or "").strip()
+        if not text:
+            return "", 0
+        m = re.match(r"^([A-Za-z0-9]+)\s*(?::|\()\s*(\d+)\s*\)?$", text)
+        if m:
+            return m.group(1).lower(), int(m.group(2))
+        token = re.split(r"[\s:(]+", text, maxsplit=1)[0].strip().lower()
+        return token, 0
+
     def _resolve_external_route(self, srv: str, proto_raw: str) -> dict[str, Any] | None:
         raw = srv.strip()
         if not raw:
             return None
         low = raw.lower()
-        # Extract proto name / port if CLI prints e.g. "WireGuard:1194" or "Stealth"
-        p_parts = (proto_raw or "").strip().split(":")
-        proto_name = p_parts[0].lower() if p_parts and p_parts[0] else ""
-        try:
-            proto_port = int(p_parts[1]) if len(p_parts) > 1 and p_parts[1].isdigit() else 0
-        except ValueError:
-            proto_port = 0
+        proto_name, proto_port = self._parse_cli_proto(proto_raw)
 
+        same_server_success: dict[str, Any] | None = None
         for r in self.results_model.all_raw_rows():
             city = str(r.get("city") or "")
             node = str(r.get("node") or "")
             combo = f"{city} - {node}" if node else city
             if combo.lower() == low or city.lower() == low or node.lower() == low:
-                if r.get("status") == "SUCCESS":
+                if r.get("status") != "SUCCESS":
+                    continue
+                r_proto = str(r.get("proto") or "").strip().lower()
+                try:
+                    r_port = int(r.get("port") or 0)
+                except (TypeError, ValueError):
+                    r_port = 0
+                if proto_name and r_proto == proto_name and (proto_port == 0 or r_port == proto_port):
                     return dict(r)
+                if same_server_success is None:
+                    same_server_success = dict(r)
+        if not proto_name and same_server_success is not None:
+            return same_server_success
         for loc in self.locations:
             city = str(loc.get("city") or "")
             node = str(loc.get("location") or "")
