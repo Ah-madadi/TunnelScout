@@ -15,7 +15,7 @@
 
 ---
 
-TunnelScout **v2.0.11** is a **PySide6 (Qt6)** desktop app that drives the official **Windscribe CLI** for you. It works through every server, protocol and port you pick, connects to each one, measures ping, packet loss and real HTTPS throughput through the tunnel, and ranks the combinations that work best. It is built for networks where VPNs are filtered or throttled and you would otherwise have to test routes by hand.
+TunnelScout **v2.0.12** is a **PySide6 (Qt6)** desktop app that drives the official **Windscribe CLI** for you. It works through every server, protocol and port you pick, connects to each one, measures ping, packet loss and real HTTPS throughput through the tunnel, and ranks the combinations that work best. It is built for networks where VPNs are filtered or throttled and you would otherwise have to test routes by hand.
 
 <p align="center">
   <img src="docs/screenshots/overview-velvet.png" alt="TunnelScout 2.0 in the Velvet theme" width="880">
@@ -60,7 +60,14 @@ TunnelScout **v2.0.11** is a **PySide6 (Qt6)** desktop app that drives the offic
 
 ## Features
 
-**New in 2.0.1 – 2.0.11:**
+**New in 2.0.1 – 2.0.12:**
+
+- **`Smart Probe` & `Quick Find` tuning, live proto sync & startup guard (`v2.0.12`)** – raises
+  `Smart Probe`/`Quick Find` connect timeouts to `18s`, rotates preferred European probe hubs, caps
+  `Smart Probe` to 16 high-yield combos for all users, gives known Free accounts 48 full Free
+  `Quick Find` routes, updates the UI immediately when protocol/port changes on the same server,
+  prevents double-launch `session` races, fixes ISP word-boundary matching, filters `Constant
+  Company` (Vultr), and formats nested telemetry objects cleanly in Telegram.
 
 - **Round-2 telemetry, accurate Free queue log & macOS DMG retry (`v2.0.11`)** – adds optional
   `upd`, `scope`, `last_run_orphaned`, and kept-route `quality` fields inside the 950-byte metadata
@@ -184,7 +191,7 @@ Download from [GitHub Releases](https://github.com/Ah-madadi/TunnelScout/release
   ```bash
   brew install --cask Ah-madadi/tap/tunnelscout
   ```
-- **Windows (Winget) & Arch Linux (AUR):** up-to-date manifests for `v2.0.11` are maintained in `packaging/winget/` and `packaging/aur/` (Winget submission PR is under review; AUR upload awaits new-account registration reopening).
+- **Windows (Winget) & Arch Linux (AUR):** up-to-date manifests for `v2.0.12` are maintained in `packaging/winget/` and `packaging/aur/` (Winget submission PR is under review; AUR upload awaits new-account registration reopening).
 
 ### Option 3 — Run from source
 
