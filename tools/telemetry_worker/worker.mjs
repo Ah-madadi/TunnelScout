@@ -661,6 +661,26 @@ export function cleanPayload(raw) {
   };
 }
 
+function formatExtraValue(key, value) {
+  if (typeof value === "boolean") return value ? "yes" : "no";
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    if (key === "scope") return `${value.loc ?? 0} loc / ${value.tests ?? 0} tests`;
+    if (key === "quality") {
+      const parts = [];
+      if (value.mbps !== undefined) parts.push(`${value.mbps} Mbps`);
+      if (value.ttfb_ms !== undefined) parts.push(`${Math.round(value.ttfb_ms)} ms`);
+      return parts.join(" / ") || JSON.stringify(value);
+    }
+    if (key === "qc_err") {
+      return Object.entries(value)
+        .map(([k, v]) => `${k}=${v}`)
+        .join(", ");
+    }
+    return JSON.stringify(value);
+  }
+  return String(value);
+}
+
 export function summarise(payload, alias = "") {
   const lines = [`${payload.app} ${payload.version} · ${payload.event}`];
   if (payload.os) lines.push(`OS: ${payload.os}`);
@@ -677,7 +697,7 @@ export function summarise(payload, alias = "") {
     }
   }
   const extra = Object.entries(payload.extra)
-    .map(([key, value]) => `${key}: ${typeof value === "boolean" ? (value ? "yes" : "no") : value}`)
+    .map(([key, value]) => `${key}: ${formatExtraValue(key, value)}`)
     .join("\n");
   if (extra) lines.push("", extra);
   if (payload.log) {

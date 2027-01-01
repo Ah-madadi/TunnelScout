@@ -850,5 +850,21 @@ assert.notEqual(normalizeIspKey("Tose'h Fanavari Ertebabat Pasargad Arian Co. PJ
 assert.equal(normalizeIspKey("Fanava Group"), "fanava");
 assert.equal(normalizeIspKey("Iran Cell Service and Communication Company"), "irancell");
 
+const prettySummary = summarise(cleanPayload({
+  ...sample,
+  extra: {
+    ok: 1,
+    fail: 2,
+    kept: true,
+    scope: { loc: 46, tests: 48 },
+    quality: { mbps: 6.53, ttfb_ms: 515.4 },
+    qc_err: { dns: 1, speed_low: 2 },
+  },
+}));
+assert.ok(!prettySummary.includes("[object Object]"), prettySummary);
+assert.ok(prettySummary.includes("scope: 46 loc / 48 tests"), prettySummary);
+assert.ok(prettySummary.includes("quality: 6.53 Mbps / 515 ms"), prettySummary);
+assert.ok(prettySummary.includes("qc_err: dns=1, speed_low=2"), prettySummary);
+
 console.log("selftest ok");
 console.log(summary);
