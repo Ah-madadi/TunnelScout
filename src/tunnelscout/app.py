@@ -76,53 +76,50 @@ def main(argv: list[str] | None = None) -> int:
         guard.showRequested.connect(lambda: pending_ipc.append("SHOW"))
         guard.quitRequested.connect(lambda: pending_ipc.append("QUIT"))
 
-    config_mgr = ConfigManager(paths.config_file)
-    config_data = config_mgr.load()
-    db = DatabaseManager(paths.db_file, paths.reports_dir)
-    locations_mgr = LocationManager(paths.locations_file)
-    theme_mgr = ThemeManager(str(config_data.get("theme") or "velvet"))
-
-    win = MainWindow(
-        paths,
-        config_mgr,
-        db,
-        locations_mgr,
-        theme_mgr,
-        config_data,
-        start_minimized=args.minimized,
-        disable_background_io=args.smoke_test,
-    )
-
-    if guard is not None:
-        guard.showRequested.disconnect()
-        guard.quitRequested.disconnect()
-        guard.showRequested.connect(win.present_window)
-        guard.quitRequested.connect(win._force_quit)
-        if "QUIT" in pending_ipc:
-            QTimer.singleShot(0, win._force_quit)
-        elif "SHOW" in pending_ipc:
-            QTimer.singleShot(0, win.present_window)
-
-    if args.smoke_test:
-        qt_app.processEvents()
-        win.close()
-        win._shutdown()
-        if tmp_dir is not None:
-            tmp_dir.cleanup()
-        return 0
-
-    if not args.minimized or not win.tray.is_supported():
-        win.show()
-    if args.simulate_update:
-        QTimer.singleShot(800, win.start_simulated_update)
     try:
-        rc = qt_app.exec()
+        config_mgr = ConfigManager(paths.config_file)
+        config_data = config_mgr.load()
+        db = DatabaseManager(paths.db_file, paths.reports_dir)
+        locations_mgr = LocationManager(paths.locations_file)
+        theme_mgr = ThemeManager(str(config_data.get("theme") or "velvet"))
+
+        win = MainWindow(
+            paths,
+            config_mgr,
+            db,
+            locations_mgr,
+            theme_mgr,
+            config_data,
+            start_minimized=args.minimized,
+            disable_background_io=args.smoke_test,
+        )
+
+        if guard is not None:
+            guard.showRequested.disconnect()
+            guard.quitRequested.disconnect()
+            guard.showRequested.connect(win.present_window)
+            guard.quitRequested.connect(win._force_quit)
+            if "QUIT" in pending_ipc:
+                QTimer.singleShot(0, win._force_quit)
+            elif "SHOW" in pending_ipc:
+                QTimer.singleShot(0, win.present_window)
+
+        if args.smoke_test:
+            qt_app.processEvents()
+            win.close()
+            win._shutdown()
+            return 0
+
+        if not args.minimized or not win.tray.is_supported():
+            win.show()
+        if args.simulate_update:
+            QTimer.singleShot(800, win.start_simulated_update)
+        return qt_app.exec()
     finally:
         if guard is not None:
             guard.stop()
         if tmp_dir is not None:
             tmp_dir.cleanup()
-    return rc
 
 
 if __name__ == "__main__":
