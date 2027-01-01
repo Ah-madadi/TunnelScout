@@ -5,6 +5,21 @@ All notable changes to TunnelScout, newest first. Versions follow
 app is used, a minor release adds features, a major release changes or removes something existing
 setups rely on.
 
+## 2.0.13
+
+### Fixed
+
+- **Linux SSL CA bundle support across HTTPS requests.** Shared `build_ssl_context()` in
+  `tunnelscout.core.network` (checking standard system CA bundles on Debian/Ubuntu, Fedora/RHEL,
+  and Arch/CachyOS) and applied it to `probe_https()`, `measure_tunnel_quality()`,
+  `fetch_coarse_isp_info()`, server list fetches (`locations.py`), and update checks (`updater.py`),
+  in addition to telemetry.
+- **Keep ping-healthy tunnels on SSL certificate errors.** `measure_tunnel_quality()` now reports
+  SSL verify failures as `ssl_error: True` (`"SSL certificate error"`), and `TestRunner` no longer
+  rejects a connected, ping-verified route when only the HTTPS speed probe hits a CA error (shown as
+  `"SSL N/A"` / `skip` and tracked separately under `qc_err.ssl`).
+- **Telemetry worker.** Added `"ssl"` to `QC_ERROR_KINDS` in `tools/telemetry_worker/worker.mjs`.
+
 ## 2.0.12
 
 ### Changed
