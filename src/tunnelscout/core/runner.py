@@ -760,6 +760,13 @@ class TestRunner:
                                             f"Quality check skipped on {route_str} (DNS lookup failed; ping passed).",
                                             "WARN",
                                         )
+                                    elif q.get("ssl_error"):
+                                        self.last_qc_errors["ssl"] = self.last_qc_errors.get("ssl", 0) + 1
+                                        self._phase(self.SPEED, "skip", None, "SSL N/A")
+                                        self._log(
+                                            f"Quality check skipped on {route_str} (SSL certificate error; ping passed).",
+                                            "WARN",
+                                        )
                                     elif not q.get("ok") or (speed_mbps is not None and speed_mbps < min_mbps):
                                         if not q.get("ok"):
                                             err_low = str(q.get("error") or "").lower()

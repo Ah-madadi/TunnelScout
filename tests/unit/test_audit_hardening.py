@@ -247,7 +247,7 @@ def test_locations_sends_auth_header_only_to_windscribe_api(tmp_path, monkeypatc
         {"data": {"locations": {"de": {"name": "Germany", "pops": [{"name": "Frankfurt - Castle", "status": 1}]}}}}
     ).encode("utf-8")
 
-    def fake_urlopen(req, timeout=20):
+    def fake_urlopen(req, timeout=20, context=None):
         hdrs = {k.lower(): v for k, v in req.header_items()}
         seen_headers.append((req.full_url, hdrs))
         resp = io.BytesIO(payload)
@@ -275,7 +275,7 @@ def test_network_prefers_https_ipwho_before_http_ip_api(monkeypatch):
 
     seen_urls: list[str] = []
 
-    def fake_urlopen(req, timeout=3.0):
+    def fake_urlopen(req, timeout=3.0, context=None):
         seen_urls.append(req.full_url)
         body = json.dumps(
             {"country": "Germany", "city": "Berlin", "connection": {"isp": "TestISP", "asn": 12345}}

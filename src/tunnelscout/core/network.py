@@ -9,6 +9,7 @@ import os
 import platform
 import re
 import socket
+import ssl
 import struct
 import subprocess
 import sys
@@ -407,6 +408,26 @@ class PingRunner:
         }, None
 
 
+def build_ssl_context() -> ssl.SSLContext:
+    """Return an SSLContext that finds Linux system CA bundles in frozen builds."""
+    ctx = ssl.create_default_context()
+    if IS_LINUX and not os.environ.get("SSL_CERT_FILE"):
+        for ca in (
+            "/etc/ssl/certs/ca-certificates.crt",
+            "/etc/pki/tls/certs/ca-bundle.crt",
+            "/etc/ssl/ca-bundle.pem",
+            "/etc/pki/tls/cert.pem",
+            "/etc/ssl/cert.pem",
+        ):
+            if os.path.isfile(ca):
+                try:
+                    ctx = ssl.create_default_context(cafile=ca)
+                except Exception:
+                    pass
+                break
+    return ctx
+
+
 def _is_dns_error(err: Any) -> bool:
     text = str(err or "").lower()
     return any(
@@ -422,6 +443,20 @@ def _is_dns_error(err: Any) -> bool:
     )
 
 
+def _is_ssl_error(err: Any) -> bool:
+    text = str(err or "").lower()
+    return any(
+        needle in text
+        for needle in (
+            "certificate_verify_failed",
+            "certificate verify failed",
+            "unable to get local issuer certificate",
+            "ssl certificate error",
+            "ssl:",
+        )
+    )
+
+
 def probe_https(
     probe_url: str = "https://www.gstatic.com/generate_204",
     timeout: float = 3.5,
@@ -430,7 +465,7 @@ def probe_https(
     t1 = time.monotonic()
     try:
         req = urllib.request.Request(probe_url, headers=headers)
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=timeout, context=build_ssl_context()) as resp:
             code = getattr(resp, "status", 204)
             ttfb_ms = (time.monotonic() - t1) * 1000.0
             if 200 <= code < 400:
@@ -438,6 +473,8 @@ def probe_https(
     except Exception as exc:
         if _is_dns_error(exc):
             return {"ok": False, "mbps": None, "ttfb_ms": None, "error": "DNS lookup failed", "dns_error": True}
+        if _is_ssl_error(exc):
+            return {"ok": False, "mbps": None, "ttfb_ms": None, "error": "SSL certificate error", "ssl_error": True}
         return {"ok": False, "mbps": None, "ttfb_ms": None, "error": str(exc)}
     return {"ok": False, "mbps": None, "ttfb_ms": None, "error": "unexpected HTTP status"}
 
@@ -456,7 +493,7 @@ def measure_tunnel_quality(
     t_body: float | None = None
     try:
         req = urllib.request.Request(speed_url, headers=headers)
-        with urllib.request.urlopen(req, timeout=min(4.5, float(timeout))) as resp:
+        with urllib.request.urlopen(req, timeout=min(4.5, float(timeout)), context=build_ssl_context()) as resp:
             t_body = time.monotonic()
             ttfb_ms = (t_body - t0) * 1000.0
             raw = getattr(getattr(resp, "fp", None), "raw", None)
@@ -506,6 +543,8 @@ def measure_tunnel_quality(
         if retry_probe.get("dns_error"):
             return {"ok": False, "mbps": None, "ttfb_ms": None, "error": "DNS lookup failed", "dns_error": True}
         return retry_probe
+    if fallback.get("ssl_error") or _is_ssl_error(err_msg):
+        return {"ok": False, "mbps": None, "ttfb_ms": None, "error": "SSL certificate error", "ssl_error": True}
     return {"ok": False, "mbps": None, "ttfb_ms": None, "error": fallback["error"] or err_msg}
 
 
@@ -558,7 +597,7 @@ def fetch_coarse_isp_info(timeout: float = 3.0) -> dict[str, str]:
     for url, extractor in endpoints:
         try:
             req = urllib.request.Request(url, headers=headers)
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with urllib.request.urlopen(req, timeout=timeout, context=build_ssl_context()) as resp:
                 data = json.loads(resp.read(8192).decode("utf-8", errors="replace"))
             if isinstance(data, dict):
                 country, city, isp, asn = extractor(data)

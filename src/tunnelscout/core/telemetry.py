@@ -6,17 +6,17 @@ import datetime
 import json
 import os
 import re
-import ssl
 import threading
 import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
 from tunnelscout import APP_NAME, APP_VERSION
-from tunnelscout.constants import ADVISORY_URL, IS_LINUX, TELEMETRY_URL
+from tunnelscout.constants import ADVISORY_URL, TELEMETRY_URL
 from tunnelscout.core.database import DatabaseManager
 from tunnelscout.core.diagnostics import build_telemetry_payload
 from tunnelscout.core.models import IspAdvisory, ProtocolRecommendation
+from tunnelscout.core.network import build_ssl_context
 
 _ALLOWED_PROTOS = frozenset({"wireguard", "ikev2", "udp", "tcp", "stealth", "wstunnel"})
 
@@ -43,24 +43,6 @@ _ISP_ALIASES: dict[str, tuple[str, ...]] = {
     "fanava": ("fanava",),
     "afranet": ("afranet",),
 }
-
-
-def build_ssl_context() -> ssl.SSLContext:
-    ctx = ssl.create_default_context()
-    if IS_LINUX and not os.environ.get("SSL_CERT_FILE"):
-        for ca in (
-            "/etc/ssl/certs/ca-certificates.crt",
-            "/etc/pki/tls/certs/ca-bundle.crt",
-            "/etc/pki/tls/cert.pem",
-            "/etc/ssl/cert.pem",
-        ):
-            if os.path.isfile(ca):
-                try:
-                    ctx = ssl.create_default_context(cafile=ca)
-                except Exception:
-                    pass
-                break
-    return ctx
 
 
 def normalize_isp_key(raw_isp: str) -> str:

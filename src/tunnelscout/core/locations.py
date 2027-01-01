@@ -17,6 +17,7 @@ from tunnelscout.constants import (
     LOCATIONS_MIRRORS,
     LOCATIONS_URL,
 )
+from tunnelscout.core.network import build_ssl_context
 
 
 class LocationManager:
@@ -77,7 +78,7 @@ class LocationManager:
             if parsed.scheme == "https" and parsed.hostname == "api.windscribe.com":
                 headers["Authorization"] = "Bearer 1234"
             req = urllib.request.Request(url, headers=headers)
-            with urllib.request.urlopen(req, timeout=20) as resp:
+            with urllib.request.urlopen(req, timeout=20, context=build_ssl_context()) as resp:
                 raw = resp.read(LOCATIONS_MAX_BYTES + 1)
         if len(raw) > LOCATIONS_MAX_BYTES:
             raise ValueError("the response is too large to be a server list")
@@ -97,7 +98,7 @@ class LocationManager:
                 method="HEAD",
                 headers={"User-Agent": f"{APP_NAME}/{APP_VERSION}", "Accept": "application/json"},
             )
-            with urllib.request.urlopen(req, timeout=15) as resp:
+            with urllib.request.urlopen(req, timeout=15, context=build_ssl_context()) as resp:
                 raw = resp.headers.get("Last-Modified")
             if raw:
                 return datetime.datetime.strptime(raw, "%a, %d %b %Y %H:%M:%S %Z")
@@ -115,7 +116,7 @@ class LocationManager:
                     "Accept": "application/vnd.github+json",
                 },
             )
-            with urllib.request.urlopen(req, timeout=15) as resp:
+            with urllib.request.urlopen(req, timeout=15, context=build_ssl_context()) as resp:
                 payload = json.loads(resp.read(65536).decode("utf-8", "replace"))
             stamp = payload[0]["commit"]["committer"]["date"]
             return datetime.datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ")

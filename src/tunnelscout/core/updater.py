@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from tunnelscout.constants import RELEASES_LATEST_API, RELEASES_PAGE_URL
+from tunnelscout.core.network import build_ssl_context
 
 USER_AGENT = "TunnelScout-updater"
 MAX_DOWNLOAD_BYTES = 260 * 1024 * 1024
@@ -160,7 +161,7 @@ def _http_get(url: str, timeout: float) -> bytes:
         url,
         headers={"User-Agent": USER_AGENT, "Accept": "application/vnd.github+json"},
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with urllib.request.urlopen(req, timeout=timeout, context=build_ssl_context()) as resp:
         return resp.read()
 
 
@@ -274,7 +275,7 @@ def download_asset(
 
         req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
         total = 0
-        with urllib.request.urlopen(req, timeout=timeout) as resp, open(tmp, "wb") as f:
+        with urllib.request.urlopen(req, timeout=timeout, context=build_ssl_context()) as resp, open(tmp, "wb") as f:
             try:
                 content_len = int(resp.headers.get("Content-Length") or 0)
             except (TypeError, ValueError):
