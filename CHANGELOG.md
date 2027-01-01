@@ -5,6 +5,36 @@ All notable changes to TunnelScout, newest first. Versions follow
 app is used, a minor release adds features, a major release changes or removes something existing
 setups rely on.
 
+## 2.0.12
+
+### Changed
+
+- **Improved `Smart Probe` & `Quick Find` hit rates.**
+  - Raised both `Smart Probe` (`12s` → `18s`) and `Quick Find` (`15s` → `18s`) connect timeouts so
+    slower DPI handshakes (`12–17s`) succeed instead of timing out prematurely.
+  - Randomized `Smart Probe` hub order within preferred European tiers (`randomize=True` in
+    `pick_probe_locations()`) so users stop hammering the exact same `Frankfurt` node first.
+  - Capped `Smart Probe` to the 16 high-yield advisory-boosted combos for all users (including
+    first-run Free and Pro accounts) instead of running 36 tests on a single server.
+  - Scoped `Quick Find` to Free locations when a Free account is already known so it covers a full
+    48 diverse Free server+protocol pairs instead of half the queue.
+
+### Fixed
+
+- **Live protocol/port sync on the same server.** `_apply_polled_status()` now detects
+  `proto_changed` (not just `srv_changed`) and `_resolve_external_route()` matches the live CLI
+  protocol/port so switching e.g. `ikev2:500` → `TCP:8080` on the same server updates the UI,
+  Hero card, tray, and Watchdog immediately.
+- **Prevent double-launch `session` race.** Moved `SingleInstanceGuard.start()` before
+  `MainWindow(...)` construction (with `try ... finally` cleanup) and raised telemetry POST timeout
+  from `10s` to `20s`.
+- **ISP normalization & Telegram summary formatting.** Switched `normalizeIspKey()` to word-boundary
+  matching across `worker.mjs`, `advisory_core.mjs`, and `telemetry.py` (fixing `Pasargad Arian`
+  substring collision with `fanava`), added `"constant company"` (Vultr) to
+  `VPN_DATACENTER_PATTERNS`, removed duplicate `.txt` caption headers, formatted nested `scope` /
+  `quality` / `qc_err` objects cleanly in `summarise()`, and added `digest.py active` for
+  DAU/WAU/MAU reporting.
+
 ## 2.0.11
 
 ### Added
